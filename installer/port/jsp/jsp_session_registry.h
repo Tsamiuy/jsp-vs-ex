@@ -19,7 +19,11 @@
 
 namespace jpsm {
 
-inline constexpr uint16_t kSchema = 7;   // 7: effective tick and file-barrier modes with refusal receipts
+// Settings schema. Every released build up to 0.8.0 and the community builds write 2.
+// 8: effective tick and file-barrier modes with refusal receipts, effective capture exclusions and fiber barrier.
+// 3-7 are skipped on purpose: unreleased development builds of this and related work used them with other
+// layouts, so a peer still running one is refused as SchemaMismatch instead of being read with the wrong layout.
+inline constexpr uint16_t kSchema = 8;
 
 // Wire order. Count is the number of synchronized fields every manifest carries exactly once.
 enum class Id : uint8_t {
@@ -243,7 +247,7 @@ inline std::string value_text(Id id, uint32_t v)
 enum class TickMode : uint8_t {
     AudioLock, CriLock, CriPerTick, GuestClock, ThreadRegs, ReplayClock, Start, SparseSaving,
     SnapshotLs, SnapshotIo, SnapshotSuspend, SnapshotExclude, HashCount, HashStart, HashScene, HashRngPtrs, HashSetup, HashCamCache, HashFighter,
-    SnapshotSite, SnapshotSiteMs, FsExact, FsMid, LwcondWake, LoaderWait, SnapshotSiteIdle,
+    SnapshotSite, SnapshotSiteMs, FsExact, FsMid, LwcondWake, LoaderWait, SnapshotSiteIdle, SnapshotQuiesceFibers,
     Count
 };
 inline constexpr size_t kTickModeCount = static_cast<size_t>(TickMode::Count);
@@ -254,7 +258,7 @@ inline constexpr std::array<const char*, kTickModeCount> kTickModeSuffixes{{
     "FIGHT_HASH", "FIGHT_HASH_START", "FIGHT_HASH_SCENE", "FIGHT_HASH_RNG_PTRS", "FIGHT_HASH_SETUP",
     "FIGHT_HASH_CAM_CACHE", "FIGHT_HASH_FIGHTER",
     "SNAPSHOT_SITE", "SNAPSHOT_SITE_MS", "NET_FS_EXACT", "NET_FS_MID", "LWCOND_WAKE",
-    "NET_LOADER_WAIT", "SNAPSHOT_SITE_IDLE"
+    "NET_LOADER_WAIT", "SNAPSHOT_SITE_IDLE", "SNAPSHOT_QUIESCE_FIBERS"
 }};
 inline std::string tick_mode_key(TickMode mode)
 {
@@ -291,7 +295,7 @@ inline constexpr int tick_mode_bytes(TickMode mode)
 
 inline bool valid_tick_mode(TickMode mode, uint64_t value)
 {
-    if (mode == TickMode::SnapshotExclude) return true;   // 0 = no exclusions; otherwise a fingerprint of the normalized ranges
+    if (mode == TickMode::SnapshotExclude) return true;   // 0 = no effective exclusions; otherwise a fingerprint of the removed pages and byte masks
     if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs) return value <= UINT32_MAX;
     return mode == TickMode::CriPerTick ? value >= 1 && value <= 4 : value <= 1;
 }
@@ -301,7 +305,7 @@ struct TickModes {
         1, 1, 1, 1, 1, 1, 1, 0,            // audio, clocks, registers and session start
         0, 1, 1, 0,                        // snapshot coverage
         1000000, 1, 0, 0, 1, 0, 0,         // hash window and coverage
-        1, 50, 0, 0, 0, 0, 0              // restore sites and file barriers
+        1, 50, 0, 0, 0, 0, 0, 1           // restore sites, file and fiber barriers
     };
     uint64_t& operator[](TickMode mode) { return values[static_cast<size_t>(mode)]; }
     uint64_t operator[](TickMode mode) const { return values[static_cast<size_t>(mode)]; }

@@ -90,6 +90,16 @@ inline constexpr Window kSaveWindows[] = {
     {0x00010000u, 0x10000000ull, "main"},       // ELF image, .data/.bss, the guest TLS block, the primary thread's stack
     {0x10000000u, 0x20000000ull, "user-mem"},   // sys_memory_allocate (the game heap); the runtime TLS image 0x10F00000
 };
+constexpr uint32_t kStackBase = 0xD0000000u, kCallbackStackBase = 0xDF000000u;
+
+// Keep visits in address order for the frozen layout comparison. The callback stacks always use their full window.
+template<class Visit> void visit_capture_windows(bool ls, uint32_t stack_end, Visit visit)
+{
+    for (const Window& w : kSaveWindows) visit(w.lo, w.hi);
+    if (ls) visit(0x30000000u, 0x40000000ull);
+    if (stack_end > kStackBase && stack_end <= kCallbackStackBase) visit(kStackBase, stack_end);
+    visit(kCallbackStackBase, 0xE0000000ull);
+}
 
 // Pages lying ENTIRELY inside an exclusion (rounded inward). Rounding the exclusion outward dropped the whole page 0x0096E000 (title GCM
 // context + a per-frame SPURS job) to keep a 4-byte slot out of the save; a partially excluded page is now saved and its excluded bytes are preserved

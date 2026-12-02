@@ -2,6 +2,8 @@
 // epochs (restarted peer, stale packets), rendezvous validation (stray datagrams), bounded queues, heartbeat thread, roster masks.
 // Packet admission uses an in-memory adapter. The rest uses real localhost UDP. Build and run: installer/tools/net_session_test.sh.
 #include "jsp_net_session.h"
+#include "jsp_net_m2_link.h"
+#include "jsp_session_handshake.h"
 
 #include "backend.h"
 #include "zpp/zpp_bits.h"
@@ -68,6 +70,26 @@ static void add_remote(Gekko::MessageSystem& receiver, int handle, uint8_t endpo
 
 namespace jspnet {
 struct NetSessionTest {
+    static void settings_drain()
+    {
+        const int failures_before = g_fail;
+        UdpMux mux;
+        M2LinkT<jpsm::Transport> link(mux);
+        const Endpoint admitted{0, 1};
+        link.set_peer(1, admitted);
+        auto& queue = mux.q_[kTagSettings];
+        queue.push_back({admitted, {1}, 0});
+
+        size_t calls = 0;
+        const size_t drained = link.drain([&](uint8_t, const uint8_t*, size_t, uint64_t) {
+            // Replenish as a concurrent mux pump could. Stop after the expected batch to keep the baseline finite.
+            if (++calls <= UdpMux::kMaxQueued) queue.push_back({admitted, {1}, 0});
+        });
+        CHECK(drained == UdpMux::kMaxQueued && queue.size() == 1);
+        CHECK(link.drain([](uint8_t, const uint8_t*, size_t, uint64_t) {}) == 1);
+        std::printf("%s settings drain budget\n", g_fail == failures_before ? "ok" : "FAIL");
+    }
+
     static void receive_adapter(const SessionPlan& plan, const Endpoint& admitted,
                                 const Endpoint& other_ip, const Endpoint& other_port)
     {
@@ -210,6 +232,7 @@ static void packet_admission()
 int main(int argc, char** argv)
 {
     packet_admission();
+    NetSessionTest::settings_drain();
     if (argc == 2 && std::strcmp(argv[1], "--admission-only") == 0) return g_fail ? 1 : 0;
 
     // ---- Endpoint: 6-byte wire form, independent of padding ----

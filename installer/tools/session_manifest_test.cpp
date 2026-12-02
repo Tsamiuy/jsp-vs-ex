@@ -2,6 +2,7 @@
 // No game, no GPU. installer/tools/session_manifest_test.sh builds and runs it.
 #include "../port/jsp/jsp_session_handshake.h"
 #include "../port/jsp/jsp_mods_glue.h"   // the mod-set fold into Caps::build (jmods::net_build)
+#include "../port/jsp/jsp_snapshot_sync.h"
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -130,6 +131,20 @@ int main(int argc, char** argv)
     { Id id; CHECK(!values_valid([] { Values v = defaults(); v.v[(size_t)Id::KoTarget] = 6; return v; }(), &id) && id == Id::KoTarget); }
     { Id id; CHECK(!values_valid([] { Values v = defaults(); v.v[(size_t)Id::TrainInfStamina] = 1; return v; }(), &id) && id == Id::TrainInfStamina); }
 
+    // The exclusion digest describes what can actually be saved and restored.
+    CHECK(snapshot_exclusion_fingerprint(nullptr, false) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x50000000+0x1000", true) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x30000000+0x1000", false) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x30000000+0x1000", true) != 0);
+    CHECK(snapshot_exclusion_fingerprint("0xd1000000+0x1000,0xdf000000+0x1000", false) != 0);
+    CHECK(snapshot_exclusion_fingerprint("0xf000+0x2000", false) == snapshot_exclusion_fingerprint("0x10000+0x1000", false));
+    const uint64_t full_page = snapshot_exclusion_fingerprint("0x10000+0x1000", false);
+    CHECK(full_page != 0);
+    CHECK(full_page == snapshot_exclusion_fingerprint("0x50000000+0x1000,0x10000+0x1000", false));
+    CHECK(full_page != snapshot_exclusion_fingerprint("0x10000+0x800,0x10800+0x800", false));   // same bytes, different removed pages
+    CHECK(snapshot_exclusion_fingerprint("0x10400+0x800", false) == snapshot_exclusion_fingerprint("0x10800+0x400,0x10400+0x400", false));
+    CHECK(snapshot_exclusion_fingerprint("0xffff000+0x2000", false) == snapshot_exclusion_fingerprint("0xffff000+0x1000,0x10000000+0x1000", false));
+
     // --- manifest ---
     Manifest m; m.session = 77; m.revision = 1; m.host = 0; m.roster = 0x07; m.seed = 0xdeadbeef; m.values = rb_values();
     const auto mb = encode_manifest(m);
@@ -155,11 +170,15 @@ int main(int argc, char** argv)
       c.tick_modes[TickMode::HashStart] = 500;
       c.tick_modes[TickMode::SnapshotSite] = 1;
       c.tick_modes[TickMode::SnapshotSiteMs] = 1000;
+      c.tick_modes[TickMode::SnapshotQuiesceFibers] = 0;
       auto h = encode_hello(9, 2, c); CHECK(h.size() <= kMaxMessage);
       CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::None && slot == 2 && o.build == 5 && !o.rollback && o.hi == c.hi &&
             o.tick_modes.values == c.tick_modes.values);
       auto truncated = h; truncated.pop_back();
       CHECK(decode_hello(truncated.data(), truncated.size(), &slot, &o) == Reason::Malformed);
+      truncated[5] = 7;
+      Header header;
+      CHECK(decode_header(truncated.data(), truncated.size(), &header) == Reason::SchemaMismatch);
       auto invalid = h; invalid[kHeaderSize + 10 + 12 * kCount + static_cast<size_t>(TickMode::CriPerTick)] = 5;
       CHECK(decode_hello(invalid.data(), invalid.size(), &slot, &o) == Reason::Malformed);
       h.push_back(1); CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::Malformed); }
@@ -701,6 +720,31 @@ int main(int argc, char** argv)
         CHECK(q.p[0].host->state() == State::Started && q.p[0].ev.active());               // mid-match Hello never ends the match
         std::unique_ptr<Room> h3; Room& w = *happy(0x03, h3); Caps dbg = w.caps; dbg.epoch = w.p[1].cl->epoch(); dbg.debug_active = true; h = encode_hello(77, 1, dbg); w.p[0].host->on_message(1, h.data(), h.size(), 0);
         CHECK(w.p[0].host->state() == State::Failed && w.p[0].host->reason() == Reason::DebugSwitch);
+    }
+    {   // An active fiber override changes the gate. The same override is inert when quiesce is diagnostic-only.
+        CHECK(jsy::blocks_away_fibers(true, nullptr) && jsy::blocks_away_fibers(true, ""));
+        CHECK(jsy::blocks_away_fibers(true, "1") && !jsy::blocks_away_fibers(true, "0"));
+        CHECK(!jsy::blocks_away_fibers(false, nullptr) && !jsy::blocks_away_fibers(false, "0"));
+        for (const bool enforced : {false, true}) {
+            Room r(0x03);
+            r.caps.tick_modes[TickMode::SnapshotQuiesceFibers] = jsy::blocks_away_fibers(enforced, nullptr);
+            Caps client = r.caps;
+            client.tick_modes[TickMode::SnapshotQuiesceFibers] = jsy::blocks_away_fibers(enforced, "0");
+            r.make_host(); r.make_client(1, client);
+            r.p[0].host->begin(77, 3, 1, 0); r.join_all();
+            const Reason reason = r.p[0].host->propose(rb_values(), 0);
+            r.pump();
+            if (enforced) {
+                CHECK(reason == Reason::TickModeMismatch && all_clean(r));
+                const std::string text = "JSP_SNAPSHOT_QUIESCE_FIBERS differs (host 1, peer slot 1 = 0)";
+                CHECK(r.p[0].host->reason_text() == text);
+                CHECK(r.p[1].cl->state() == State::Cancelled && r.p[1].cl->reason_text() == text);
+            } else {
+                CHECK(reason == Reason::None && r.p[0].host->start(0) == Reason::None);
+                r.pump();
+                CHECK(r.p[1].cl->state() == State::Started);
+            }
+        }
     }
     {   // A new join with a different mode invalidates an already acknowledged proposal, including in a mesh.
         std::unique_ptr<Room> hold; Room& r = *happy(0x07, hold);

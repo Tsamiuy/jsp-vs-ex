@@ -176,7 +176,8 @@ void UdpMux::pump()
         }
     }
     uint8_t buf[kMaxDatagram + 1 + 64];   // 64 spare bytes: a relayed datagram carries the relay header (re-psn), unwrapped below
-    for (;;) {
+    // Yield the mux lock between batches even if the socket stays readable. Drops and ICMP resets spend the same budget.
+    for (size_t attempt = 0; attempt < kMaxQueued; ++attempt) {
         sockaddr_in a{}; socklen_t_ l = sizeof a;
         int n = (int)::recvfrom((SOCK_T)sock_, (char*)buf, sizeof buf, 0, (sockaddr*)&a, &l);
         if (n < 0) {
@@ -342,7 +343,7 @@ void MessageHub::pump()
 {
     mux_.pump();
     Endpoint from; std::vector<uint8_t> d;
-    while (mux_.pop(kTagMessage, from, d)) {
+    for (size_t i = 0; i < UdpMux::kMaxQueued && mux_.pop(kTagMessage, from, d); ++i) {
         MessageChannel* c = find(from);
         if (!c) {
             if (d.size() < kChHdr || d[0] != 0 || get32(d.data() + 17) != 0) { ignored++; continue; }   // only a first DATA message opens a channel
@@ -432,7 +433,7 @@ GekkoNetResult** ad_recv(int* n)
     if (g_mux && g_plan) {
         g_mux->pump();
         Endpoint from{}; std::vector<uint8_t> d;
-        while (g_mux->pop(kTagGekko, from, d)) {
+        for (size_t i = 0; i < UdpMux::kMaxQueued && g_mux->pop(kTagGekko, from, d); ++i) {
             if (!g_plan->has_remote(from)) continue;
             GekkoNetResult* r = (GekkoNetResult*)std::malloc(sizeof(GekkoNetResult));
             const std::array<uint8_t, 6> w = from.wire();

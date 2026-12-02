@@ -6,8 +6,10 @@
 
 #include "jsp_session_registry.h"
 #include "jsp_session_digest.h"
+#include "jsp_snapshot_core.h"
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace jpsm {
@@ -119,6 +121,38 @@ struct Cur {
     uint64_t get(int k) { if (i + k > n) { bad = true; return 0; } uint64_t v = 0; for (int j = 0; j < k; ++j) v |= uint64_t(p[i + j]) << (8 * j); i += k; return v; }
     bool done() const { return !bad && i == n; }
 };
+}
+
+inline uint64_t snapshot_exclusion_fingerprint(const char* text, bool ls)
+{
+    std::vector<jss::Range> exclusions;
+    if (!jss::parse_ranges(text, &exclusions) || exclusions.empty()) return 0;
+
+    // Include the whole potential stack region. A page that is uncommitted now can be captured later.
+    std::vector<jss::Range> clipped;
+    jss::visit_capture_windows(ls, jss::kCallbackStackBase, [&](uint32_t lo, uint64_t hi) {
+        for (const auto& range : exclusions) {
+            const uint64_t first = std::max(lo, range.a), last = std::min(hi, jss::end_of(range));
+            if (first < last) clipped.push_back({static_cast<uint32_t>(first), static_cast<uint32_t>(last - first)});
+        }
+    });
+    if (clipped.empty()) return 0;
+
+    std::vector<uint8_t> bytes;
+    const auto encode = [&](const std::vector<jss::Range>& ranges) {
+        wire::put(bytes, ranges.size(), 8);
+        for (const auto& range : ranges) {
+            wire::put(bytes, range.a, 4);
+            wire::put(bytes, range.n, 4);
+        }
+    };
+    // Capture drops pages covered by individual exclusions and preserves the union of all excluded bytes elsewhere.
+    encode(jss::inner_pages(clipped));
+    encode(jss::normalise(std::move(clipped)));
+    const auto digest = sha256(bytes.data(), bytes.size());
+    wire::Cur prefix{digest.data(), digest.size()};
+    const uint64_t fingerprint = prefix.get(8);
+    return fingerprint ? fingerprint : 1;
 }
 
 inline std::vector<uint8_t> encode_manifest(const Manifest& m)
