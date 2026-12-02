@@ -953,17 +953,33 @@ void pump_tick(uint64_t t)
                 log("propose refused", std::string(jpsm::explain(r)) + " (field " + jpsm::rule(bad).name + ")");
                 if (r != jpsm::Reason::NotReady || g.propose_tries >= 20) {   // only NotReady can change by waiting; every other refusal is deterministic: no retry
                     g.mh->cancel(r);   // the client gets a handshake Cancel with this reason and ends at once with its text
-                    pump_fail(std::string("host settings refused: ") + jpsm::explain(r));
+                    pump_fail(r == jpsm::Reason::CheatActive
+                                  ? jpsm::cheat_text(jpsm::Where::Here, bad)
+                                  : std::string("host settings refused: ") + jpsm::explain(r));
                 }
             }
         }
         if (st == jpsm::State::Ready) g.mh->start(0);
-        if (jpsm::terminal(st) && st != jpsm::State::Ended) pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mh->reason()));
+        if (jpsm::terminal(st) && st != jpsm::State::Ended) {
+            const auto where = jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot());
+            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive
+                          ? jpsm::cheat_text(where, g.mh->bad_id())
+                          : std::string("match cancelled: ") + jpsm::explain(g.mh->reason()));
+        }
         if (st == jpsm::State::Started) g.m2_started = true;
     } else {
         g.mc->tick(t);
         const jpsm::State st = g.mc->state();
-        if (jpsm::terminal(st) && st != jpsm::State::Ended) pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mc->reason()) + " (field " + jpsm::rule(g.mc->bad_id()).name + ")");
+        if (jpsm::terminal(st) && st != jpsm::State::Ended) {
+            const bool cancelled = st == jpsm::State::Cancelled;
+            if (g.mc->reason() == jpsm::Reason::CheatActive) {
+                pump_fail(jpsm::cheat_text(jpsm::cheat_where_client(cancelled, 2), g.mc->bad_id()));
+            } else {
+                std::string why = jpsm::explain(g.mc->reason());
+                if (!cancelled) why += std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")";
+                pump_fail("match cancelled: " + why);
+            }
+        }
         if (st == jpsm::State::Started) g.m2_started = true;
     }
 }

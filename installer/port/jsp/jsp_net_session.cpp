@@ -429,7 +429,7 @@ void ad_send(GekkoNetAddress* a, const char* data, int len)
 GekkoNetResult** ad_recv(int* n)
 {
     g_results.clear();
-    if (g_mux) {
+    if (g_mux && g_plan) {
         g_mux->pump();
         Endpoint from{}; std::vector<uint8_t> d;
         while (g_mux->pop(kTagGekko, from, d)) {
