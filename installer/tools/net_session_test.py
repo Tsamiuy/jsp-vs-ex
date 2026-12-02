@@ -382,6 +382,7 @@ def check_tick_modes(exe, deadline):
         "snapshot_exclude": "JSP_SNAPSHOT_EXCLUDE differs (host none, peer slot 1 = 123456789012345)",
         "old": "the other player has a different settings version (update the game)",
         "old_r4": "the other player has a different settings version (update the game)",
+        "old_r1": "the other player has a different settings version (update the game)",
     }
     failures = 0
     for name, reason in cases.items():

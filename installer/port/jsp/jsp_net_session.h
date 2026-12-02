@@ -80,7 +80,7 @@ public:
     uint16_t local_port() const { return port_; }
     void set_link_model(const LinkModel& m);
     void send(const Endpoint& to, uint8_t tag, const uint8_t* data, size_t len);
-    void pump();                                             // flush delayed sends, read every pending datagram into the tag queues
+    void pump();                                             // flush delayed sends, then receive at most kMaxQueued datagrams per pass
     // ENHANCEMENT (rollback over re-psn; jsp_net_repsn_client.h): hooks of the re-psn client. Both run with the mux lock held and must not call pump().
     //   rx_hook: every received datagram, before the tag test. 0 = not mine, 1 = consumed (dropped), 2 = rewritten: buf / n / from now hold the unwrapped relay payload (it is never longer than the datagram).
     //   tx_hook: the final bytes of every send (tag included). true = the hook sent them through the relay itself.

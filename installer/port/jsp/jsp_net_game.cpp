@@ -64,7 +64,6 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_session_handshake.h"
 #include "jsp_session_reader.h"
 #include "jsp_session_manifest.h"
-#include "jsp_snapshot_core.h"
 #include "jsp_snapshot_sync.h"
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
@@ -1725,30 +1724,16 @@ jpsm::TickModes local_tick_modes()
     modes[TickMode::SnapshotIo] = io && *io ? io[0] != '0' : env_on("JSP_SNAPSHOT_WW");
     const char* quiesce = std::getenv("JSP_SNAPSHOT_QUIESCE");
     const char* sync = std::getenv("JSP_SNAPSHOT_SYNC");
-    const bool wait = modes[TickMode::SnapshotIo] || (quiesce && quiesce[0] == '2') || (sync && sync[0] == '2');
+    const bool quiesce_enforced = modes[TickMode::SnapshotIo] || (quiesce && quiesce[0] == '2');
+    const bool wait = quiesce_enforced || (sync && sync[0] == '2');
+    modes[TickMode::SnapshotQuiesceFibers] = jsy::blocks_away_fibers(quiesce_enforced, std::getenv("JSP_SNAPSHOT_QUIESCE_FIBERS"));
     modes[TickMode::SnapshotSite] = wait && env_on("JSP_SNAPSHOT_SITE");
     const char* site_ms = std::getenv("JSP_SNAPSHOT_SITE_MS");
     modes[TickMode::SnapshotSiteMs] = !modes[TickMode::SnapshotSite] ? 0 :
         site_ms && *site_ms ? static_cast<uint32_t>(std::strtoul(site_ms, nullptr, 10)) : jsy::Cfg{}.site_wait_ms;
 
-    std::vector<jss::Range> exclusions;
-    if (jss::parse_ranges(std::getenv("JSP_SNAPSHOT_EXCLUDE"), &exclusions) && !exclusions.empty()) {
-        std::vector<uint8_t> bytes;
-        const auto encode = [&](const std::vector<jss::Range>& ranges) {
-            jpsm::wire::put(bytes, ranges.size(), 8);
-            for (const auto& range : ranges) {
-                jpsm::wire::put(bytes, range.a, 4);
-                jpsm::wire::put(bytes, range.n, 4);
-            }
-        };
-        // The capture removes fully covered pages per range, then masks excluded bytes on the remaining pages.
-        encode(jss::inner_pages(exclusions));
-        encode(jss::normalise(std::move(exclusions)));
-        const auto digest = jpsm::sha256(bytes.data(), bytes.size());
-        jpsm::wire::Cur prefix{digest.data(), digest.size()};
-        const uint64_t fingerprint = prefix.get(8);
-        modes[TickMode::SnapshotExclude] = fingerprint ? fingerprint : 1;
-    }
+    modes[TickMode::SnapshotExclude] = jpsm::snapshot_exclusion_fingerprint(
+        std::getenv("JSP_SNAPSHOT_EXCLUDE"), modes[TickMode::SnapshotLs]);
     for (const auto mode : {TickMode::HashScene, TickMode::HashRngPtrs, TickMode::HashCamCache, TickMode::HashFighter}) {
         const auto key = jpsm::tick_mode_key(mode);
         const char* value = jpdg::honoured(key.c_str(), std::getenv(key.c_str()), env_on(jpdg::kAllowKey), nullptr);
@@ -1837,11 +1822,13 @@ void conn_close()
         g.mux.set_link_model(LinkModel());
         g.mh->finish_settings_refusal([] {
             const uint64_t until = now_ms() + 100;
-            do {
-                Sleep(10);
+            while (now_ms() < until) {
                 g.mux.pump();
                 g.link->drain([](uint8_t peer, const uint8_t* d, size_t n, uint64_t ms) { g.mh->on_message(peer, d, n, ms); });
-            } while (g.mh->settings_refusal_pending() && now_ms() < until);
+                const uint64_t t = now_ms();
+                if (!g.mh->settings_refusal_pending() || t >= until) break;
+                Sleep(static_cast<DWORD>(std::min<uint64_t>(10, until - t)));
+            }
         });
     }
     g.ev.clear();                     // a settings layer still installed (closed mid-handshake) is removed; restored() tells the settings reader

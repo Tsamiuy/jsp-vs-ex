@@ -137,7 +137,8 @@ static int tick_modes_test(const std::string& scenario)
     // Old schema and Hello length, with the same build word.
     const size_t modes_offset = kHeaderSize + 10 + 12 * kCount;
     if (scenario == "old") { hello[5] = 2; hello.resize(modes_offset); }
-    if (scenario == "old_r4") { hello[5] = 6; hello.resize(hello.size() - 5); }
+    if (scenario == "old_r4") { hello[5] = 6; hello.resize(hello.size() - 6); }
+    if (scenario == "old_r1") { hello[5] = 7; hello.pop_back(); }
     host.on_message(1, hello.data(), hello.size(), 0);
     Values proposal = defaults();
     proposal.v[static_cast<size_t>(Id::Rollback)] = scenario != "rollback_off";
