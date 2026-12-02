@@ -64,6 +64,8 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_session_handshake.h"
 #include "jsp_session_reader.h"
 #include "jsp_session_manifest.h"
+#include "jsp_snapshot_core.h"
+#include "jsp_snapshot_sync.h"
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
 
@@ -110,6 +112,7 @@ int render60_mode() { return 0; }
 #endif
 
 using namespace jspnet;
+using jpsm::TickMode;
 constexpr uint32_t kMaxPrediction = 8, kRingDepth = 12;   // ring depth must exceed the prediction window (NetSession::start refuses otherwise)
 
 bool env_on(const char* n) { const char* e = std::getenv(n); return e && *e && e[0] != '0'; }
@@ -841,7 +844,10 @@ bool m2_cancelled_within(int ms, std::string* text)
         { std::lock_guard<std::mutex> lk(g.pump.mutex());
           if (g.plan_ready) {
               const jpsm::State st = g.host ? g.mh->state() : g.mc->state();
-              if (jpsm::terminal(st) && st != jpsm::State::Ended) { *text = std::string("match cancelled: ") + jpsm::explain(g.host ? g.mh->reason() : g.mc->reason()); return true; }
+              if (jpsm::terminal(st) && st != jpsm::State::Ended) {
+                  *text = "match cancelled: " + (g.host ? g.mh->reason_text() : g.mc->reason_text());
+                  return true;
+              }
           } }
         if (waited >= ms) return false;
         Sleep(20);
@@ -878,7 +884,7 @@ uint64_t random_session_id()
 // ---- the pump thread: rendezvous, handshake objects, handshake driving (everything under the pump mutex) ----------------------------------------------------------
 void pump_tick(uint64_t t)
 {
-    if (g.phase.load() == Phase::Off || g.m2_ended.load()) return;   // once ended nothing more is logged or driven (no 10 lines a second after a refusal)
+    if (g.phase.load() == Phase::Off || jpsm::pump_ended_match(g.m2_ended.load(), g.mh.get(), t)) return;
     if (g.rp) g.rp->pump();   // re-psn: from the very first tick, BEFORE the startup-evidence wait (up to 240 s): the server drops a client that does not poll for 90 s (heartbeat inside psnr_poll); this thread is the only one that calls the psnr client
     if (!g.evidence_ready.load()) {   // the handshake belongs after boot: Startup-field evidence (renderer pipe state, installed render60 mode) must exist when a proposal is checked
         uint64_t& first = g.ev_first; uint64_t& next = g.ev_next;   // per connection (conn_close resets them)
@@ -940,7 +946,7 @@ void pump_tick(uint64_t t)
     // The handshake keeps ticking for the whole match (keep-alives, Start retransmits, Cancel handling); after handover() it only stops its own silence checks.
     if (g.host) {
         g.mh->tick(t);
-        const jpsm::State st = g.mh->state();
+        jpsm::State st = g.mh->state();
         if (st == jpsm::State::Open && (g.mh->hellos() & 0b10) && g.propose_tries < 20) {
             // The shared graphics profile, not the host's own Model detail / Object draw distance / Shadow range (Caps accepts only the
             // shared value for those); PIPE and render60 as the renderer started (startup evidence is ready here, above).
@@ -948,7 +954,7 @@ void pump_tick(uint64_t t)
             v.v[static_cast<size_t>(jpsm::Id::Rollback)] = 1;
             const jpsm::Reason r = g.mh->propose(v, t);
             g.propose_tries++;
-            if (r != jpsm::Reason::None) {
+            if (r != jpsm::Reason::None && r != jpsm::Reason::TickModeMismatch) {
                 const jpsm::Id bad = g.mh->bad_id();   // Host::bad_id names the field of a capability / range refusal (ev.fail_id() is only for install failures)
                 log("propose refused", std::string(jpsm::explain(r)) + " (field " + jpsm::rule(bad).name + ")");
                 if (r != jpsm::Reason::NotReady || g.propose_tries >= 20) {   // only NotReady can change by waiting; every other refusal is deterministic: no retry
@@ -956,15 +962,17 @@ void pump_tick(uint64_t t)
                     pump_fail(r == jpsm::Reason::CheatActive
                                   ? jpsm::cheat_text(jpsm::Where::Here, bad)
                                   : std::string("host settings refused: ") + jpsm::explain(r));
+                    return;
                 }
             }
+            st = g.mh->state();
         }
         if (st == jpsm::State::Ready) g.mh->start(0);
         if (jpsm::terminal(st) && st != jpsm::State::Ended) {
             const auto where = jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot());
             pump_fail(g.mh->reason() == jpsm::Reason::CheatActive
                           ? jpsm::cheat_text(where, g.mh->bad_id())
-                          : std::string("match cancelled: ") + jpsm::explain(g.mh->reason()));
+                          : "match cancelled: " + g.mh->reason_text());
         }
         if (st == jpsm::State::Started) g.m2_started = true;
     } else {
@@ -975,8 +983,9 @@ void pump_tick(uint64_t t)
             if (g.mc->reason() == jpsm::Reason::CheatActive) {
                 pump_fail(jpsm::cheat_text(jpsm::cheat_where_client(cancelled, 2), g.mc->bad_id()));
             } else {
-                std::string why = jpsm::explain(g.mc->reason());
-                if (!cancelled) why += std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")";
+                std::string why = g.mc->reason_text();
+                if (!cancelled && g.mc->reason() != jpsm::Reason::SchemaMismatch)
+                    why += std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")";
                 pump_fail("match cancelled: " + why);
             }
         }
@@ -1230,6 +1239,11 @@ void task_watch_start()
 // tick count spent loading then differs between the PCs, and per-tick state the checksum does not cover drifts (the CPU opponent acted 1 tick apart, two-copy test).
 extern "C" volatile uint32_t g_hud_calls;   // jsp_game.cpp: calls of the fight HUD draw
 bool start_at_anchor() { static const bool v = [] { char b[16] = {}; const char* g = gated_get("JSP_ROLLBACK_START", b, sizeof b); return !(g && !std::strcmp(g, "fight")); }(); return v; }
+bool sparse_saving_on()
+{
+    char text[8] = {};
+    return jpsm::read_tick_mode(TickMode::SparseSaving, gated_get("JSP_ROLLBACK_LIMITED_SAVING", text, sizeof text));
+}
 void load_feed()
 {
     char fp[400] = {}, sk[16] = {};
@@ -1267,8 +1281,8 @@ void start_session(ppu_context* c)
     cfg.local_delay.assign(g.plan.local_count, (uint8_t)vals.v[static_cast<size_t>(jpsm::Id::InputDelay)]);          // from the manifest: both peers agree
     g.bv.delay = (int)vals.v[static_cast<size_t>(jpsm::Id::InputDelay)];   // status badge: the match's input delay (the same on both PCs)
     cfg.disconnect_timeout_ms = vals.v[static_cast<size_t>(jpsm::Id::GraceSeconds)] * 1000u;                          // the grace window = the disconnect timeout
-    { char ls[8] = {}; const char* lv = gated_get("JSP_ROLLBACK_LIMITED_SAVING", ls, sizeof ls); cfg.limited_saving = lv && lv[0] == '1';   // TEST (A/B, both PCs alike): GekkoNet sparse saving (SessionConfig::limited_saving)
-      if (cfg.limited_saving) std::fprintf(stderr, "[net] TEST: sparse saving on (JSP_ROLLBACK_LIMITED_SAVING=1)\n"); }
+    cfg.limited_saving = g.caps.tick_modes[TickMode::SparseSaving];
+    if (cfg.limited_saving) std::fprintf(stderr, "[net] TEST: sparse saving on (JSP_ROLLBACK_LIMITED_SAVING=1)\n");
     { char rb[16] = {}; g.record = jsp_setting_get("JSP_ROLLBACK_RECORD", rb, sizeof rb) && rb[0] && rb[0] != '0'; }   // ENHANCEMENT (replays): see save_replay
     if (g.record) { cfg.record = true; cfg.record_user_data = replay_user_data(vals); }
     std::string why;
@@ -1680,6 +1694,65 @@ void install_process_wide()
     task_diag_install();
 }
 
+// These startup switches are exported before main. Use the same sources and defaults as the
+// existing capture readers. The CRI loop here has one cycle and uses the original file wait.
+jpsm::TickModes local_tick_modes()
+{
+    jpsm::TickModes modes;
+    modes[TickMode::AudioLock] = audio_lock_on();
+    modes[TickMode::CriLock] = cri_lock_on();
+    modes[TickMode::GuestClock] = guest_clock_on();
+    modes[TickMode::ThreadRegs] = thread_regs_on();
+    modes[TickMode::Start] = start_at_anchor();
+    modes[TickMode::SparseSaving] = sparse_saving_on();
+    modes[TickMode::ReplayClock] = env_on("JSP_STEP_TURBO");
+    modes[TickMode::SnapshotLs] = env_on("JSP_SNAPSHOT_LS");
+    const char* suspend = std::getenv("JSP_SNAPSHOT_SUSPEND");
+    modes[TickMode::SnapshotSuspend] = !suspend || suspend[0] != '0';
+    const char* io = std::getenv("JSP_SNAPSHOT_IO");
+    modes[TickMode::SnapshotIo] = io && *io ? io[0] != '0' : env_on("JSP_SNAPSHOT_WW");
+    const char* quiesce = std::getenv("JSP_SNAPSHOT_QUIESCE");
+    const char* sync = std::getenv("JSP_SNAPSHOT_SYNC");
+    const bool wait = modes[TickMode::SnapshotIo] || (quiesce && quiesce[0] == '2') || (sync && sync[0] == '2');
+    modes[TickMode::SnapshotSite] = wait && env_on("JSP_SNAPSHOT_SITE");
+    const char* site_ms = std::getenv("JSP_SNAPSHOT_SITE_MS");
+    modes[TickMode::SnapshotSiteMs] = !modes[TickMode::SnapshotSite] ? 0 :
+        site_ms && *site_ms ? static_cast<uint32_t>(std::strtoul(site_ms, nullptr, 10)) : jsy::Cfg{}.site_wait_ms;
+
+    std::vector<jss::Range> exclusions;
+    if (jss::parse_ranges(std::getenv("JSP_SNAPSHOT_EXCLUDE"), &exclusions) && !exclusions.empty()) {
+        std::vector<uint8_t> bytes;
+        const auto encode = [&](const std::vector<jss::Range>& ranges) {
+            jpsm::wire::put(bytes, ranges.size(), 8);
+            for (const auto& range : ranges) {
+                jpsm::wire::put(bytes, range.a, 4);
+                jpsm::wire::put(bytes, range.n, 4);
+            }
+        };
+        // The capture removes fully covered pages per range, then masks excluded bytes on the remaining pages.
+        encode(jss::inner_pages(exclusions));
+        encode(jss::normalise(std::move(exclusions)));
+        const auto digest = jpsm::sha256(bytes.data(), bytes.size());
+        jpsm::wire::Cur prefix{digest.data(), digest.size()};
+        const uint64_t fingerprint = prefix.get(8);
+        modes[TickMode::SnapshotExclude] = fingerprint ? fingerprint : 1;
+    }
+    for (const auto mode : {TickMode::HashScene, TickMode::HashRngPtrs, TickMode::HashCamCache, TickMode::HashFighter}) {
+        const auto key = jpsm::tick_mode_key(mode);
+        const char* value = jpdg::honoured(key.c_str(), std::getenv(key.c_str()), env_on(jpdg::kAllowKey), nullptr);
+        modes[mode] = jpsm::read_tick_mode(mode, value);
+    }
+    const char* hash_start = std::getenv("JSP_FIGHT_HASH_START");
+    const char* hash_count = std::getenv("JSP_FIGHT_HASH");
+    const bool hashing = hash_count && *hash_count && hash_count[0] != '0';
+    const unsigned long count = hashing ? std::strtoul(hash_count, nullptr, 10) : 0;
+    modes[TickMode::HashStart] = !hashing ? 0 :
+        hash_start && *hash_start ? static_cast<uint32_t>(std::strtoul(hash_start, nullptr, 10)) : 3880;
+    modes[TickMode::HashCount] = !hashing ? 0 : count > 1 ? static_cast<uint32_t>(count) : 3000;
+    modes.effective_cadence();
+    return modes;
+}
+
 // Opens the connection of one session and enters Phase::Handshake, as the start-up path always did. false + why / code: nothing is left open (the caller logs
 // why and calls conn_close to be sure). Main thread, with the pump thread stopped.
 bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
@@ -1698,6 +1771,7 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
     // the host binds its port; over re-psn a fixed port is optional (0 = any, firewalls); a direct join takes any port
     if (!g.mux.open(c.host || c.repsn ? c.port : 0, &err)) { *code = jpno::Refusal::NoSocket; *why = "cannot open the UDP socket: " + err; return false; }
     g.caps.build = g_net_build;   // build_id() with the mod set folded in
+    g.caps.tick_modes = local_tick_modes();
     // local preferences into the effective-value object (the proposal of a host starts from these; a client's own layer sits under the host's). Read per
     // session.
     for (size_t i = 0; i < jpsm::kCount; ++i) {
@@ -1746,6 +1820,18 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
 void conn_close()
 {
     g.pump.stop();                    // joins the pump thread: nothing touches the handshake objects, the rendezvous or the re-psn client after this
+    if (g.mh && g.mh->settings_refusal_pending()) {
+        // Keep the old socket and room open until receipts arrive or the remaining retries are used.
+        g.mux.set_link_model(LinkModel());
+        g.mh->finish_settings_refusal([] {
+            const uint64_t until = now_ms() + 100;
+            do {
+                Sleep(10);
+                g.mux.pump();
+                g.link->drain([](uint8_t peer, const uint8_t* d, size_t n, uint64_t ms) { g.mh->on_message(peer, d, n, ms); });
+            } while (g.mh->settings_refusal_pending() && now_ms() < until);
+        });
+    }
     g.ev.clear();                     // a settings layer still installed (closed mid-handshake) is removed; restored() tells the settings reader
     g.mh.reset(); g.mc.reset(); g.link.reset();
     g.rz.reset(); g.rrz = nullptr;    // the rendezvous uses the re-psn client and the hub: first

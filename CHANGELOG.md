@@ -5,6 +5,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 ## [Unreleased]
 
 - **Rollback (experimental):** Reject packets from endpoints outside the session, accept spectator streams only from the host, and bind disconnect claims to the actor's endpoint. Rollback session magic comes from the system random device.
+- **Rollback (experimental):** Check that players use compatible tick settings before starting. A refusal names the setting and both effective values. Disconnected actors stay out of the session until a new connection.
 
 ## [0.7.1] - 2026-11-26
 

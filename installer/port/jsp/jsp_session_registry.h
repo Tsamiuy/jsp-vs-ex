@@ -13,12 +13,13 @@
 #include "jsp_session_settings.h"
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace jpsm {
 
-inline constexpr uint16_t kSchema = 2;   // 2: GraceSeconds appended
+inline constexpr uint16_t kSchema = 7;   // 7: effective tick and file-barrier modes with refusal receipts
 
 // Wire order. Count is the number of synchronized fields every manifest carries exactly once.
 enum class Id : uint8_t {
@@ -238,13 +239,88 @@ inline std::string value_text(Id id, uint32_t v)
     return std::to_string(v);
 }
 
-// What one peer can honour. Built from the registry defaults; a newer build widens it, an older build lacks the rollback bit.
+// FIX (rollback determinism): these modes describe what a peer already runs. The host compares them without applying an overlay.
+enum class TickMode : uint8_t {
+    AudioLock, CriLock, CriPerTick, GuestClock, ThreadRegs, ReplayClock, Start, SparseSaving,
+    SnapshotLs, SnapshotIo, SnapshotSuspend, SnapshotExclude, HashCount, HashStart, HashScene, HashRngPtrs, HashSetup, HashCamCache, HashFighter,
+    SnapshotSite, SnapshotSiteMs, FsExact, FsMid, LwcondWake, LoaderWait, SnapshotSiteIdle,
+    Count
+};
+inline constexpr size_t kTickModeCount = static_cast<size_t>(TickMode::Count);
+inline constexpr std::array<const char*, kTickModeCount> kTickModeSuffixes{{
+    "AUDIO_TICKLOCK", "NET_CRI_LOCK", "NET_CRI_PER_TICK", "NET_GUEST_CLOCK", "NET_THREAD_REGS",
+    "STEP_TURBO", "ROLLBACK_START", "ROLLBACK_LIMITED_SAVING",
+    "SNAPSHOT_LS", "SNAPSHOT_IO", "SNAPSHOT_SUSPEND", "SNAPSHOT_EXCLUDE",
+    "FIGHT_HASH", "FIGHT_HASH_START", "FIGHT_HASH_SCENE", "FIGHT_HASH_RNG_PTRS", "FIGHT_HASH_SETUP",
+    "FIGHT_HASH_CAM_CACHE", "FIGHT_HASH_FIGHTER",
+    "SNAPSHOT_SITE", "SNAPSHOT_SITE_MS", "NET_FS_EXACT", "NET_FS_MID", "LWCOND_WAKE",
+    "NET_LOADER_WAIT", "SNAPSHOT_SITE_IDLE"
+}};
+inline std::string tick_mode_key(TickMode mode)
+{
+    return std::string(mode == TickMode::LwcondWake ? "PS3_" : "JSP_") + kTickModeSuffixes[static_cast<size_t>(mode)];
+}
+
+inline uint8_t read_tick_mode(TickMode mode, const char* text)
+{
+    switch (mode) {
+    case TickMode::CriPerTick: {
+        const long n = text && *text ? std::strtol(text, nullptr, 10) : 2;
+        return n < 1 ? 1 : n > 4 ? 4 : static_cast<uint8_t>(n);
+    }
+    case TickMode::Start: return !text || std::strcmp(text, "fight") != 0;   // 0 = fight HUD, 1 = camera anchor
+    case TickMode::SparseSaving: return text && text[0] == '1';
+    case TickMode::HashScene:
+    case TickMode::HashRngPtrs:
+    case TickMode::HashSetup:
+    case TickMode::HashCamCache:
+    case TickMode::HashFighter: return text && text[0] == '1';
+    case TickMode::ReplayClock: return text && *text && text[0] != '0';   // rollback sets "1" at startup when unset
+    case TickMode::SnapshotLs:
+    case TickMode::SnapshotSite: return text && *text && text[0] != '0';
+    default: return !text || text[0] != '0';
+    }
+}
+
+inline constexpr int tick_mode_bytes(TickMode mode)
+{
+    if (mode == TickMode::SnapshotExclude) return 8;
+    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs) return 4;
+    return 1;
+}
+
+inline bool valid_tick_mode(TickMode mode, uint64_t value)
+{
+    if (mode == TickMode::SnapshotExclude) return true;   // 0 = no exclusions; otherwise a fingerprint of the normalized ranges
+    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs) return value <= UINT32_MAX;
+    return mode == TickMode::CriPerTick ? value >= 1 && value <= 4 : value <= 1;
+}
+
+struct TickModes {
+    std::array<uint64_t, kTickModeCount> values{
+        1, 1, 1, 1, 1, 1, 1, 0,            // audio, clocks, registers and session start
+        0, 1, 1, 0,                        // snapshot coverage
+        1000000, 1, 0, 0, 1, 0, 0,         // hash window and coverage
+        1, 50, 0, 0, 0, 0, 0              // restore sites and file barriers
+    };
+    uint64_t& operator[](TickMode mode) { return values[static_cast<size_t>(mode)]; }
+    uint64_t operator[](TickMode mode) const { return values[static_cast<size_t>(mode)]; }
+    void effective_cadence()   // split cycles only run when both locks are enabled
+    {
+        if (!(*this)[TickMode::AudioLock] || !(*this)[TickMode::CriLock]) (*this)[TickMode::CriPerTick] = 1;
+        if (!(*this)[TickMode::CriLock]) (*this)[TickMode::FsExact] = 0;
+        if ((*this)[TickMode::CriPerTick] == 1) (*this)[TickMode::FsMid] = 0;
+    }
+};
+
+// What one peer can honour, plus the rollback modes it already uses.
 struct Caps {
     uint16_t schema = kSchema;
     uint32_t build = 0;            // simulation build/content fingerprint: must be equal on all peers
     bool rollback = true;          // this build contains the rollback netcode
     uint32_t epoch = 0;            // per-join counter chosen by the client; binds repeated/late messages to one join
     bool debug_active = false;     // a debug-only switch is set on this peer (see kDebugSwitches); sessions refuse it
+    TickModes tick_modes;
     std::array<uint32_t, kCount> lo{}, hi{}, mask{};
     Caps()
     {
