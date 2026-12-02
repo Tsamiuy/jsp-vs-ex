@@ -335,7 +335,7 @@ int main(int argc, char** argv)
         Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].host->begin(77, 0x03, 1, 0);
         const auto zero_epoch = encode_hello(77, 1, r.caps);
         r.p[0].host->on_message(1, zero_epoch.data(), zero_epoch.size(), 0);
-        CHECK(r.p[0].host->hellos() == 0x01);
+        CHECK(r.p[0].host->hellos() == 0);
         std::vector<uint8_t> stale; put_header(stale, Msg::Hello, 76, 0); stale[5] = 2;
         r.p[0].host->on_message(1, stale.data(), stale.size(), 0);
         CHECK(r.p[0].host->state() == State::Open);
