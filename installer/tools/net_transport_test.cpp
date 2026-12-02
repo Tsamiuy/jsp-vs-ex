@@ -36,11 +36,11 @@ static GekkoNetAdapter capture_sync{
     [](void*) {}  // Injected results refer to stack objects alive until HandleData returns.
 };
 
-static void deliver(Gekko::MessageSystem& receiver, uint8_t from, Gekko::PacketType type, const Gekko::MsgBody& body)
+static void deliver(Gekko::MessageSystem& receiver, uint8_t from, Gekko::PacketType type, const Gekko::MsgBody& body, bool sync_request = false)
 {
     std::vector<uint8_t> bytes;
     zpp::bits::out out(bytes);
-    const Gekko::MsgHeader header{type, sync_magic};
+    const Gekko::MsgHeader header{type, sync_request ? uint16_t{0} : sync_magic};
     const bool encoded = success(out(header, body));
     CHECK(encoded);
     if (!encoded) return;
@@ -186,6 +186,14 @@ static void packet_admission()
         CHECK(inputs.size() == 2 && inputs.front()[0] == 41 && inputs.back()[0] == 42);
         const auto& claims = player.remotes[0]->peer_claims;
         CHECK(claims.count(2) && claims.at(2) == 1);
+
+        const Gekko::SyncMsg sync{123};
+        const auto magic = player.remotes[1]->session_magic;
+        deliver(player, other_peer, Gekko::SyncRequest, sync, true);
+        for (int i = 0; i < 6; ++i)
+            deliver(player, other_peer, Gekko::SyncResponse, sync);
+        CHECK(player.remotes[1]->GetStatus() == Gekko::Disconnected);
+        CHECK(player.remotes[1]->sync_num == 0 && player.remotes[1]->session_magic == magic);
     }
     std::printf("%s packet admission (%d checks, %d failed)\n", g_fail ? "FAIL" : "ok", g_n, g_fail);
 }

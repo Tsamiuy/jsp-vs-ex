@@ -7,6 +7,7 @@
 #include "jsp_session_registry.h"
 #include "jsp_session_digest.h"
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace jpsm {
@@ -61,6 +62,38 @@ inline const char* explain(Reason r)
     }
     return "unknown";
 }
+
+// FIX (field report, "1 vs 1 can't be done"): a cheat refusal says which option and on which PC. The old line ("a cheat or training option
+// is on") named no option, and the client named JSP_ROLLBACK, its default field, because a host's Cancel carries only the reason.
+// Where: Here = this PC's own option (field known), Host = the host's Cancel (field unknown), Other = a client's Reject at the host (field known),
+// Room (FIX review M2) = a host's Cancel in a room of 3-4 players: another client's Reject sends the same Cancel, so the culprit is unknown.
+// FIX (review L4): each text is at most about 110 characters (the message line shrinks a longer one); the field goes to the log line only.
+enum class Where : uint8_t { Here, Host, Other, Room };
+inline const char* cheat_label(Id id)
+{
+    switch (id) {
+    case Id::UnlockAll: return "Unlock everything";
+    case Id::TrainInfStamina: return "the Training infinite stamina option";
+    case Id::TrainNormalGain: return "the Training normal gauge gain option";
+    default: return nullptr;
+    }
+}
+// player: for Other in a room of 3-4 players, the culprit's player number (1-4; 0 = not known or 2 players: "the other player")
+inline std::string cheat_text(Where w, Id id, int player = 0)
+{
+    const char* l = cheat_label(id);
+    std::string what = l ? std::string(l) : std::string("a cheat or training option");
+    switch (w) {
+    case Where::Here: return "This PC has " + what + " on. Turn it off in the launcher to play online.";   // FIX (release review L7): not "is on on"
+    case Where::Other: return (player > 0 ? "Player " + std::to_string(player) + "'s PC has " : std::string("The other player's PC has ")) + what + " on. It must be off to play online.";
+    case Where::Room: return "A player's PC has Unlock everything or a training cheat on. It must be off to play online.";
+    default: return "The host's PC has Unlock everything or a training cheat on. It must be off to play online.";
+    }
+}
+// Which text: at the host, its own refusal (culprit = its slot) or a client's; at a client, its own Reject (Failed) or the host's Cancel, which in
+// a room of more than 2 players may come from another client's Reject.
+inline Where cheat_where_host(uint8_t culprit, uint8_t host_slot) { return culprit == host_slot ? Where::Here : Where::Other; }
+inline Where cheat_where_client(bool cancel, int players) { return !cancel ? Where::Here : players > 2 ? Where::Room : Where::Host; }
 
 struct Manifest {
     uint64_t session = 0;

@@ -343,6 +343,44 @@ int main(int argc, char** argv)
             CHECK(r.p[0].host->state() == State::Failed && r.p[0].host->reason() == want && all_clean(r));
         }
     }
+    {   // FIX (field report): the cheat refusal names the option and the PC on both sides
+        CHECK(cheat_text(Where::Here, Id::UnlockAll) == "This PC has Unlock everything on. Turn it off in the launcher to play online.");   // release review L7
+        CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("The other player's PC has the Training infinite stamina option on") == 0);
+        CHECK(cheat_text(Where::Host, Id::Rollback) == "The host's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Here, Id::Rollback) == "This PC has a cheat or training option on. Turn it off in the launcher to play online.");
+        CHECK(cheat_text(Where::Here, Id::TrainNormalGain).find("This PC has the Training normal gauge gain option on.") == 0);
+        // FIX (review M2): a host Cancel in a room of 3-4 players blames no one; the host names the player
+        CHECK(cheat_text(Where::Room, Id::Rollback) == "A player's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Other, Id::UnlockAll, 3) == "Player 3's PC has Unlock everything on. It must be off to play online.");
+        CHECK(cheat_where_client(true, 2) == Where::Host && cheat_where_client(true, 3) == Where::Room && cheat_where_client(true, 4) == Where::Room);
+        CHECK(cheat_where_client(false, 2) == Where::Here && cheat_where_client(false, 4) == Where::Here);
+        CHECK(cheat_where_host(0, 0) == Where::Here && cheat_where_host(2, 0) == Where::Other);
+        {   // FIX (review L4): every text fits the message line (at most 110 characters) and names no field
+            size_t longest = 0;
+            for (Where w : { Where::Here, Where::Host, Where::Other, Where::Room })
+                for (Id id : { Id::UnlockAll, Id::TrainInfStamina, Id::TrainNormalGain, Id::Rollback })
+                    for (int pl = 0; pl <= 4; ++pl) {
+                        const std::string t = cheat_text(w, id, pl);
+                        longest = std::max(longest, t.size());
+                        CHECK(t.size() <= 110 && t.find("field") == std::string::npos && t.find("JSP_") == std::string::npos && t.find("is on on") == std::string::npos);
+                    }
+            std::printf("  cheat texts: the longest is %zu characters\n", longest);
+        }
+        CHECK(cheat_label(Id::TrainNormalGain) && !cheat_label(Id::Rollback) && !cheat_label(Id::KoTarget));
+        // the host has Unlock everything on (the field case): its own propose is refused naming the field, its slot is the culprit,
+        // and after its Cancel the client ends Cancelled (its "host's PC" wording), not Failed
+        Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r.p[0].host->begin(77, 3, 1, 0); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), 0) == Reason::CheatActive);
+        CHECK(r.p[0].host->bad_id() == Id::UnlockAll && r.p[0].host->bad_peer() == r.p[0].host->host_slot());
+        r.p[0].host->cancel(Reason::CheatActive); r.pump();
+        CHECK(r.p[1].cl->state() == State::Cancelled && r.p[1].cl->reason() == Reason::CheatActive && !r.p[1].cl->applied());
+        // the client has it on: its own end is Failed with the field, the host's culprit is the client
+        Room r2(0x03); r2.make_host(); r2.make_client(1, r2.caps); r2.p[1].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r2.p[0].host->begin(77, 3, 1, 0); r2.join_all(); r2.p[0].host->propose(rb_values(), 0); r2.pump();
+        CHECK(r2.p[1].cl->state() == State::Failed && r2.p[1].cl->bad_id() == Id::UnlockAll);
+        CHECK(r2.p[0].host->reason() == Reason::CheatActive && r2.p[0].host->bad_id() == Id::UnlockAll && r2.p[0].host->bad_peer() != r2.p[0].host->host_slot());
+    }
     {   // read-back mismatch (the real reader did not take the value)
         Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[1].rd.lie_id = (int)Id::InputDelay;
         r.p[0].host->begin(77, 3, 1, 0); r.join_all(); r.p[0].host->propose(rb_values(), 0); r.pump();
