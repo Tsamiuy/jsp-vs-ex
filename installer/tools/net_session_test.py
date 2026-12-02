@@ -361,18 +361,59 @@ def check(kind, hs, cs, hr, cr, tmp, T):
     return f
 
 
+def check_tick_modes(exe, deadline):
+    cases = {
+        "equal_defaults": "started",
+        "clamped": "started",
+        "inactive": "started",
+        "rollback_off": "started",
+        "different": "JSP_NET_CRI_PER_TICK differs (host 1, peer slot 1 = 2)",
+        "audio_lock": "JSP_AUDIO_TICKLOCK differs (host 1, peer slot 1 = 0)",
+        "registers": "JSP_NET_THREAD_REGS differs (host 1, peer slot 1 = 0)",
+        "fs_exact": "JSP_NET_FS_EXACT differs (host 0, peer slot 1 = 1)",
+        "fs_mid": "JSP_NET_FS_MID differs (host 0, peer slot 1 = 1)",
+        "lwcond_wake": "PS3_LWCOND_WAKE differs (host 0, peer slot 1 = 1)",
+        "snapshot_ls": "JSP_SNAPSHOT_LS differs (host 0, peer slot 1 = 1)",
+        "snapshot_site": "JSP_SNAPSHOT_SITE differs (host 0, peer slot 1 = 1)",
+        "snapshot_site_ms": "JSP_SNAPSHOT_SITE_MS differs (host 1000, peer slot 1 = 50)",
+        "hash_scene": "JSP_FIGHT_HASH_SCENE differs (host 0, peer slot 1 = 1)",
+        "hash_start": "JSP_FIGHT_HASH_START differs (host 1, peer slot 1 = 1001)",
+        "hash_disabled": "JSP_FIGHT_HASH differs (host 1000000, peer slot 1 = 0)",
+        "snapshot_exclude": "JSP_SNAPSHOT_EXCLUDE differs (host none, peer slot 1 = 123456789012345)",
+        "old": "the other player has a different settings version (update the game)",
+        "old_r4": "the other player has a different settings version (update the game)",
+    }
+    failures = 0
+    for name, reason in cases.items():
+        try:
+            result = subprocess.run(
+                [exe, "--tick-modes", name], capture_output=True, text=True, timeout=deadline
+            )
+            expected = [f"host: {reason}", f"client: {reason}"]
+            ok = result.returncode == 0 and result.stdout.splitlines() == expected
+            detail = f"exit {result.returncode}\n{result.stdout}{result.stderr}"
+        except subprocess.TimeoutExpired:
+            ok, detail = False, f"timed out after {deadline:g} seconds"
+        print(f"{'PASS' if ok else 'FAIL'} tick_modes_{name}", flush=True)
+        if not ok:
+            print(detail)
+        failures += not ok
+    return failures
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True, help="the net_session_test binary (net_session_test.sh builds it and passes it here)")
     ap.add_argument("--only"); ap.add_argument("--ticks", type=int, default=600)
     ap.add_argument("--deadline", type=float, default=DEADLINE_S, help="seconds per scenario, both processes together (default %(default)s)")
     ap.add_argument("--replay-exe", help="the net_replay_test binary (the record_replay scenario)")
+    ap.add_argument("--tick-modes-only", action="store_true", help="run the in-memory settings scenarios without sockets")
     a = ap.parse_args()
     global REPLAY_EXE
     REPLAY_EXE = a.replay_exe
-    fails = 0
+    fails = check_tick_modes(a.exe, a.deadline) if a.tick_modes_only or not a.only else 0
     for name, (ha, ca, kind) in SCENARIOS.items():
-        if a.only and a.only != name: continue
+        if a.tick_modes_only or (a.only and a.only != name): continue
         with tempfile.TemporaryDirectory() as td:
             tmp = pathlib.Path(td)
             ex = ["--ticks", str(a.ticks), "--seed", "5"]

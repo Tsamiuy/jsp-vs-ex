@@ -20,6 +20,7 @@
 #include "jsp_stepper.h"
 #include "jsp_net_glue.h"
 #include "jsp_net_ko_rule.h"
+#include "jsp_session_handshake.h"
 
 #include <chrono>
 #include <cstdio>
@@ -72,8 +73,93 @@ static const char* arg(int argc, char** argv, const char* k, const char* d = nul
     return d;
 }
 
+// The real settings handshake over in-memory datagrams, before creating any socket or fake game.
+static int tick_modes_test(const std::string& scenario)
+{
+    using namespace jpsm;
+    struct Wire : Transport {
+        std::vector<uint8_t> bytes;
+        void send(uint8_t, const uint8_t* data, size_t n) override { bytes.assign(data, data + n); }
+    } host_wire, client_wire;
+    struct TestReader : Reader {
+        Values values;
+        bool startup_value(Id id, uint32_t* out) override { *out = rule(id).def; return true; }
+        void applied(const Values& v) override { values = v; }
+        bool read_back(Id id, uint32_t* out) override { *out = values.v[static_cast<size_t>(id)]; return true; }
+        void restored() override { values = defaults(); }
+    } host_reader, client_reader;
+    EffectiveValues host_values(&host_reader), client_values(&client_reader);
+    Caps host_caps, client_caps;
+    auto& host_modes = host_caps.tick_modes;
+    auto& client_modes = client_caps.tick_modes;
+    if (scenario == "different") client_modes[TickMode::CriPerTick] = read_tick_mode(TickMode::CriPerTick, "2");
+    if (scenario == "clamped") {
+        host_modes[TickMode::CriPerTick] = read_tick_mode(TickMode::CriPerTick, "999");
+        client_modes[TickMode::CriPerTick] = read_tick_mode(TickMode::CriPerTick, "4");
+    }
+    if (scenario == "inactive") {
+        host_modes[TickMode::AudioLock] = client_modes[TickMode::AudioLock] = read_tick_mode(TickMode::AudioLock, "0");
+        host_modes[TickMode::CriPerTick] = 4;
+        host_modes[TickMode::FsMid] = 1;
+    }
+    if (scenario == "audio_lock") client_modes[TickMode::AudioLock] = read_tick_mode(TickMode::AudioLock, "0");
+    if (scenario == "registers") client_modes[TickMode::ThreadRegs] = read_tick_mode(TickMode::ThreadRegs, "0");
+    if (scenario == "snapshot_ls") client_modes[TickMode::SnapshotLs] = read_tick_mode(TickMode::SnapshotLs, "1");
+    if (scenario == "snapshot_site" || scenario == "snapshot_site_ms") {
+        if (scenario == "snapshot_site") {
+            host_modes[TickMode::SnapshotSite] = 0;
+            host_modes[TickMode::SnapshotSiteMs] = 0;
+        } else {
+            host_modes[TickMode::SnapshotSiteMs] = 1000;
+        }
+    }
+    if (scenario == "hash_scene") client_modes[TickMode::HashScene] = read_tick_mode(TickMode::HashScene, "1");
+    if (scenario == "hash_start") client_modes[TickMode::HashStart] = 1001;
+    if (scenario == "hash_disabled") {
+        client_modes[TickMode::HashCount] = 0;
+        client_modes[TickMode::HashStart] = 0;
+    }
+    if (scenario == "snapshot_exclude") client_modes[TickMode::SnapshotExclude] = UINT64_C(123456789012345);
+    if (scenario == "fs_exact" || scenario == "rollback_off") client_modes[TickMode::FsExact] = 1;
+    if (scenario == "fs_mid") {
+        host_modes[TickMode::CriPerTick] = client_modes[TickMode::CriPerTick] = 2;
+        client_modes[TickMode::FsMid] = 1;
+    }
+    if (scenario == "lwcond_wake") client_modes[TickMode::LwcondWake] = 1;
+    host_modes.effective_cadence();
+    client_modes.effective_cadence();
+    constexpr uint64_t session = 77;
+    Host host(host_wire, host_values, host_caps, 0);
+    Client client(client_wire, client_values, client_caps, 1);
+    if (host.begin(session, 3, 1, 0) != Reason::None || client.join(session, 0, 0) != Reason::None) return 1;
+
+    auto& hello = client_wire.bytes;
+    // Old schema and Hello length, with the same build word.
+    const size_t modes_offset = kHeaderSize + 10 + 12 * kCount;
+    if (scenario == "old") { hello[5] = 2; hello.resize(modes_offset); }
+    if (scenario == "old_r4") { hello[5] = 6; hello.resize(hello.size() - 5); }
+    host.on_message(1, hello.data(), hello.size(), 0);
+    Values proposal = defaults();
+    proposal.v[static_cast<size_t>(Id::Rollback)] = scenario != "rollback_off";
+    if (host.state() == State::Open) host.propose(proposal, 0);
+    auto& reply = host_wire.bytes;
+    if (reply.empty()) return 1;
+    if (hello[5] != kSchema) reply[5] = hello[5];   // an old host's rejection, as seen by a new client
+    client.on_message(0, reply.data(), reply.size(), 0);
+    if (host.state() == State::Proposed) {
+        host.on_message(1, client_wire.bytes.data(), client_wire.bytes.size(), 0);
+        if (host.start(0) != Reason::None) return 1;
+        client.on_message(0, reply.data(), reply.size(), 0);
+    }
+    const bool started = host.state() == State::Started && client.state() == State::Started;
+    const bool refused = host.state() == State::Failed && terminal(client.state()) && !host_values.active() && !client_values.active();
+    std::printf("host: %s\nclient: %s\n", started ? "started" : host.reason_text().c_str(), started ? "started" : client.reason_text().c_str());
+    return started || refused ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
+    if (const char* scenario = arg(argc, argv, "--tick-modes")) return tick_modes_test(scenario);
     const std::string role = arg(argc, argv, "--role", "host");
     const bool host = role == "host";
     const unsigned local = (unsigned)atoi(arg(argc, argv, "--local", "2"));

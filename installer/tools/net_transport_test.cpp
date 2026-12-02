@@ -24,13 +24,16 @@ template <class F> static bool until(int ms, UdpMux* a, UdpMux* b, F done) { (vo
 // A local adapter fixture with no socket. Read the receiver's magic from its normal sync request
 // so each injected message tests sender admission even when its session magic matches.
 static uint16_t sync_magic;
+static unsigned sync_responses;
 static GekkoNetAdapter capture_sync{
     [](GekkoNetAddress*, const char* data, int size) {
         std::vector<uint8_t> bytes(data, data + size);
         Gekko::NetPacket packet{};
         zpp::bits::in in(bytes);
-        if (success(in(packet.header, packet.body)) && packet.header.type == Gekko::SyncRequest)
+        if (!success(in(packet.header, packet.body))) return;
+        if (packet.header.type == Gekko::SyncRequest)
             sync_magic = std::get<Gekko::SyncMsg>(packet.body).rng_data;
+        if (packet.header.type == Gekko::SyncResponse) ++sync_responses;
     },
     nullptr,
     [](void*) {}  // Injected results refer to stack objects alive until HandleData returns.
@@ -189,11 +192,17 @@ static void packet_admission()
 
         const Gekko::SyncMsg sync{123};
         const auto magic = player.remotes[1]->session_magic;
+        sync_responses = 0;
         deliver(player, other_peer, Gekko::SyncRequest, sync, true);
         for (int i = 0; i < 6; ++i)
             deliver(player, other_peer, Gekko::SyncResponse, sync);
         CHECK(player.remotes[1]->GetStatus() == Gekko::Disconnected);
         CHECK(player.remotes[1]->sync_num == 0 && player.remotes[1]->session_magic == magic);
+        player.SendPendingOutput(&capture_sync);
+        CHECK(sync_responses == 0);
+        deliver(player, host, Gekko::SyncResponse, sync);
+        player.SendPendingOutput(&capture_sync);
+        CHECK(sync_responses == 1);
     }
     std::printf("%s packet admission (%d checks, %d failed)\n", g_fail ? "FAIL" : "ok", g_n, g_fail);
 }

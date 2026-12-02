@@ -20,9 +20,10 @@ enum class Reason : uint8_t {
     WrongSender, OutOfRange, Unsupported, CheatActive, RestartRequired, NoStartupEvidence, ApplyFailed,
     DigestMismatch, Timeout, HostCancelled, PeerLeft, RosterChanged, LocalLeave, PeerRejected, NotReady, DebugSwitch, ReaderError, LayerLost, RestoreFailed, HostLost, PeerLost,
     SessionRefused,  // the rollback session layer refused to start on one side (its own text goes to the log)
-    SessionFailed    // the rollback session failed on one side during the match (snapshot or state error; its own text goes to the log)
+    SessionFailed,   // the rollback session failed on one side during the match (snapshot or state error; its own text goes to the log)
+    TickModeMismatch
 };
-inline constexpr uint8_t kLastReason = static_cast<uint8_t>(Reason::SessionFailed);
+inline constexpr uint8_t kLastReason = static_cast<uint8_t>(Reason::TickModeMismatch);
 inline bool valid_reason(uint8_t r) { return r >= 1 && r <= kLastReason; }
 
 inline const char* explain(Reason r)
@@ -59,6 +60,7 @@ inline const char* explain(Reason r)
     case Reason::SessionFailed: return "the rollback session failed on another player (snapshot or state error, see its log); the match ended";
     case Reason::SessionRefused: return "the rollback session could not start on one player (see its log); the match was cancelled";
     case Reason::ReaderError: return "the game could not apply the settings (reader error)";
+    case Reason::TickModeMismatch: return "rollback tick setting differs";
     }
     return "unknown";
 }
@@ -155,7 +157,7 @@ inline Reason decode_manifest(const uint8_t* d, size_t n, Manifest* out)
     return Reason::None;
 }
 
-enum class Msg : uint8_t { Hello = 1, Propose = 2, Ack = 3, Reject = 4, Start = 5, Cancel = 6, KeepAlive = 7 };
+enum class Msg : uint8_t { Hello = 1, Propose = 2, Ack = 3, Reject = 4, Start = 5, Cancel = 6, KeepAlive = 7, CancelReceipt = 8 };
 
 struct Header { Msg type; uint64_t session; uint32_t revision; };
 inline void put_header(std::vector<uint8_t>& b, Msg t, uint64_t session, uint32_t rev)
@@ -172,7 +174,7 @@ inline Reason decode_header(const uint8_t* d, size_t n, Header* h)
     const uint8_t t = static_cast<uint8_t>(c.get(1));
     const uint16_t schema = static_cast<uint16_t>(c.get(2));
     h->session = c.get(8); h->revision = static_cast<uint32_t>(c.get(4));
-    if (t < 1 || t > 7) return Reason::Malformed;
+    if (t < static_cast<uint8_t>(Msg::Hello) || t > static_cast<uint8_t>(Msg::CancelReceipt)) return Reason::Malformed;
     h->type = static_cast<Msg>(t);
     return schema == kSchema ? Reason::None : Reason::SchemaMismatch;
 }
@@ -182,14 +184,22 @@ inline std::vector<uint8_t> encode_hello(uint64_t session, uint8_t slot, const C
     std::vector<uint8_t> b; put_header(b, Msg::Hello, session, 0);
     wire::put(b, slot, 1); wire::put(b, c.epoch, 4); wire::put(b, c.build, 4); wire::put(b, (c.rollback ? 1 : 0) | (c.debug_active ? 2 : 0), 1);
     for (size_t i = 0; i < kCount; ++i) { wire::put(b, c.lo[i], 4); wire::put(b, c.hi[i], 4); wire::put(b, c.mask[i], 4); }
+    for (size_t i = 0; i < kTickModeCount; ++i) wire::put(b, c.tick_modes.values[i], tick_mode_bytes(static_cast<TickMode>(i)));
     return b;
 }
 inline Reason decode_hello(const uint8_t* d, size_t n, uint8_t* slot, Caps* c)
 {
+    if (n < kHeaderSize) return Reason::Malformed;
     wire::Cur cur{ d + kHeaderSize, n - kHeaderSize };
     *slot = static_cast<uint8_t>(cur.get(1)); c->epoch = static_cast<uint32_t>(cur.get(4)); c->build = static_cast<uint32_t>(cur.get(4));
     const uint64_t rb = cur.get(1);
     for (size_t i = 0; i < kCount; ++i) { c->lo[i] = static_cast<uint32_t>(cur.get(4)); c->hi[i] = static_cast<uint32_t>(cur.get(4)); c->mask[i] = static_cast<uint32_t>(cur.get(4)); }
+    for (size_t i = 0; i < kTickModeCount; ++i) {
+        const auto mode = static_cast<TickMode>(i);
+        const uint64_t value = cur.get(tick_mode_bytes(mode));
+        if (!valid_tick_mode(mode, value)) return Reason::Malformed;
+        c->tick_modes.values[i] = value;
+    }
     if (!cur.done() || rb > 3 || *slot >= kMaxRoster) return Reason::Malformed;
     c->rollback = rb & 1; c->debug_active = (rb & 2) != 0; c->schema = kSchema;
     return Reason::None;
