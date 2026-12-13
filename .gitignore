@@ -178,6 +178,7 @@ __pycache__/
 !/installer/music/tracks.tsv
 !/installer/tools/*.json
 !/installer/tools/*.cmake
+!/installer/tools/ghost_stats_vectors.csv
 !/installer/tools/label_face_test.sh
 !/installer/tools/label_face_test.cpp
 !/installer/tools/ghost_rec_test.sh
