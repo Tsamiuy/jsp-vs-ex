@@ -488,7 +488,8 @@ struct LabelSrc { std::string name, text; Image img; };   // a pre-rendered labe
 struct MenuA {
     Image comic_up[7], comic_dn[7];        // common_bg: the comic strips (0 red, 5 purple, ...)
     Image title_bar;                       // main_title_bar_000: the dark diagonal title slab
-    Image sweep, fire;                     // main_menu_pl_001 (gold sweep of the selected row), main_menu_fire_001 (flame, additive)
+    Image sweep, fire;                     // main_menu_pl_001 (gold sweep of the selected row: light on black, additive), main_menu_fire_001 (flame, additive)
+    Image sweep_shadow;                    // main_menu_pl_000: the soft dark bar the game draws under the sweep
     Image fire_anim[20];                   // main_menu_fire_anime_000..019: the selected row's burning flame (on black, additive)
     Image help_pl, gold_line;              // main_pl_000 (help bar), map_line_001 (thin gold line)
     Image deco, band2;                     // pause_pldeco_000 (panel corner), pause_gurade_001
@@ -583,6 +584,7 @@ inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
         const std::string mm = "progress/mainmenu/progress_scene_mainmenu_US_m.pak";
         if (pair(p, mm, "mainmenu_US_m.pak", "main_menu_US.srd", s, v, cache)) {
             m.sweep = srd_image(s, v, "main_menu_pl_001.png"); m.fire = srd_image(s, v, "main_menu_fire_001.png");
+            m.sweep_shadow = srd_image(s, v, "main_menu_pl_000.png");
             for (int i = 0; i < 20; i++) { char n[48]; std::snprintf(n, sizeof n, "main_menu_fire_anime_%03d.png", i); m.fire_anim[i] = srd_image(s, v, n); }
         }
         if (pair(p, mm, "mainmenu_US_m.pak", "main_title2_US.srd", s, v, cache)) m.title_bar = srd_image(s, v, "main_title_bar_000.png");

@@ -148,6 +148,7 @@ __attribute__((weak)) int train_opt_layer(int redraw);           /* 1: its key l
 /* feat_training_menu.cpp (the two-window Training pause menu); weak: absent = the pause menu's Training settings row */
 __attribute__((weak)) int train_menu_on(void);                   /* 1: the new menu replaces the pause menu's Training settings row */
 __attribute__((weak)) int train_menu_hide(const float* box);     /* 1: this HUD draw is the game's own pause panel, under our windows: not drawn */
+__attribute__((weak)) float train_menu_skill(const float* box, float* ax, float* ay);   /* not 1: this HUD draw is the game's Skill table, shown in the Training menu's right window */
 __attribute__((weak)) int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* 1: the menu took the pad read */
 extern "C" __attribute__((weak)) int jsp_ps_active(void);        /* feat_port_settings.cpp (may be absent): its screen is up */
 /* feat_model_preview.cpp (the Model Viewer in place of the grid on the 1 Player Character Select); weak: absent = the grid as before */
@@ -758,6 +759,7 @@ bool hud_target(uint32_t rt_off)
 float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
 {
     if (six_ui_scale) { const float cs = six_ui_scale(rt_off, box, ax, ay); if (cs != 1.0f) return cs; }   /* feat_3v3.cpp: 3v3 Character Select layout */
+    if (train_menu_skill && hud_target(rt_off)) { const float ks = train_menu_skill(box, ax, ay); if (ks != 1.0f) return ks; }   /* the game's Skill table in the Training menu's right window */
     if (train_menu_hide && hud_target(rt_off) && train_menu_hide(box)) { *ax = 8.0f; *ay = 8.0f; return 0.0001f; }   /* the game's pause panel under the Training menu's windows */
     static float s = -1.0f;
     static int sgen = -1;
