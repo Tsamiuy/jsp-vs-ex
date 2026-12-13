@@ -10,6 +10,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 - **Ghost Training.** In Training, a new Ghost page lets you record your own fights (off until you agree) and fight a ghost built from them, a CPU that plays like the recorded player, as a normal match. Offline only.
 - **Ghost Workshop.** In Ghost Training, My Ghost opens a Workshop to shape your ghost (style, aggression, defence, combos), see advice from your own matches and rebuild the ghost from your latest recordings.
+- **The game picks a resolution for your screen.** At first start the game picks a resolution that fits your screen and PC; if fights run too slow, it steps down one level next time. A resolution you choose yourself is never changed.
 
 **Changed**
 
@@ -51,6 +52,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `jsp_ghost_stats.h`, `installer/tools/ghost_stats.py`, `ghost_stats_vectors.csv`; `ghost_stats_test.py`. Large because of the test vectors. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#323)
 - **Game (Training):** `jsp_ghost_core.h`/`jsp_ghost_gt.h` additions, `jsp_unit_names.h`, `jsp_ghost_advice.h`, `jsp_ghost_tune.h`, `jsp_ghost_profile.h` (`.jgtune`), `jsp_ghost_drill.h`, `jsp_ghost_build.h/.cpp` (byte-equal to `ghost_build.py`), `jsp_ghost_ui.h`, `jsp_ghost_reclist.h`, the Workshop painter in `jsp_train_skin.h`, wired in `feat_ghost_training.cpp`, `feat_training_menu.cpp`, `jsp_ghost.cpp`, `CMakeLists.txt` (offline only); host tests `ghost_core`, `ghost_gt`, `ghost_advice`, `ghost_tune`, `ghost_profile`, `ghost_drill`, `ghost_build_parity`, `ghost_ui`, `train_skin`. One PR because these headers include each other and the game files need all of them to build. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#324)
 - **Game:** `jsp_safemode.h` with `jsp_port_menu.cpp` / `jsp_game.cpp` / `jsp_settings.h` wiring (only with `RES_SCALE_AUTO=1`); `installer/tools/safemode_test.sh`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#325)
+- **First run:** `installer/tools/firstrun.py` (first start picks `RES_SCALE`), both launchers (`launcher/JStarsLauncher*.cs`), `installer/README.md`; `installer/tools/autores_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#326)
 
 #### Changed
 
