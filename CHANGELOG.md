@@ -4,6 +4,18 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ## [Unreleased]
 
+### For players
+
+**Fixed**
+
+- **Fewer stalls once the shader cache is full.** After many hours of play the game's shader cache filled up and every new effect then made the game hitch in every run; it now keeps the newest shaders.
+
+### Technical changes
+
+#### Fixed
+
+- **Graphics:** toolkit patches 2071 (a full `shader_cache.bin` keeps its newest 12288 records) and 2072 (async pipeline jobs own a copy of their vertex shader bytes; the blob's reference count is not thread-safe) in `libs/video/rsx_d3d12_backend.c`. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#293)
+
 ## [0.7.1] - 2026-11-26
 
 ### For players
