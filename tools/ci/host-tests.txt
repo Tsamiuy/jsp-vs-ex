@@ -101,6 +101,7 @@ posix   | installer/tools/ghost_profile_test.sh
 all     | installer/tools/ghost_stats_test.py
 posix   | installer/tools/ghost_tune_test.sh
 posix   | installer/tools/ghost_ui_test.sh
+all     | installer/tools/refresh_match_test.py
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh

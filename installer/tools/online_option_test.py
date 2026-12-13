@@ -122,7 +122,10 @@ def run_checks(rel):
           "repsnServerBox.Text = pick.Ip" in find and "PickLanServer(ok)" in find and "OnlineIni.ValidAddress(s.Ip" in find)
     check("listing shows name, address:port, players, relay yes/no, version",
           all(t in find for t in ("s.Ip", "s.TcpPort", "s.Players", '"yes" : "no"', "s.Version")))
-    check("no 'auto' server value is saved by the launcher", not re.search(r'"auto"', cs))
+    # REFRESH_MATCH=auto (RefreshMatch, the launcher's 'Fullscreen (smoothest)') is a display setting, not a server value: only the code that
+    # reads or saves the server settings is checked
+    server_code = ini + load + save
+    check("no 'auto' server value is saved by the launcher", not re.search(r'"auto"', server_code))
 
 
 def rollback_on_model(text):
