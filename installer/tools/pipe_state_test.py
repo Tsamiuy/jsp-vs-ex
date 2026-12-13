@@ -76,6 +76,7 @@ static struct {
     float clear_color[4];
     int dump_frames_left, dump_skip_left, initialized;
     HANDLE hwnd, fence_event;
+    int window_closed;   /* 7937: set by the window thread when the window is closed */
     ULONGLONG last_fps_time;
     Com *vertex_buffer, *pipeline_state, *pipeline_state_lines, *pipeline_state_points;
     Com *depth_buffer, *dsv_heap, *root_signature, *fence, *cmd_list, *tex_ring;
@@ -168,6 +169,13 @@ static int init_d3d12(u32 a, u32 b) { (void)a; (void)b; return fail_d3d ? -1 : 0
 static void rsx_set_backend(rsx_backend* p) { (void)p; }
 static ULONGLONG GetTickCount64(void) { return 1; }
 static void d3d12_init(void) {}
+/* 7937 (the window thread) and 7938 (the video memory adapter): names the lifecycle bodies use now */
+#define create_window_threaded create_window
+#define WM_JSP_DESTROY 0x8001
+static volatile LONG s_win_thread, s_init_failed;
+static Com* s_vram_ad;
+static int PostMessageA(HANDLE h, unsigned m, unsigned long long w, long long l) { (void)h; (void)m; (void)w; (void)l; return 1; }
+static void ExitProcess(unsigned code) { (void)code; }
 static void unused_callback(void) {}
 #define d3d12_begin_frame unused_callback
 #define d3d12_end_frame unused_callback
