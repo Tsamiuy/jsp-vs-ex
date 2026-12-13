@@ -110,6 +110,25 @@ struct LocalSetting { const char* name; const char* why; };
 // Everything the launcher, the in-game pages and the controls offer that is not synchronized. The test requires that every key of
 // jsp_settings.h (items, launcher-only, actions) is either a registry field or listed here.
 inline constexpr LocalSetting kLocalOnly[] = {
+    { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
+    { "GRADE", "video: presentation only (toolkit 8003, colour grade; GRADE_EXPOSURE/CONTRAST/SATURATION/WARMTH)" },
+    { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
+    { "LIGHT", "video: presentation only (toolkit 8005, present-time shadow lift / highlight shoulder; LIGHT_SHADOWS/SHOULDER)" },
+    { "HDR", "video: presentation only (toolkit 8007, HDR10 output when the display is in HDR mode; HDR_PAPER_WHITE/PEAK)" },
+    { "GLOW_SUBTAP", "video: presentation only (toolkit 8008, sub-sampled taps in the game's glow chain at RES_SCALE; GLOW_SUBTAP_FH/MAX)" },
+    { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
+    { "FX_SOFT", "video: presentation only (toolkit 8021, soft effect edges; off until its before/after sheet is approved)" },
+    { "SHADOW_PCF", "video: presentation only (toolkit 8022, filtered shadow edges; off until its before/after sheet is approved)" },
+    { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
+    { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
+    { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
+    { "STUTTER_CSV", "video: diagnostic (toolkit 8041, per-batch timing CSV; host timers and a log file only)" },
+    { "REFRESH_MATCH", "video: presentation only (toolkit 8051, fullscreen sets the screen to 60/120/240 Hz; the game's clock is unchanged)" },
+    { "ATMOS_HAZE", "video: presentation only (toolkit 8061, depth haze after the scene copy; ATMOS_HAZE_*)" },
+    { "ATMOS_RAYS", "video: presentation only (toolkit 8061, god rays toward the sun from the shadow light matrix; ATMOS_RAYS_*, ATMOS_SUN)" },
+    { "ATMOS_DUST", "video: presentation only (toolkit 8061, our own ambient dust / embers, host clock only; ATMOS_DUST_*)" },
+    { "ATMOS_SKY", "video: presentation only (toolkit 8061, sky replacement hook for the texture pack; ATMOS_SKY_*)" },
+    { "ATMOS_LOG", "video: diagnostic (toolkit 8061 scene hook log / debug view)" },
     { "JSP_GHOST_RECORD", "ghost recorder: this PC's own fights to local files (the Training menu's consented row; never synchronized)" },
     { "JSP_GHOST_NAME_P1", "ghost recorder: the player tag in local recordings" },
     { "JSP_GHOST_NAME_P2", "ghost recorder: the player tag in local recordings" },
@@ -164,6 +183,8 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TRAINING_TEST_LOW", Trigger::NonEmpty }, { "TRAINING_NODUMMY", Trigger::NonEmpty }, { "TRAINING_NOLOCK", Trigger::NonEmpty },
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
     { "JSP_GHOST_PLAY", Trigger::NonEmpty }, { "JSP_GHOST_FEED", Trigger::NonEmpty },   // jsp_ghost.cpp / jsp_ghost_rec.cpp: a ghost or a test feed drives a pad (offline only)
+    { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump
+    { "TEX_HD_DIR", Trigger::NonEmpty },   // toolkit 7995 (hdtex P1, dev-only): replacement folder
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
     { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
     { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s
