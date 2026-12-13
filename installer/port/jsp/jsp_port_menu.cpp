@@ -150,6 +150,19 @@ inline bool six_rows(int32_t* total, int32_t* visible, int32_t* last)
 }
 constexpr int kPortRow = 5;
 inline int row_of(int32_t cursor, int32_t top) { return cursor - top; }   // func_001C0C88
+// The panel whose replaced labels show (the label gate of patch 2518), from the panel object's id and state. The panel is on screen while it
+// comes in (state 2), is active (3) and goes out (4); in every one of them its rows are drawn with their labels. Gated on "active" alone,
+// the sixth Options row read the game's own label for that texture ("CP (Card Effects Off)", the Rankings row) for the 16 frames the
+// panel takes to come in (the maintainer 2026-12-12; the log of a run: state 2 at flip 1264, state 3 at flip 1280).
+// State 5: the panel object is handed over to the next list (its id is already the next one's) while its own rows still go out; the
+// label's panel is kept (`last`) for kLabelHoldFlips flips since it was last in 2..4 (a test run 2026-12-12: the row read the
+// other text in the pictures after Circle), then none: the object stays in state 5 for as long as the next list is up.
+constexpr unsigned kLabelHoldFlips = 30;
+inline int label_panel(int id, int state, int last = 0, unsigned flips_since = 0)
+{
+    if (state >= 2 && state <= 4) return id;
+    return (state == 5 && last > 0 && flips_since < kLabelHoldFlips) ? last : 0;
+}
 // JSP_PORT_MENU: unset or empty = on (the default); a value starting with '0' = off; anything else = on.
 inline bool port_menu_on(const char* v) { return !(v && v[0] == '0'); }
 
@@ -668,6 +681,17 @@ GameSettingsIO g_settings_io;
 
 uint32_t g_obj = 0;            // the main-menu object (r3 of @0x001E0830)
 int g_last_panel = -1, g_last_open = -1, g_last_cursor = -1, g_last_top = -1;
+int g_last_gate = -1;   // what jsp_menu_label_panel was last told (-1: nothing yet)
+// tells the label gate which panel shows; from the pad poll and from the panel's own update (so the first frame it draws has the label). Caller holds g_mu.
+void label_gate(int id, int state)
+{
+    static int last = 0; static uint32_t last_flip = 0;   // the panel last seen in states 2..4, and when
+    const uint32_t now = (uint32_t)cellGcm_flip_request_count();
+    if (state >= 2 && state <= 4) { last = id; last_flip = now; }
+    const int g = jpm::label_panel(id, state, last, now - last_flip);
+    if (g == g_last_gate) return;
+    g_last_gate = g; jsp_menu_label_panel(g);
+}
 std::atomic<bool> g_drawn{false};   // this file holds the overlay layer (read by the Training readout, jsp_game.cpp)
 bool g_help = false;   // the help line for row 5 is up (overlay)
 
@@ -701,7 +725,7 @@ void poll_panel(int* panel, int* open, int* row)
                          g_panel, vm_read32(g_panel), g_panel_vt, g_obj, vm_read32(g_obj), g_obj_vt, (unsigned)cellGcm_flip_request_count());
             g_dead_logged = true;
         }
-        if (g_last_open) jsp_menu_label_panel(0);
+        label_gate(0, 0);
         g_panel = 0; g_obj = 0;
         g_last_panel = -1; g_last_open = -1; g_last_cursor = -1; g_last_top = -1;
         return;
@@ -711,9 +735,8 @@ void poll_panel(int* panel, int* open, int* row)
     const int op = st == 3;   // ASSUMPTION: state 3 ("active", re-notes-data-logo R5) of the panel with id 8 = the Options list is up and takes input
     const int32_t cur = (int32_t)vm_read32(g_obj + k_cursor + 4), top = (int32_t)vm_read32(g_obj + k_cursor + 0xC);
     *panel = id; *open = op; *row = jpm::row_of(cur, top);
+    label_gate(id, st);   // label gate (patch 2518): the replaced label shows only on its own panel, from the frame it comes in
     if (id != g_last_panel || op != g_last_open || cur != g_last_cursor || top != g_last_top) {
-        if (id != g_last_panel || op != g_last_open)
-            jsp_menu_label_panel(op ? id : 0);   // label gate (patch 2518): the replaced label shows only on its own panel
         std::fprintf(stderr, "[portmenu] panel id=%d state=%d open=%d options cursor=%d top=%d total=%d (flip %u)\n", id, st, op, cur, top,
                      (int)vm_read32(g_obj + k_cursor), (unsigned)cellGcm_flip_request_count());
         g_last_panel = id; g_last_open = op; g_last_cursor = cur; g_last_top = top;
@@ -1164,6 +1187,7 @@ void on_panel_update(ppu_context* c)
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_panel != obj) std::fprintf(stderr, "[portmenu] panel object 0x%08X (was 0x%08X)\n", obj, g_panel);
     g_panel = obj; g_panel_vt = vm_read32(obj); g_dead_logged = false;
+    label_gate((int)vm_read32(obj + k_panel_id), (int)vm_read32(obj + k_panel_state));   // before this frame's draws
     static uint32_t s4, s5, s6, sid = ~0u;
     const uint32_t id = vm_read32(obj + k_panel_id);
     if (a4 != s4 || a5 != s5 || a6 != s6 || id != sid) {

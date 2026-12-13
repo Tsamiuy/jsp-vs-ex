@@ -110,6 +110,22 @@ static void test_model()
 {
     using namespace jptskin;
     Flags f; f.opts = true; f.groupcam = true;
+    {   // the game's own rows as one category, the last, with those rows in the right window (the default)
+        const std::vector<Cat> mm = build_model(f);
+        CHECK(names(mm) == std::vector<std::string>({ "CPU Settings", "System Settings", "Position Reset", "Camera / HUD", kGameCat }));
+        const Cat& g = mm.back();
+        CHECK(g.game_row == 0 && g.opts.size() == 3 && !g.about.empty());
+        CHECK(g.opts[0].label == "Skill table" && g.opts[0].kind == K_GAME && g.opts[0].id == V_GAME0 + 2);
+        CHECK(g.opts[1].label == "Re-select character(s)" && g.opts[1].id == V_GAME0 + 4 && g.opts[2].label == "Return to main menu" && g.opts[2].id == V_GAME0 + 5);
+        for (const Opt& o : g.opts) CHECK(!o.help.empty());
+        Flags gm = f; gm.ghost_rows = 5; gm.ghost_match = true; gm.ghost_cat = { 0, 0, 1, 1, 2 }; gm.ghost_cat_names = { "Ghost", "What would they do?", "This Match" };
+        const std::vector<Cat> m4 = build_model(gm);   // a ghost match: the game's Restart (row 3) is one of them
+        CHECK(names(m4) == std::vector<std::string>({ "Ghost", "What would they do?", "This Match", "Camera / HUD", kGameCat }));
+        CHECK(m4.back().opts.size() == 4 && m4.back().opts[1].label == "Restart" && m4.back().opts[1].id == V_GAME0 + 3);
+        jpart::Art a = art(); Set S = set(a); S.words["PAU_003"] = "Tabla";
+        CHECK(build_model(f, &S).back().opts[0].label == "Tabla");
+    }
+    f.merge_game = false;   // TRAIN_MENU_MERGE=0: a row of the list each, as before
     const std::vector<Cat> m = build_model(f);
     // the same categories, rows, order and game rows as the menu before the re-skin (feat_training_menu.cpp at 26eb8d9)
     const std::vector<std::string> want = { "CPU Settings", "System Settings", "Position Reset", "Camera / HUD", "Skill table", "Re-select character(s)", "Return to main menu" };
@@ -122,7 +138,7 @@ static void test_model()
     CHECK(m[4].game_row == 2 && m[5].game_row == 4 && m[6].game_row == 5 && m[4].opts.empty());
     for (const Cat& c : m) CHECK(c.name != "Ghost");   // no ghost rows: no Ghost category
     // TRAIN_OPTS=0 and no Group Camera
-    Flags g; g.opts = false;
+    Flags g; g.opts = false; g.merge_game = false;
     const std::vector<Cat> m2 = build_model(g);
     CHECK(names(m2) == std::vector<std::string>({ "System Settings", "Camera / HUD", "Skill table", "Re-select character(s)", "Return to main menu" }));
     CHECK(m2[0].opts.size() == 1 && m2[1].opts.size() == 2);
@@ -139,6 +155,9 @@ static void test_model()
     CHECK(m4[0].opts.size() == 2 && m4[1].opts.size() == 2 && m4[2].opts.size() == 1 && m4[2].opts[0].id == V_GHOST0 + 4);
     CHECK(m4[3].opts.size() == 1 && m4[3].opts[0].id == V_HIDEHUD && m4[5].game_row == 3);
     for (const Cat& c : m4) for (const Opt& o : c.opts) CHECK(o.id != V_STAMINA && o.id != V_BURST && o.id != V_COOLDOWN && o.id != V_FREECAM && o.id != V_STARS && o.kind != K_ACTION);
+    // the game's Yes / No box corner (a test run): English / Spanish, French Return (wider), not the pause panel
+    { const float en[4] = { -0.398f, 0.097f, -0.298f, 0.275f }, fr[4] = { -0.402f, 0.097f, -0.302f, 0.275f }, pan[4] = { -0.414f, 0.239f, -0.314f, 0.417f };
+      CHECK(jptskin::yn_corner(en)); CHECK(jptskin::yn_corner(fr)); CHECK(!jptskin::yn_corner(pan)); }
     // the game's own names when the set has them
     jpart::Art a = art(); Set S = set(a); S.words["PAU_003"] = "Tabla";
     CHECK(build_model(f, &S)[4].name == "Tabla");
@@ -157,10 +176,11 @@ static void test_usable()
     { jptskin::Set T = set(a); T.extra.arrow_up = Image(); CHECK(!T.usable()); }
     CHECK(S.word("BUT_000", "x") == "Confirm" && S.word("PAU_010", "x") == "Return to main menu" && S.word("NOPE", "x") == "x");
 }
+static bool g_merged = false;   // view(): the game's own rows as one category (the game's default); the paint tests keep the separate rows
 static jptskin::View view(const jptskin::Set& S, int cat, int focus, int sel)
 {
     using namespace jptskin;
-    Flags f; f.groupcam = true;
+    Flags f; f.groupcam = true; f.merge_game = g_merged;
     const std::vector<Cat> m = build_model(f, &S);
     View v; v.cat = cat; v.focus = focus; v.sel = sel;
     for (const Cat& c : m) { v.cats.push_back(c.name); v.cat_game.push_back(c.game_row ? 1 : 0); }
@@ -170,6 +190,7 @@ static jptskin::View view(const jptskin::Set& S, int cat, int focus, int sel)
         Row r; r.label = o.label; r.kind = o.kind;
         if (o.kind == K_STARS) r.stars = 3; else if (o.kind == K_BEHAVIOR) { r.value = "Fights"; r.locked = true; } else if (o.kind == K_ONOFF) r.value = "On";
         else if (o.id == V_RESET_SAVED) { r.value = "Nothing saved"; r.dim_value = true; }
+        if (o.kind == K_GAME) r.kind = K_ACTION;   // as make_view
         v.rows.push_back(r);
     }
     if (focus == 1 && !c.opts.empty()) v.help = c.opts[size_t(sel)].help;
@@ -916,8 +937,10 @@ static int desk(const char* data, const char* dir, const char* bgp)
         std::printf("Style A: %d; %s\n", int(S.style_a()), fa.summary().c_str());
         struct PA { const char* name; int cat, focus, sel; bool ghost; bool match; };
         const PA pa[] = { { "a0_cpu_left", 0, 0, 0, false, false }, { "a1_cpu_right", 0, 1, 0, false, false }, { "a2_reset", 2, 1, 1, false, false },
-                          { "a3_camera", 3, 1, 2, false, false }, { "a4_skilltable", 4, 0, 0, false, false },
+                          { "a3_camera", 3, 1, 2, false, false }, { "a4_exit_left", 4, 0, 0, false, false }, { "a9_exit_right", 4, 1, 1, false, false },
+                          { "b0_exit_table", 4, 1, 0, false, false }, { "b1_exit_yesno", 4, 1, 1, false, false },
                           { "a5_ghost_left", 1, 0, 0, true, false }, { "a6_ghost_right", 1, 1, 0, true, false }, { "a7_ghost_match", 0, 1, 1, true, true }, { "a8_ghost_think", 0, 1, 2, true, true } };
+        g_merged = true;   // the pages as the game shows them
         for (const PA& p : pa) {
             jptskin::View v;
             if (p.ghost) {
@@ -953,6 +976,8 @@ static int desk(const char* data, const char* dir, const char* bgp)
             v.title_heavy = true;   // as make_view (feat_training_menu.cpp): the category's name as the title, a colour for each of ours
             if (!p.match && v.cat >= 0 && v.cat < int(v.cats.size())) {
                 v.gold = v.cats[size_t(v.cat)]; if (!v.cat_game[size_t(v.cat)]) v.comic = jptskin::a_comic_for(v.gold, v.comic == 5); }
+            if (std::strstr(p.name, "exit_right") || std::strstr(p.name, "exit_yesno")) v.guide = { { jpart::PG_CROSS, -1, S.word("BUT_000", "Confirm") }, { jpart::PG_CIRCLE, -1, S.word("BUT_013", "Back") } };
+            else
             v.guide = p.focus == 1 ? std::vector<jpskin::Guide>{ { jpart::PG_LEFT, jpart::PG_RIGHT, S.word("BUT_045", "Switch") }, { jpart::PG_CIRCLE, -1, S.word("BUT_013", "Back") } }
                                    : std::vector<jpskin::Guide>{ { jpart::PG_CROSS, -1, S.word("BUT_000", "Confirm") }, { jpart::PG_CIRCLE, -1, "Close menu" } };
             const auto t1 = std::chrono::steady_clock::now();
@@ -969,7 +994,12 @@ static int desk(const char* data, const char* dir, const char* bgp)
             {   // the same page as the game shows it: the sprites of frame_a (cold: every sprite painted; again: all kept), the flame's picture 7
                 static jptskin::Sprites store;
                 t2 = std::chrono::steady_clock::now(); const int n0 = store.painted;
-                jptskin::View v2 = v; if (std::strstr(p.name, "skilltable")) v2.skill = 1;   // as the game: the Skill table's place is left to the game's own table (looked at, not in use)
+                jptskin::View v2 = v;
+                if (std::strstr(p.name, "exit_table")) v2.skill = 2;   // as the game: the Skill table's place is left to the game's own table
+                if (std::strstr(p.name, "exit_yesno")) {               // the game's Yes / No box over the right window: its place is left clear, both windows wait
+                    const float fr[4] = { -0.345f, -0.275f, 0.345f, 0.275f }; jptskin::yn_hole(fr, v2.hole); v2.focus = 2;
+                    CHECK(v2.hole[2] > 400 && v2.hole[3] > 170 && v2.hole[0] > jptskin::kAPX && v2.hole[0] + v2.hole[2] < jptskin::kAPX + jptskin::kAPW && v2.hole[1] > jptskin::kAPY && v2.hole[1] + v2.hole[3] < jptskin::kAPY + jptskin::kAPH);
+                }
                 jptskin::FrameA F = jptskin::frame_a(S, v2, store, true); const double tc = ms(t2); const int n1 = store.painted;
                 t2 = std::chrono::steady_clock::now(); F = jptskin::frame_a(S, v2, store, true);
                 std::printf("  sprites: %.1f ms (%d painted), again %.2f ms; %zu items, %zu flame pictures, store %.0f MB\n", tc, n1 - n0, ms(t2), F.items.size(), F.flames.size(), store.bytes / 1048576.0);
@@ -980,12 +1010,29 @@ static int desk(const char* data, const char* dir, const char* bgp)
                     int in_use = 0; for (const auto& it : Fu.items) if (it.x >= jptskin::kAPX && it.y >= jptskin::kAPY && it.y < jptskin::kAPY + jptskin::kAPH - 12) in_use++;
                     std::printf("  with the Skill table in the panel's place: looked at %zu items, %d in the panel's place (the darkening glass); in use %zu items, %d there\n", Fs.items.size(), in_panel, Fu.items.size(), in_use);
                 }
+                {   // the panel's selector: there with the panel in use and a row selected (its kASelN strengths, light only, rising), not otherwise
+                    const bool want = v2.focus == 1 && !v2.skill && !v2.rows.empty();
+                    CHECK(want ? (F.sel_at >= 0 && int(F.sels.size()) == jptskin::kASelN) : (F.sel_at < 0 && F.sels.empty()));
+                    if (want) {
+                        CHECK(F.sel_x == jptskin::kAPX + 18 && F.sel_y == jptskin::kAPY + jptskin::kACellY + (v2.sel - v2.scroll) * jptskin::kARowPitch - 12);
+                        long long last = -1; bool rising = true, light = true;
+                        for (const auto& sp : F.sels) { long long sum = 0; for (size_t i = 0; i + 3 < sp->px.size(); i += 4) { sum += sp->px[i] + sp->px[i + 1] + sp->px[i + 2]; if (sp->px[i + 3]) light = false; }
+                                                        if (sum <= last) rising = false; last = sum; if (!sp->light) light = false; }
+                        CHECK(rising && light);
+                    }
+                }
                 std::vector<jptskin::Pic> placed;
                 for (size_t i = 0; i <= F.items.size(); i++) {
                     if (int(i) == F.flame_at && !F.flames.empty()) { jptskin::Pic q = *F.flames[7 % F.flames.size()]; q.x = F.flame_x; q.y = F.flame_y; placed.push_back(q); }
+                    if (int(i) == F.sel_at && !F.sels.empty()) { jptskin::Pic q = *F.sels[F.sels.size() - 1]; q.x = F.sel_x; q.y = F.sel_y; placed.push_back(q); }   // the selector at the top of its breath
                     if (i < F.items.size()) { jptskin::Pic q = *F.items[i].pic; q.x = F.items[i].x; q.y = F.items[i].y; placed.push_back(q); }
                 }
                 placed.push_back(g);
+                if (F.hole[2] > 0) {   // the layer's cleared place, shown as the game's box would fill it (a dark box)
+                    jptskin::Pic q; q.x = F.hole[0]; q.y = F.hole[1]; q.w = F.hole[2] * F.px; q.h = F.hole[3] * F.px; q.s = F.px; q.px.assign(size_t(q.w) * q.h * 4, 0);
+                    for (size_t i = 0; i < q.px.size(); i += 4) { q.px[i] = 8; q.px[i + 1] = 8; q.px[i + 2] = 8; q.px[i + 3] = 255; }
+                    placed.push_back(q);
+                }
                 std::vector<const jptskin::Pic*> pp; for (const auto& q : placed) pp.push_back(&q);
                 ppm(d0 + "s" + (p.name + 1) + ".ppm", pp, bg, bw, bh);
             }
@@ -1030,8 +1077,18 @@ static int desk(const char* data, const char* dir, const char* bgp)
     return 0;
 }
 
+static void sel_step_checks()
+{
+    using namespace jptskin;
+    CHECK(a_sel_step(0) == 0 && a_sel_step(kASelMs / 2) == kASelN - 1 && a_sel_step(kASelMs - 1) == 0 && a_sel_step(kASelMs) == 0);
+    bool seen[kASelN] = {}; int prev = 0, jumps = 0;
+    for (int t = 0; t < kASelMs * 2; t++) { const int st = a_sel_step(t); CHECK(st >= 0 && st < kASelN); seen[st] = true; if (std::abs(st - prev) > 1) jumps++; prev = st; }
+    for (bool b : seen) CHECK(b);
+    CHECK(jumps == 0);   // one strength at a time, both ways
+}
 int main(int argc, char** argv)
 {
+    sel_step_checks();
     const char *data = nullptr, *dir = nullptr, *bg = nullptr;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--data")) data = argv[i + 1];
