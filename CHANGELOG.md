@@ -57,6 +57,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **First run:** `installer/tools/firstrun.py` (first start picks `RES_SCALE`), both launchers (`launcher/JStarsLauncher*.cs`), `installer/README.md`; `installer/tools/autores_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#326)
 - **Settings window:** `launcher/JStarsLauncher.cs` Remaster preset (7 keys), `jsp_session_registry.h` (local-only), `installer/README.md`; `installer/tools/preset_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#327)
 - **Settings window:** `launcher/JStarsLauncher*.cs` "Fullscreen (smoothest)", `installer/tools/firstrun.py` note; `installer/tools/refresh_match_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#328)
+- **Graphics:** toolkit patch 7996 (`g_hdtex_provider`, loader threads, RAM cache). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#329)
 
 #### Changed
 
