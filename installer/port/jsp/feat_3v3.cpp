@@ -1440,8 +1440,10 @@ extern "C" void jsp_six_fadeupd_enter(ppu_context* ctx)
         static int said = 0; if (said++ < 4) { std::printf("[sixfade2] pause bit still set in the leave fade; cleared it (call %u)\n", calls); std::fflush(stdout); }
     }
 }
+extern "C" __attribute__((weak)) void tswap_seq(uint32_t mode);   /* feat_training_swap.cpp: Quick Select's list after a Re-select */
 extern "C" void jsp_six_seq_enter(ppu_context* ctx)
 {
+    if (tswap_seq) tswap_seq((uint32_t)ctx->gpr[3]);
     static const bool on = std::getenv("SIX_SEQ") != nullptr;
     if (!on) return;
     const uint32_t m = (uint32_t)ctx->gpr[3];

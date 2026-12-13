@@ -150,6 +150,7 @@ __attribute__((weak)) int train_menu_on(void);                   /* 1: the new m
 __attribute__((weak)) int train_menu_hide(const float* box);     /* 1: this HUD draw is the game's own pause panel, under our windows: not drawn */
 __attribute__((weak)) float train_menu_skill(const float* box, float* ax, float* ay);   /* not 1: this HUD draw is the game's Skill table, shown in the Training menu's right window */
 __attribute__((weak)) int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* 1: the menu took the pad read */
+extern "C" __attribute__((weak)) int tswap_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* feat_training_swap.cpp (Quick Select): 1: it took the pad read */
 extern "C" __attribute__((weak)) int jsp_ps_active(void);        /* feat_port_settings.cpp (may be absent): its screen is up */
 /* feat_model_preview.cpp (the Model Viewer in place of the grid on the 1 Player Character Select); weak: absent = the grid as before */
 __attribute__((weak)) void model_preview_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
@@ -4322,6 +4323,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (port == 0 && g_ghost_rec_on && on_stagesel()) { g_ghost_stage = (int)vm_read32(g_seen_stage.obj + 0x6C); g_ghost_time = (int)vm_read32(g_seen_stage.obj + 0x78); }   /* the ghost recorder's header (read only) */
     if (!(jsp_ps_active && jsp_ps_active())) {   /* the feature files (not while the Port Settings screen is up) */
         if (train_menu_pad && train_menu_pad(port, b, lx, ly)) return;   /* the Training pause menu is up (feat_training_menu.cpp) */
+        if (tswap_pad && tswap_pad(port, b, lx, ly)) return;             /* Quick Select answers the game's Yes / No box and leaves the fight */
         if (arc_coop_pad) arc_coop_pad(port, b, lx, ly);   /* feat_arcade_coop.cpp */
         if (train_opt_pad) train_opt_pad(port, b, lx, ly);   /* feat_training_opts.cpp */
     }

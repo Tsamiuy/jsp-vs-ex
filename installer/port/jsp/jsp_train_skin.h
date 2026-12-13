@@ -369,10 +369,13 @@ struct Set {
 
 // ---- the menu model (what feat_training_menu.cpp shows; pure so the host test can walk it) -------------------------------------------------
 enum Kind { K_ONOFF, K_STARS, K_BEHAVIOR, K_ACTION, K_GHOST,     // K_GHOST: a row of the Ghost category (its text and change come from the GT0 hooks)
-            K_GAME };                                            // K_GAME: a row of the game's own pause menu (Cross does it): id = V_GAME0 + the game's row
+            K_GAME,                                              // K_GAME: a row of the game's own pause menu (Cross does it): id = V_GAME0 + the game's row
+            K_QUICK };                                           // K_QUICK: a row of Quick Select (feat_training_swap.cpp): id = V_QS0 + 0..6 a pick, + 7 Apply
 enum Val { V_STARS, V_BEHAVIOR, V_STAMINA, V_COOLDOWN, V_BURST, V_FREECAM, V_GROUPCAM, V_HIDEHUD, V_RESET_START, V_RESET_CLOSE, V_CALL, V_SAVE,
            V_RESET_SAVED, V_GHOST0 = 100,     // V_GHOST0 + i: Ghost row i
-           V_GAME0 = 200 };                   // V_GAME0 + r: the game's pause row r (2 Skill table, 3 Restart, 4 Re-select, 5 Return to main menu)
+           V_GAME0 = 200,                     // V_GAME0 + r: the game's pause row r (2 Skill table, 3 Restart, 4 Re-select, 5 Return to main menu)
+           V_QS0 = 300, V_QS_APPLY = V_QS0 + 7 };   // V_QS0 + i: Quick Select's field i (0 Player 1, 1 its partner, 2 its Support, 3 the opponent, 4 its
+                                                // partner, 5 its Support, 6 the stage), V_QS_APPLY Apply Changes
 struct Opt { std::string label; int kind; int id; std::string help; };
 struct Cat { std::string name; int game_row; std::string about; std::vector<Opt> opts; };   // game_row: the game's own pause row it does (0 = ours)
 struct Flags {
@@ -390,6 +393,11 @@ struct Flags {
     // one category, the last, with those rows in the right window ("that way we dont have any empty windows on the right"). false: a row
     // of the list each, as before (TRAIN_MENU_MERGE=0).
     bool merge_game = true;
+    // Quick Select (feat_training_swap.cpp is in the build and on): new fighters, Supports and stage picked here, then loaded without
+    // going back through Character Select. Not in a ghost match.
+    bool quick = false;
+    unsigned quick_rows = 0x2D;   // bits 0..5: the fighters and Supports of this fight (1 Player Training: no partners)
+    bool quick_p2 = false;        // the opponent is Player 2
 };
 constexpr const char* kGameCat = "Skill Table / Exit";   // the merged category's name (the maintainer picks it; one place)
 // The categories, the same rows and order as before the re-skin; the game's rows carry the game's own names when `S` has them.
@@ -453,12 +461,27 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
     if (f.groupcam) cam.opts.push_back({ "Group Camera", K_ONOFF, V_GROUPCAM, "One camera that keeps every fighter in view." });
     cam.opts.push_back({ "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." });
     v.push_back(cam);
+    if (f.quick) {
+        Cat q{ "Quick Select", 0, "Change the fighters, Supports and stage right here.", {} };
+        const std::string o = f.quick_p2 ? "Player 2" : "CPU", os = f.quick_p2 ? "Player 2's" : "The CPU's";
+        const Opt rows[6] = { { "Player 1", K_QUICK, V_QS0 + 0, "Player 1's fighter." },
+                              { "Player 1 Partner", K_QUICK, V_QS0 + 1, "Player 1's partner." },
+                              { "Player 1 Support", K_QUICK, V_QS0 + 2, "Player 1's Support (Random: the game picks one)." },
+                              { o, K_QUICK, V_QS0 + 3, os + " fighter." },
+                              { o + " Partner", K_QUICK, V_QS0 + 4, os + " partner." },
+                              { o + " Support", K_QUICK, V_QS0 + 5, os + " Support (Random: the game picks one)." } };
+        for (int i = 0; i < 6; i++) if (f.quick_rows >> i & 1u) q.opts.push_back(rows[i]);
+        q.opts.push_back({ "Stage", K_QUICK, V_QS0 + 6, "Where the fight is." });
+        q.opts.push_back({ "Apply Changes", K_QUICK, V_QS_APPLY, "Starts the fight again with these characters and stage." });
+        v.push_back(q);
+    }
     game_rows(false);
     return v;
 }
 
 // ---- the view (what one paint shows) ------------------------------------------------------------------------------------------------------
-struct Row { std::string label, value; int kind = K_ONOFF; int stars = 0; bool locked = false, dim_value = false, noarrows = false; };   // noarrows: a read-only value (GT0 info rows)
+struct Row { std::string label, value; int kind = K_ONOFF; int stars = 0; bool locked = false, dim_value = false, noarrows = false;   // noarrows: a read-only value (GT0 info rows)
+             bool shrink = false; };   // shrink: a value too wide for its place is written smaller before it is cut short (Quick Select's names)
 struct View {
     std::string ltitle = "Training Menu";
     std::vector<std::string> cats; std::vector<int> cat_game;   // cat_game[i]: 1 = one of the game's own rows (a little apart, below)
@@ -485,7 +508,7 @@ struct View {
     std::string key_right() const
     {
         std::string k = std::to_string(px) + "|" + std::to_string(skill) + "|" + std::to_string(hole[0]) + "," + std::to_string(hole[1]) + "," + std::to_string(hole[2]) + "," + std::to_string(hole[3]) + "|" + tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
-        for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
+        for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "") + (r.shrink ? "S" : "");
         return k;
     }
     std::string key_guide() const
@@ -927,9 +950,11 @@ inline void a_draw_panel_row(Canvas& c, const Set& S, const View& v, int i, floa
         } else if (r.dim_value || !r.value.empty()) say_c(c, a, P, vcx, y + 29, r.value, kRowSc, on ? jpskin::GREY : jpskin::DIM, dim);
         return;
     } else {
-        const std::string val = P.fit(r.value, 230.0f, kRowSc);
-        vw = P.tw(val, kRowSc);
         const int pc = share_pct(r.value);
+        float vs = kRowSc;   // a long name (shrink): down to 0.6 before it is cut short
+        if (r.shrink && pc < 0) { const float full = P.tw(r.value, kRowSc); if (full > 230.0f) vs = std::max(0.6f, kRowSc * 230.0f / full); }
+        const std::string val = P.fit(r.value, 230.0f, vs);
+        vw = P.tw(val, vs);
         float base = y + 29;
         if (pc >= 0 && m.grade0.ok() && m.grade1.ok()) {   // a share ("Dash in 46%", "This Match" shares): Options' volume bar under the words
             const float bx = vcx - 115, bw = 230, by = y + 27, bh = 11;
@@ -938,7 +963,7 @@ inline void a_draw_panel_row(Canvas& c, const Set& S, const View& v, int i, floa
             if (f > 0) c.image(m.grade1, 0, 0, m.grade1.w * f, float(m.grade1.h), bx, by, bw * f, bh, dim ? 0.55f : 1.0f);
             base = y + 23;
         }
-        say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
+        say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : vs, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
         if (r.locked && m.locked.ok()) c.image(m.locked, vcx - vw * 0.5f - 34, y + 4, 29, 32, dim ? 0.55f : 1.0f);
     }
     if (on && !r.locked && !r.noarrows) {   // Options' value arrows either side
@@ -1209,7 +1234,7 @@ inline FrameA frame_a(const Set& S, const View& v, Sprites& sp, bool burn)
         for (int q = 0; q < kARows && v.scroll + q < n; q++) {
             const int i = v.scroll + q; const Row& r = v.rows[size_t(i)];
             const std::string rk = "pr" + d + (!dim && i == v.sel ? "o" : "-") + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) +
-                                   (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
+                                   (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "") + (r.shrink ? "S" : "");
             put(sprite(rk, kAPW - 20, kBandH + 20, [&](Canvas& c) { a_draw_panel_row(c, S, v, i, 8, 6); }), kAPX + 10, kAPY + kARowY + q * kARowPitch - 6);
         }
     }

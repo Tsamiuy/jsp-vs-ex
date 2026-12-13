@@ -120,6 +120,30 @@ static void test_cut()
         }
         if (L == CHROME_OFF) CHECK(bright > 20); else if (L == CHROME_ON) CHECK(dark > 20); else CHECK(gold > 20);
     }
+    // the made Q: the face's O with a tail from its plain bar; lent, not patched, the O's cap and base line, a tail under the base line
+    for (int look = 0; look < 2; look++) {
+        const jlface::Look L = jlface::Look(look);
+        std::vector<jpart::LabelSrc> src = { { "x", "On Ice", label("On Ice", L, 0.34f) } };
+        Face f = build(L, src, &F, false);
+        CHECK(f.ok() && f.has('O') && f.has('I') && !f.g.count('Q'));
+        jlface::make_q(f); jlface::patch_rest(f, &F);
+        CHECK(f.has('Q') && f.lent == "Q" && !f.g.at('Q').patched);
+        if (f.has('Q')) {
+            const Glyph& q = f.g.at('Q'); const Glyph& o = f.g.at('O');
+            CHECK(q.cap == o.cap && q.base == o.base && q.l == o.l && q.w >= o.w && q.img.w >= o.img.w && q.img.h >= o.img.h);
+            int under = 0, same = 0, n = 0;
+            for (int y = 0; y < q.img.h; y++) for (int x = 0; x < q.img.w; x++) {
+                const uint8_t* p = &q.img.px[(size_t(y) * q.img.w + x) * 4];
+                if (float(y) > q.base + 1 && jlface::core_px(p, L, 190)) under++;
+                if (y < int(o.base - o.cap * 0.5f) && y < o.img.h && x < o.img.w) { n++; same += !std::memcmp(p, &o.img.px[(size_t(y) * o.img.w + x) * 4], 4); }
+            }
+            CHECK(under > 3);        // the tail reaches under the base line
+            CHECK(same == n);        // the O's upper half is untouched
+        }
+        Face none = build(L, { { "x", "Rank Match", label("Rank Match", L, 0.34f) } }, &F, false);   // no O: no Q made, the patch stays
+        jlface::make_q(none); jlface::patch_rest(none, &F);
+        CHECK(!none.has('Q') && none.g.count('Q') && none.g.at('Q').patched);
+    }
     // a wrong word (count does not match) is refused, nothing kept
     {
         std::vector<jpart::LabelSrc> src = { { "x", "Rank Matches", label("Rank Match", CHROME_OFF, 0.34f) } };
