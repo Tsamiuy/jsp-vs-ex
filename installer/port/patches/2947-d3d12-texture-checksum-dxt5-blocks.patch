@@ -1,0 +1,30 @@
+Texture cache checksum: the samples walk through the four words of a 16-byte block.
+
+tex_csum() hashes one 32-bit word every `step` bytes. For a large texture the step is a multiple of 16, so every sample of a
+DXT5 texture fell on the first word of a block: the alpha end points, which are the same for any opaque picture. Two DXT5
+pictures loaded into the same place that differ only in their colour words were not seen as changed. The sample now moves
+through the block's four words in turn (k & 3), so those words are hashed too. The number of samples is the same.
+
+J-Stars: the VS screen's stage picture (2048x512 DXT5, loaded into the same place for every stage) kept the first stage's
+picture. With the patch each stage shows its own picture. Tested on one Windows PC: VS screen of several stages in a row.
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 3319c85e..f44a1e1d 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4623,8 +4623,14 @@ static u32 tex_csum(const u8* base, u32 nbytes)
+ {
+     u32 h = 2166136261u;
+     u32 step = nbytes > 4096u ? nbytes / 1024u : 4u;
+-    for (u32 i = 0; i + 3 < nbytes; i += step) {
+-        u32 w32; memcpy(&w32, base + i, sizeof w32);
++    /* Patch 2947: the sample also moves through the four words of a 16-byte block (k & 3). With a step that is a
++     * multiple of 16 every sample of a DXT5 texture landed on a block's first word, its alpha end points, which are
++     * the same for any opaque picture: the VS screen's stage picture (2048x512 DXT5, loaded into the same place for
++     * every stage) kept the first stage's image (J-Stars, 2026-11-29). */
++    u32 k = 0;
++    for (u32 i = 0; i + 3 < nbytes; i += step, k++) {
++        u32 p = i + (k & 3u) * 4u; if (p + 3 >= nbytes) p = i;
++        u32 w32; memcpy(&w32, base + p, sizeof w32);
+         h ^= w32; h *= 16777619u;
+     }
+     return h;
