@@ -6,6 +6,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ### For players
 
+**New**
+
+- **Ghost Training.** In Training, a new Ghost page lets you record your own fights (off until you agree) and fight a ghost built from them, a CPU that plays like the recorded player, as a normal match. Offline only.
+
 **Changed**
 
 - **A smoother picture at higher resolutions.** With a resolution above the window's, the picture is now filtered down to the window instead of stretched, so edges no longer shimmer.
@@ -40,6 +44,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `installer/tools/ghost_build.py`, `ghost_eval.py`; `installer/tools/ghost_build_test.py`. Tested: Host test `ghost_build_test.py` passes. (#316)
 - **Game:** `jsp_ghost_core.h` (ghost file, situation key, policy), header only; `installer/tools/ghost_core_test.sh`, `ghost_key_vectors.csv`. Tested: Host test `ghost_core_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#317)
 - **Game:** `jsp_ghost_gt.h` (offline gate, match rules, ghost list, consent), header only; `installer/tools/ghost_gt_test.sh`. Tested: Host test `ghost_gt_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#318)
+- **Game (Training):** `jsp_ghost_rec.h`, `jsp_ghost_rec.cpp` (`JSP_GHOST_RECORD=1`, off by default) and `jsp_ghost.cpp` (the ghost plays a CPU slot, offline only; `JSP_GHOST_PLAY`, `JSP_GHOST_LEVEL`, `JSP_GHOST_SLOT`); `installer/tools/ghost_rec_test.sh`; `feat_ghost_training.cpp` (Ghost category, Start Ghost Match, Record my fights; offline only) with wiring in `feat_training_menu.cpp`, `feat_training_opts.cpp`, `feat_3v3.cpp`, `jsp_game.cpp`, `CMakeLists.txt`, `jsp_session_registry.h`. Tested: Built and run with the whole set on one Windows PC; host tests pass. (#320)
 
 #### Changed
 
