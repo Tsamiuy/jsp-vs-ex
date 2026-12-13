@@ -33,6 +33,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Fewer stalls once the shader cache is full.** After many hours of play the game's shader cache filled up and every new effect then made the game hitch in every run; it now keeps the newest shaders.
 - **Closing the game no longer crashes now and then.** Quitting could end with a crash message instead of a clean exit.
 - **Moving the game window no longer pauses the game.** Holding the title bar, dragging or resizing the window used to freeze the picture until you let go.
+- **The VS screen shows the right stage picture.** Before a fight the VS screen could show the picture of the stage from the fight before; it now shows the stage you are going to.
 
 ### Technical changes
 
@@ -90,6 +91,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 - **Graphics:** toolkit patches 2071 (a full `shader_cache.bin` keeps its newest 12288 records) and 2072 (async pipeline jobs own a copy of their vertex shader bytes; the blob's reference count is not thread-safe) in `libs/video/rsx_d3d12_backend.c`. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#293)
 - **Game:** toolkit patch 7980 (cellFiber): a fiber is never resumed after the host thread it ran on has ended (`PS3_FIBER_STALE_GUARD=0` off); `installer/tools/fiber_stale_test.sh` (Windows). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#294)
+- **Graphics:** toolkit patch 2947 (`libs/video/rsx_d3d12_backend.c` `tex_csum`): the checksum's samples walk through the four words of a 16-byte block (`k & 3`), so DXT5 pictures that differ only in their colour words are told apart; the same number of samples. The VS screen's stage picture (2048x512 DXT5, loaded into the same place for every stage) kept the first stage's picture. Tested (one Windows PC): VS screens of several stages in a row: pass. (#339)
 
 ## [0.7.1] - 2026-11-26
 

@@ -111,6 +111,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 2921 | experiment | The two-thread drawing's submit thread (2912: draw loop, Execute, Present) runs above normal priority and opts out of EcoQoS (HOST_PRIO=0 leaves both at the Windows default). | rsx_d3d12_backend.c | pipe_thread | HOST_PRIO | J-Stars |
 | 2922 | experiment | The game's pipeline requests that miss the in-memory cache are counted as warm (built ahead by the 2068 warm-up) or cold (built on request), with the cold build time; rsx_d3d12_pipeline_counts reads the totals. | rsx_d3d12_backend.c | psow_report |  | J-Stars |
 | 2933 | experiment | Split screen (2 Players) drawing, two changes in the vertex pulling path: | rsx_d3d12_backend.c | vpull_copy, upload_vpull, vpull_report, vp_flush_if_full | VPULL_GATHER | J-Stars |
+| 2947 | experiment | Texture cache checksum: the samples walk through the four words of a 16-byte block. | rsx_d3d12_backend.c | tex_csum |  | J-Stars |
 | 2990 | experiment | The overlay present waits for an edit in progress. When jov_gpu_present finds the overlay locked by an edit it used to | rsx_d3d12_backend.c | jov_gpu_present |  | J-Stars |
 | 3001 | fix | AUDIO_NBLOCK=16/32 opens a bigger cellAudio ring than the title asked for (opt-in). | cellAudio.c | cellAudioPortOpen | AUDIO_NBLOCK | J-Stars |
 | 3002 | fix | VDEC_ALPHA=<0-255> overrides the alpha a title asks cellVdecGetPicture for (unset or negative: the title's). | cellVdec.c | cellVdecGetPicItem | VDEC_ALPHA | J-Stars |
