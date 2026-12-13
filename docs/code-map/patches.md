@@ -1,6 +1,6 @@
 # Toolkit patch map
 
-Every patch in `installer/port/patches/` on `main` (150), with the toolkit files it touches, its area, the environment switches it
+Every patch in `installer/port/patches/` on `main` (188), with the toolkit files it touches, its area, the environment switches it
 reads and the glue that calls into it. What each patch does, in one line, is in
 [`installer/port/patches/INDEX.md`](../../installer/port/patches/INDEX.md); the patch file's own header has the details.
 Conventions: [README.md](README.md#how-to-read-it).
@@ -24,10 +24,11 @@ The first digit is the group, the last three digits the line: x001-x499 fix, x50
 |---|---|---|---|
 | 0 | build | runtime core: 0004 HLE TOC slot, 0005 cellFiber, 0006 lv2 event wait, 0500 indirect-call hook | 4 |
 | 1 | SPURS | 1002-1004 job guard and JOBCRT context | 3 |
-| 2 | GCM/D3D12 | 2001-2070 renderer fixes, 2500-2518 display options and port UI hooks, 2900-2990 performance experiments and diagnostics | 95 |
+| 2 | GCM/D3D12 | 2001-2072 renderer fixes (2071 full shader cache keeps the newest, 2072 async jobs own their shader bytes), 2500-2520 display options and port UI hooks (2519 sharpening, 2520 texture filtering), 2900-2990 performance experiments and diagnostics (2921 thread priority, 2922 pipeline counts, 2947 texture checksum) | 102 |
 | 3 | audio | 3001, 3004 cellAudio; 3002, 3003 cellVdec (video decode); 3005 tick-locked cellAudio and 3006 guest clock shift (both for rollback matches); 3900 audio diagnostic | 7 |
-| 6 | runtime/HLE/pad | 6001-6019 fixes (PPU, HLE, fs, pad scripting, GCM timing, lv2 usleep, lifter hooks, NP); 6500-6503 input and fs features | 19 |
-| 7 | (not declared in the index header) | 7904-7923, 7927, 7928, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), two-thread drawing on by default (7907) | 22 |
+| 6 | runtime/HLE/pad | 6001-6019 fixes (PPU, HLE, fs, pad scripting, GCM timing, lv2 usleep, lifter hooks, NP); 6500-6504 input and fs features (6504 port path resolver) | 20 |
+| 7 | (not declared in the index header) | 7904-7923, 7927, 7928, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 36 |
+| 8 | (not declared in the index header) | 8001-8061, all on the fix line by number, for the picture and its pacing: filtered downsample (8001, on), colour grade (8003), bloom (8004), lighting (8005), HDR10 (8007), glow sub-taps (8008), cel shading (8011, 8012), effect layers and shadows (8021, 8022), present pacing (8031, off unless `PACE=1`), stutter log (8041), fullscreen refresh match (8051), atmosphere (8061); 8002 and 8006 are logs. All off by default except 8001 | 16 |
 
 ```mermaid
 flowchart LR
@@ -77,6 +78,8 @@ flowchart LR
   G7923["7923 thread context"] --> ng
   G7905["7905 net probe"] --> probe["jsp_net_probe.cpp"]
   G7918["7918 psnr client"] --> repsn["jsp_net_repsn*.h"]
+  G7996["7996 HD texture provider"] --> hd["jsp_hdtex.cpp"]
+  G8061["8061 atmosphere mode"] --> jg
 ```
 
 Most renderer patches have no glue symbol: they are steered by environment switches, which reach the game from the settings file
@@ -157,6 +160,8 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2068 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | PSO_WARMUP, PSO_WARMUP_THREADS | - |
 | 2069 | fix | libs/video/rsx_d3d12_backend.c, libs/video/psow_file.h | rsx (d3d12) |  | - |
 | 2070 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | VS_ASYNC | - |
+| 2071 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
+| 2072 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2500 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | WINDOW_ICON, WINDOW_SIZE, FULLSCREEN, TITLE_STATS | - |
 | 2501 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2502 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_SCALE | - |
@@ -176,6 +181,8 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2516 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_TRAINING_LABEL, JSP_MENU_LABEL_DIR, JSP_MENU_LABEL_DUMP | jsp_menu_label_set: jsp_overlay_api.h:41, jsp_port_menu.cpp:1212; art from installer/tools/menu_label_art.py |
 | 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:924-1022, jsp_net_game.cpp:350-367, 1539 |
 | 2518 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_MASK, JSP_MENU_TRAINING_LABEL | jsp_menu_label_panel: jsp_overlay_api.h:39, jsp_port_menu.cpp:700 |
+| 2519 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHARPEN | - |
+| 2520 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | ANISO | - |
 | 2900 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2905 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | HITCH | - |
 | 2906 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GPU_TIME | - |
@@ -190,7 +197,10 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2918 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2919 | experiment | libs/video/cellGcmSys.c | gcm | GCM2D_RUN | - |
 | 2920 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | g_rsx_tint_rects: jsp_game.cpp:81 |
+| 2921 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | HOST_PRIO | - |
+| 2922 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2933 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | VPULL_GATHER | - |
+| 2947 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 2990 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
 | 3001 | fix | libs/audio/cellAudio.c | audio | AUDIO_NBLOCK | AUDIO_NBLOCK=16 default set by main.cpp:642,647 (env, not a symbol) |
 | 3002 | fix | libs/codec/cellVdec.c | video decode | VDEC_ALPHA | VDEC_ALPHA=255 default set by main.cpp:645 (env) |
@@ -218,6 +228,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 6501 | feature | libs/input/cellPad.c, runtime/spu/spu_channels.c, runtime/spu/spu_dma.h | input + spu hook |  | g_cellpad_filter, g_cellpad_rstick_filter, g_cellpad_want_p2, g_spu_put_hook_img: jsp_game.cpp:75-78, jsp_autopilot.cpp:25, jsp_fight_hash.cpp:136, jsp_port_menu.cpp:80 |
 | 6502 | feature | include/ps3emu/fs_vfile.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_vfile.cpp, tools/test_ppu_fs_vfile.py | fs |  | g_ps3_fs_vfile_ops: jsp_mods.cpp:593 |
 | 6503 | feature | CMakeLists.txt, libs/input/cellPad.c | input (DualSense HID) + build | PAD_NO_DUALSENSE | - |
+| 6504 | feature | include/ps3emu/fs_path_ops.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_path_ops.cpp, tools/test_ppu_fs_path_ops.py | fs |  | g_ps3_fs_path_ops: jsp_mods.cpp:713 |
 | 7904 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_backend.h | rollback: rsx state readback |  | rsx_d3d12_pipe_effective_state: jsp_session_startup.cpp:6, jsp_net_game.cpp:82 |
 | 7905 | experiment | libs/network/sysNet_probe.h, libs/network/sysNet_probe.inc, libs/network/sysNet.c, libs/input/cellPad.c | net (sys_net probe) + input | PS3_NET_PROBE_ARM_SCRIPT, PS3_NET_PROBE_DURATION_MS, PS3_NET_PROBE_BUDGET | ps3_net_probe_init/_poll/_index/_output_failed/_script_report, g_cellpad_script_report_index/_observer: jsp_net_probe.cpp:44-104 |
 | 7906 | experiment | libs/network/np_psnr.h, libs/network/np_psnr.c, libs/network/sceNpMatching2.c, libs/network/tests/test_np_matching2.c | net (np matching2) |  | none (tested by installer/tools/matching2_context_test.py) |
@@ -240,6 +251,36 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:654 (regs_save / regs_restore) |
 | 7927 | experiment | libs/video/cellGcmSys.c | rollback: lost flip write-off | GCM_TEST_LOSE_FLIP | cellGcm_flip_write_off_lost: jsp_stepper.cpp:44, called at :523 (the rule in jsp_stall_rule.h) |
 | 7928 | experiment | libs/network/sysNet.c, libs/network/sysNet.h, libs/network/tests/test_sys_net.c | net (sys_net abort, per-thread errno) |  | none (the game's own `sys_net_abort_socket` import; tested by installer/tools/sys_net_test.sh) |
+| 7929 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | TEX_USED_ONLY | - |
+| 7930 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | UI_BOX_NT | - |
+| 7931 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | IX_AVX2 | - |
+| 7932 | experiment | libs/video/cellGcmSys.c, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | PREP_PIPE, RTT_DUMP | - |
+| 7933 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | UI_POS | - |
+| 7937 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | HOST_PRIO, WINDOW_THREAD | - |
+| 7938 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
+| 7939 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GPU_OVERLAP | - |
+| 7940 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | PRESENT_TEAR, WAITABLE_SC | - |
+| 7941 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GPU_TIME (2906's switch) | - |
+| 7942 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | VPULL_VRAM | - |
+| 7980 | experiment | libs/spurs/cellFiber.c, libs/spurs/cellFiber.h, tests/fiber_switch/test_fiber_stale_thread.c | threads (fiber) | PS3_FIBER_STALE_GUARD | - (tested by installer/tools/fiber_stale_test.sh) |
+| 7995 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_texpack.h, libs/video/tests/test_texpack.c | rsx (d3d12) | TEX_DUMP, TEX_HD_DIR, TEX_DUMP_DIR, TEX_DUMP_TAG | - |
+| 7996 | experiment | libs/video/rsx_texpack.h, libs/video/tests/test_texpack.c | rsx (d3d12) | TEX_HD_DIR, HDTEX_RAM_MB | g_hdtex_provider: jsp_hdtex.cpp:25 |
+| 8001 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | DOWNSAMPLE | - |
+| 8002 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | FXK_LOG | - |
+| 8003 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GRADE | - |
+| 8004 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | BLOOM, BLOOM_STRENGTH, BLOOM_THRESHOLD | - |
+| 8005 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | LIGHT, LIGHT_SHADOWS, LIGHT_SHOULDER | - |
+| 8006 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | FXK_LOG (8002's switch) | - |
+| 8007 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | HDR, HDR_PAPER_WHITE, HDR_PEAK | - |
+| 8008 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GLOW_SUBTAP, GLOW_SUBTAP_MAX, GLOW_SUBTAP_FH | - |
+| 8011 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | CEL_LOG | - |
+| 8012 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | CEL_SMOOTH | - |
+| 8021 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | FX_SOFT_RANGE, FX_SOFT, FXSH_LOG, FXSH_DIR, FX_FULL | - |
+| 8022 | fix | libs/video/rsx_d3d12_backend.c, libs/video/rsx_fp_decompiler.c | rsx (d3d12) | SHADOW_SCALE, SHADOW_TAP_SCALE, SHADOW_PCF, SHADOW_DEPTH_DIRECT, SHADOW_SOFT | - |
+| 8031 | fix | libs/video/rsx_d3d12_backend.c, libs/video/cellGcmSys.c, libs/input/cellPad.c | rsx (d3d12) | PACE_LOG, PACE, PACE_GUARD_MS, PACE_MAX_MS, PACE_CSV | - |
+| 8041 | fix | libs/video/rsx_d3d12_backend.c, libs/video/cellGcmSys.c | rsx (d3d12) | PERF, STUTTER_CSV, HITCH | - |
+| 8051 | fix | libs/video/rsx_d3d12_backend.c, libs/video/rsx_refresh_pick.h | rsx (d3d12) | REFRESH_MATCH | - |
+| 8061 | fix | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_atmos.inc | rsx (d3d12) | ATMOS_HAZE, ATMOS_RAYS, ATMOS_DUST, ATMOS_SKY, ATMOS_LOG (and ATMOS_* tuning values) | g_rsx_atmos_mode: jsp_game.cpp:88 |
 
 ## Tests that name a patch
 
@@ -250,7 +291,8 @@ use; "-" means the patch is self-contained or only switched by an environment va
 - 6018: `np_dialogs_test.sh`; 6019: `np_log_test.sh`, `support_bundle_test.py`; 6502: `fs_vfile_test.sh`; 7904:
   `pipe_state_test.py`; 7906: `matching2_context_test.py`; 7907, 7908: `settings_test.cpp`; 7908, 7909: `pad_join_test.c`;
   7918: `net_repsn_client_test.cpp`, `net_repsn_test.sh`; 7928: `sys_net_test.sh` (the toolkit's own `test_sys_net.c`, a `posix` and a
-  `windows` row). No test names 3005, 3006 or 7919-7927; their glue is covered by the rule headers' tests
+  `windows` row); 7980: `fiber_stale_test.sh`; 7995, 7996: `hdtex_texpack_test.sh`; 8001, 8003-8005, 8007: `present_pass_test.py`;
+  8008: `glow_subtap_test.py`; 8051: `refresh_pick_test.sh`, `refresh_match_test.py`. No test names 3005, 3006 or 7919-7927; their glue is covered by the rule headers' tests
   ([build-and-test.md](build-and-test.md#31-the-list-toolscihost-teststxt)).
 
 ## Notes

@@ -48,6 +48,7 @@ Setup checks your inputs before the long build. It says why in plain words, with
 
 - Saves are in `%APPDATA%\JSP Fan Revival\hdd0` (user `00000001`). A portable install keeps them in `hdd0` in the install folder.
 - The Cheats tab in the settings window makes a checked, dated `BACKUP-<folder>-<date>-<time>` copy of the save folder before an unlock ([UNLOCK_ALL.md](notes/UNLOCK_ALL.md)). Copy the folder yourself for any other backup.
+- Ghost Training's recordings (only with Record my fights on) are in `game\run\ghost_rec` in the install folder. They stay on your PC; Delete my recordings on the Ghost page removes them all.
 - Setup can import an RPCS3 save of the game. It lists what would be copied and replaced first, and never writes to RPCS3. See [SAVE_IMPORT_SAFETY.md](notes/SAVE_IMPORT_SAFETY.md). Close the game and RPCS3 first.
 
 ## Update
