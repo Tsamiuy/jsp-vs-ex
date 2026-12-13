@@ -13,6 +13,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **The game picks a resolution for your screen.** At first start the game picks a resolution that fits your screen and PC; if fights run too slow, it steps down one level next time. A resolution you choose yourself is never changed.
 - **Remaster look in one click.** The settings window's Graphics tab has a Remaster box that turns on richer colour, a soft glow and lighting, smoother edges, cel shading, softer effects and shadows; click again for the game's own look.
 - **Fullscreen (smoothest).** A new display choice plays fullscreen at a refresh rate that shows the game's 30 frames evenly (for example 120 Hz on a 144 Hz screen), so motion no longer judders.
+- **HD textures (optional).** The settings window has an HD textures box, off by default. With the HD texture pack downloaded from the release page and the box ticked, the game shows sharper textures; your own game disc unlocks the pack.
 
 **Changed**
 
@@ -60,6 +61,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics:** toolkit patch 7996 (`g_hdtex_provider`, loader threads, RAM cache). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#329)
 - **Game:** `jsp_hdpak.h`, `jsp_hdtex.cpp` (`HD_TEXTURES=1`, off by default), `main.cpp`, `CMakeLists.txt`, `jsp_session_registry.h`, `jsp_settings.h`; `installer/tools/hdpak_test.cpp`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#330)
 - **Releases:** `tools/hdtex/build_pack.py` (pack volumes are release assets, `.gitignore` keeps them out). Tested: Run in the build this comes from; not run again here. (#331)
+- **Settings window:** `launcher/JStarsLauncher.cs` "HD textures" box (off by default) and Download link, `installer/launcher/launcher.c` `--hdtex-status`; `installer/tools/hdpak_test.sh` (Windows). Tested: Host tests pass; built and run with the whole set on one Windows PC. (#332)
 
 #### Changed
 
