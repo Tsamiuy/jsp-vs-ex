@@ -13,6 +13,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ### Technical changes
 
+#### Changed
+
+- **Graphics:** toolkit patch 2921 (the PIPE submit thread above normal priority, EcoQoS off; `HOST_PRIO=0` off) and 7932 re-based (`PREP_PIPE=1`, off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#295)
+
 #### Fixed
 
 - **Graphics:** toolkit patches 2071 (a full `shader_cache.bin` keeps its newest 12288 records) and 2072 (async pipeline jobs own a copy of their vertex shader bytes; the blob's reference count is not thread-safe) in `libs/video/rsx_d3d12_backend.c`. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#293)

@@ -7,7 +7,7 @@ batch's fragment programs are copied at the hand-off. Measured: live 2 Players 3
 25.85 / 29.11 / 26.98 / 29.54 flips/s (off / on / off / on), replay bit-exact.
 
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
-index 348e180..6af2144 100644
+index 348e180..d068eb4 100644
 --- a/libs/video/cellGcmSys.c
 +++ b/libs/video/cellGcmSys.c
 @@ -2400,9 +2400,15 @@ static int gcm_word_diag(void)
@@ -35,7 +35,7 @@ index 348e180..6af2144 100644
                           * semaphore write lands, so a guest that sees the
                           * label must also see `get` past the command. `get`
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index b56eaf8..4bf25a9 100644
+index 7caf4c3..b5e68d3 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
 @@ -486,6 +486,7 @@ typedef struct RfFrame {
@@ -45,8 +45,8 @@ index b56eaf8..4bf25a9 100644
 +    int prep_on_pipe;   /* PREP_PIPE: prepare runs on the submit thread for this batch */
  } RfFrame;
  static void render_frame_submit(const RfFrame* f);
- static struct {
-@@ -541,11 +542,49 @@ int rsx_d3d12_pipe_effective_state(void)
+ static void pipe_thread_tune(void);   /* 2921 */
+@@ -542,12 +543,50 @@ int rsx_d3d12_pipe_effective_state(void)
  }
  /* End PIPE effective-state witness. */
  
@@ -86,6 +86,7 @@ index b56eaf8..4bf25a9 100644
  {
      (void)arg;
 +    s_ft_pipe_tid = GetCurrentThreadId();
+     pipe_thread_tune();   /* 2921 */
      for (;;) {
          WaitForSingleObject(s_pipe.go, INFINITE);
 +        if (s_pipe.f.prep_on_pipe) {   /* PREP_PIPE */
@@ -96,7 +97,7 @@ index b56eaf8..4bf25a9 100644
          render_frame_submit(&s_pipe.f);
          SetEvent(s_pipe.done);
      }
-@@ -3375,11 +3414,71 @@ static int off_ds_find(u32 off);
+@@ -3457,11 +3496,71 @@ static int off_ds_find(u32 off);
   * DEPTH24_D8/DEPTH16 views compared here, so every material read the far-depth bytes of the map as "lit": the
   * indoor floor of Yoshiwara under the roof came out washed out instead of shadowed (v0.15 FINDINGS 29/31).
   * So: A8R8G8B8 + depth surface + depth func + TXP = comparison, + TEX = bytes, as before. */
@@ -169,7 +170,7 @@ index b56eaf8..4bf25a9 100644
      u32 units = 0;
      for (u32 o = 0; o + 16 <= 0x10000u;) {
          const u32 w0 = rsx_fp_read_word(uc + o), w1 = rsx_fp_read_word(uc + o + 4);
-@@ -3424,7 +3523,7 @@ static int tex_used_only_now(void)
+@@ -3506,7 +3605,7 @@ static int tex_used_only_now(void)
  static u32 fp_tex_units_scan(u32 off, u32* sig)
  {
      extern uint8_t* vm_base;
@@ -178,7 +179,7 @@ index b56eaf8..4bf25a9 100644
      u32 units = 0, h = 2166136261u;
      for (u32 o = 0; o + 16 <= 0x10000u;) {
          const u32 w0 = rsx_fp_read_word(uc + o), w1 = rsx_fp_read_word(uc + o + 4);
-@@ -3448,7 +3547,7 @@ static u32 fp_tex_units_cached(u32 off)
+@@ -3530,7 +3629,7 @@ static u32 fp_tex_units_cached(u32 off)
      extern uint8_t* vm_base;
      static struct { u32 off, w0, w4, units; } c[512];
      const u32 k = (off >> 4) & 511u;
@@ -187,7 +188,7 @@ index b56eaf8..4bf25a9 100644
      if (c[k].off == off + 1u && c[k].w0 == w0 && c[k].w4 == w4) return c[k].units;
      u32 sig; const u32 units = fp_tex_units_scan(off, &sig);
      c[k].off = off + 1u; c[k].w0 = w0; c[k].w4 = w4; c[k].units = units;
-@@ -3529,8 +3628,8 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+@@ -3611,8 +3710,8 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
       * shader_cache.bin never stopped growing and fights built shaders every few seconds (HITCH=50: 30-50 frames of
       * 100-400 ms per Free Battle). */
      static int kbuf = -1; if (kbuf < 0) { const char* e = getenv("FP_KBUF"); kbuf = (e && *e == '0') ? 0 : 1; }
@@ -198,7 +199,7 @@ index b56eaf8..4bf25a9 100644
      if (any_sh) { static int _l = 0; if (PS3_LOG_FIRST(_l, 24)) {
          fprintf(stderr, "[SHADOW] fp=0x%08X units:", fp_addr);
          for (int u = 0; u < 16; u++) if (sh[u]) fprintf(stderr, " t%d(en=%d func=%d lin=%d un=%d)", u, sh[u] & 3, (sh[u] >> 2) & 7, (sh[u] >> 5) & 1, (sh[u] >> 6) & 1);
-@@ -3621,7 +3720,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+@@ -3703,7 +3802,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
        if (cb) {
            char* cbe = strstr(cb, "};\n");
            static __thread float kv[256 * 4];
@@ -207,7 +208,7 @@ index b56eaf8..4bf25a9 100644
            if (cbe) {
                static const char rep_decl[] = "static const float4 fp_alpha = float4(0.0, 0.0, 0.0, 0.0);\n";
                const size_t old_len = (size_t)(cbe + 3 - cb), new_len = sizeof rep_decl - 1, used = strlen(hlsl);
-@@ -3899,7 +3998,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+@@ -3981,7 +4080,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
       * (code hash 0xF01DA36B) before compositing it, which leaves a rim around whatever stands in front of smoke
       * (in RPCS3 too). All 8 samples then read the centre (tc8). */
      { static int nb = -1; if (nb < 0) nb = getenv("FX_NOBLUR") || fx_full() ? 1 : 0;
@@ -216,7 +217,7 @@ index b56eaf8..4bf25a9 100644
            char t[16] = "(input.tc0)";
            for (char c = '0'; c < '8'; c++) { t[9] = c;
                for (char* q = strstr(hlsl, t); q; q = strstr(q + 1, t)) q[9] = '8'; }
-@@ -4270,7 +4369,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+@@ -4373,7 +4472,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
          const u64 fr = s_d3d.frame_count + 1;
          if (on && m_frame[k] == fr && m_off[k] == off) { fpm_hash = m_hash[k]; fpm_size = m_size[k]; fpm_units = m_units[k]; }
          else {
@@ -225,7 +226,7 @@ index b56eaf8..4bf25a9 100644
              if (on) { m_frame[k] = fr; m_off[k] = off; m_hash[k] = fpm_hash; m_size[k] = fpm_size; m_units[k] = fpm_units; }
          }
      }
-@@ -4291,7 +4390,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+@@ -4394,7 +4493,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
                                   consts_inline = (e && e[0] == '0') ? 1 : 0; }
          if (consts_inline) {
              uhash = 2166136261u;
@@ -234,7 +235,7 @@ index b56eaf8..4bf25a9 100644
              for (u32 i = 0; i < usz; i++) { uhash ^= up[i]; uhash *= 16777619u; }
          } else {
              uhash = fpm_hash;
-@@ -8319,7 +8418,8 @@ static void gput_end(void)
+@@ -8422,7 +8521,8 @@ static void gput_end(void)
   * render_frame_submit (the draw loop, post passes, Close/Execute, Present). RfFrame carries what both halves share. */
  static void render_frame_prepare(RfFrame* f)
  {
@@ -244,7 +245,7 @@ index b56eaf8..4bf25a9 100644
      double _rf0 = perf_on() ? perf_now() : 0.0;
      u32 fi = s_d3d.frame_index;
  
-@@ -8331,7 +8431,7 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8434,7 +8534,7 @@ static void render_frame_prepare(RfFrame* f)
       * costs little. */
      if (!gpu_overlap_on()) wait_for_gpu();   /* patch 2907: GPU_OVERLAP=1 builds while the GPU works */
      grave_sweep(s_d3d.frame_count);
@@ -253,7 +254,7 @@ index b56eaf8..4bf25a9 100644
      /* RES_SCALE: the upload buffers that filled new targets are done with
       * (the GPU is idle here) and are n*n times their guest size; let them go. */
      if (s_rs > 1)
-@@ -8351,7 +8451,7 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8454,7 +8554,7 @@ static void render_frame_prepare(RfFrame* f)
       * recorded, constants uploaded, per-draw VS compiled and cached, and not one
       * of them submitted. While !vp_ready there is nothing to be stale against,
       * so only the "have microcode" test belongs here. */
@@ -262,7 +263,7 @@ index b56eaf8..4bf25a9 100644
          s_d3d.current_rsx_state->vp_ucode_bytes >= 16)
          compile_vp();
      /* Per-draw VP constants are snapshotted at record time (vp_record_cb). */
-@@ -8469,10 +8569,10 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8572,10 +8672,10 @@ static void render_frame_prepare(RfFrame* f)
      /* Frames with no ops (init/boot presents) don't count against the cap --
       * PNG-decode-heavy titles burn hundreds of empty presents before the first
       * real draw. */
@@ -277,7 +278,7 @@ index b56eaf8..4bf25a9 100644
              fprintf(stderr, "[RTT]  op%02u %s rt=0x%X mrt=0x%X/0x%X/0x%X t0=0x%X fp=0x%X n=%u cmask=%X vp=%u,%u %ux%u blend=%d\n",
                  _d, r->is_clear?"CLR ":(r->is_vp?"draw":"leg "), r->rt_off,
                  r->rt_mrt[0], r->rt_mrt[1], r->rt_mrt[2],
-@@ -8485,10 +8585,10 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8588,10 +8688,10 @@ static void render_frame_prepare(RfFrame* f)
       * ops, retargets pass N to the backbuffer). */
      { const char* rp = env_str("RTT_PASS", &s_env_rtt_pass);
        if (rp) {
@@ -291,7 +292,7 @@ index b56eaf8..4bf25a9 100644
              if (r->is_clear || !r->is_vp) continue;
              if (seen == keep) {
                  /* Alone: retarget op N to the backbuffer. With RTT_VIEWRT:
-@@ -8501,15 +8601,15 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8604,15 +8704,15 @@ static void render_frame_prepare(RfFrame* f)
              seen++;
          }
          if (viewrt) {
@@ -311,7 +312,7 @@ index b56eaf8..4bf25a9 100644
        } }
  
      /* DRAW_LIMIT=<N>: keep only the first N recorded ops this frame. The duck's
-@@ -8518,7 +8618,7 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8621,7 +8721,7 @@ static void render_frame_prepare(RfFrame* f)
       * painted over them". Diagnostic only. */
      { static int lim = -1;
        if (lim < 0) { const char* e = getenv("DRAW_LIMIT"); lim = e ? atoi(e) : 0; }
@@ -320,7 +321,7 @@ index b56eaf8..4bf25a9 100644
  
      /* DRAW_SKIP_CLASS=noend|topo:N|blend:0/1|ztest (shard hunt, diagnostic): drop the VP draws of one class; DRAW_CLASS_STATS=1 logs the populations. */
      { static const char* sc = (const char*)1; static int st = -1;
-@@ -8526,12 +8626,12 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8629,12 +8729,12 @@ static void render_frame_prepare(RfFrame* f)
        if (sc || st) {
          u32 keep = 0, n_noend = 0, n_vp = 0, topo_n[16] = {0}, n_blend = 0, n_skip = 0;
          extern u32 cellGcmResolveLocated(int local, u32 offset);
@@ -336,7 +337,7 @@ index b56eaf8..4bf25a9 100644
                  n_vp++; n_noend += noend; topo_n[D->topology & 15]++; n_blend += D->blend ? 1 : 0;
                  if (sc) {
                      if (!strcmp(sc, "noend")) drop = noend;
-@@ -8540,13 +8640,13 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8643,13 +8743,13 @@ static void render_frame_prepare(RfFrame* f)
                  }
              }
              if (drop) { n_skip++; continue; }
@@ -352,7 +353,7 @@ index b56eaf8..4bf25a9 100644
        } }
  
      /* DRAW_SKIP_TEX=<hex raw offset>: drop every op binding that texture on
-@@ -8557,12 +8657,12 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8660,12 +8760,12 @@ static void render_frame_prepare(RfFrame* f)
        want = draw_filter_tex(sk);
        if (want) {
          u32 keep = 0;
@@ -369,7 +370,7 @@ index b56eaf8..4bf25a9 100644
        } }
  
      /* DRAW_KEEP_TEX=<hex raw offset>: the inverse -- keep only the ops binding
-@@ -8594,15 +8694,15 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8697,15 +8797,15 @@ static void render_frame_prepare(RfFrame* f)
          static D3D12DrawRecord kept[MAX_DRAWS];
          u32 nk = 0;
          if (!noclr)
@@ -393,7 +394,7 @@ index b56eaf8..4bf25a9 100644
        } }
  
      /* DRAW_LAST_TEX=<hex raw offset>: move the ops binding that texture to the
-@@ -8613,20 +8713,20 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8716,20 +8816,20 @@ static void render_frame_prepare(RfFrame* f)
      { static const char* lt = (const char*)1; static u32 want = 0;
        if (lt == (const char*)1) lt = getenv("DRAW_LAST_TEX");
        want = draw_filter_tex(lt);
@@ -421,7 +422,7 @@ index b56eaf8..4bf25a9 100644
        } }
  
      /* Render-to-texture pre-pass: make sure an offscreen RT resource exists for
-@@ -8635,8 +8735,8 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8738,8 +8838,8 @@ static void render_frame_prepare(RfFrame* f)
       * too, and the colour copy of each one a draw samples: both settle their
       * size here, before any draw's SRV window points at them. */
      for (int _i = 0; _i < MAX_OFF_RTS; _i++) s_d3d.off_rt[_i].used = 0;
@@ -432,7 +433,7 @@ index b56eaf8..4bf25a9 100644
          const float dsc = rs_draw_sc(dr);   /* RES_SCALE; 1 when unset */
          if (dr->is_vp && dr->rt_off)
              off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->no_color ? 0.0f : dsc);
-@@ -8651,8 +8751,8 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8754,8 +8854,8 @@ static void render_frame_prepare(RfFrame* f)
          }
          for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
      }
@@ -443,7 +444,7 @@ index b56eaf8..4bf25a9 100644
          for (int _u = 0; _u < 16 && dr->is_vp && !dr->is_clear; _u++) {
              const int ds = dr->tex[_u].set ? off_ds_find(dr->tex[_u].raw) : -1;
              if (ds < 0) continue;
-@@ -8671,8 +8771,8 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8774,8 +8874,8 @@ static void render_frame_prepare(RfFrame* f)
      double _pre0 = perf_on() ? perf_now() : 0.0;
      if (vp_fp_par_threads() >= 2 && !fp_async_on()) {   /* compile this batch's new programs in parallel */
          vp_fp_jobs_reset(); s_fp_collect = 1;
@@ -454,7 +455,7 @@ index b56eaf8..4bf25a9 100644
              if (!dr->is_vp || dr->is_clear || !dr->fp_addr) continue;
              u32 unnorm_dim[16][3];
              u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
-@@ -8684,8 +8784,8 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8787,8 +8887,8 @@ static void render_frame_prepare(RfFrame* f)
          vp_fp_run_jobs();
      }
      for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
@@ -465,7 +466,7 @@ index b56eaf8..4bf25a9 100644
          if (!dr->is_vp || dr->is_clear) continue;
          /* Debug: RTT_VIEWRT=<hex raw offset> makes display draws sample that
           * offscreen RT at t0 (the composite blit then shows it fullscreen). */
-@@ -8774,7 +8874,7 @@ static void render_frame_prepare(RfFrame* f)
+@@ -8877,7 +8977,7 @@ static void render_frame_prepare(RfFrame* f)
              if (foff != 0xFFFFFFFFu) _fmask = fp_tex_units_cached(foff);
          }
          for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
@@ -474,7 +475,7 @@ index b56eaf8..4bf25a9 100644
              dr->tex_rt[_u] = -1;
              if (!(_fmask & (1u << _u))) {   /* not sampled: the null view, nothing resolved */
                  srv_write(wslot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
-@@ -8964,8 +9064,8 @@ static void render_frame_prepare(RfFrame* f)
+@@ -9067,8 +9167,8 @@ static void render_frame_prepare(RfFrame* f)
                const u32 foff = cellGcmResolveLocated((dr->fp_addr & 0x3u) == 1, dr->fp_addr & ~0x3u);
                if (vm_base && foff != 0xFFFFFFFFu) {
                    float* ts = (float*)((char*)s_d3d.vp_fpcb_mapped
@@ -485,7 +486,7 @@ index b56eaf8..4bf25a9 100644
                    { static int sk = -1; static unsigned long long lt = 0; static int nl = 0;   /* DIAG SHK_DBG at replay */
                      if (sk < 0) sk = getenv("SHK_DBG") ? 1 : 0;
                      const unsigned long long nw = GetTickCount64();
-@@ -9021,7 +9121,7 @@ static void rf_batch_reset(void)
+@@ -9124,7 +9224,7 @@ static void rf_batch_reset(void)
  static void rf_detach(RfFrame* f, int piped)
  {
      f->draws = s_d3d.draws; f->n = s_d3d.draw_count; f->parity = s_d3d.vp_parity;
@@ -494,7 +495,7 @@ index b56eaf8..4bf25a9 100644
      const rsx_state* st = s_d3d.current_rsx_state;
      f->have_st = st != NULL;
      if (st) for (u32 r = 0; r < 4; r++) for (u32 c = 0; c < 4; c++) f->vc[r * 4 + c] = st->vertex_constants[r][c];
-@@ -10099,14 +10199,37 @@ static void render_frame_run(void)
+@@ -10202,14 +10302,37 @@ static void render_frame_run(void)
  {
      RfFrame f;
      if (!pipe_on()) {
