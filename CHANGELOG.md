@@ -6,6 +6,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ### For players
 
+**Changed**
+
+- **A smoother picture at higher resolutions.** With a resolution above the window's, the picture is now filtered down to the window instead of stretched, so edges no longer shimmer.
+
 **Fixed**
 
 - **Fewer stalls once the shader cache is full.** After many hours of play the game's shader cache filled up and every new effect then made the game hitch in every run; it now keeps the newest shaders.
@@ -26,6 +30,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics:** toolkit patch 2921 (the PIPE submit thread above normal priority, EcoQoS off; `HOST_PRIO=0` off) and 7932 re-based (`PREP_PIPE=1`, off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#295)
 - **Graphics:** toolkit patches 7937 (the window and its message pump on their own thread; HITCH times the pipe wait and Present) and 7938 (`[RSXMEM]` shows video memory use and budget). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#296)
 - **Graphics:** toolkit patch 7939: `GPU_OVERLAP=1` waits on per-batch fences and works with `PIPE=1` (off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#297)
+- **Graphics:** toolkit patches 8001 (`DOWNSAMPLE`, on: a filtered downsample to the window, the swap chain follows the window; `=0` as before) and 8002 (`FXK_LOG=1`, diagnostic). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#302)
 
 #### Fixed
 

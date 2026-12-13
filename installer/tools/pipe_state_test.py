@@ -170,6 +170,9 @@ static int init_d3d12(u32 a, u32 b) { (void)a; (void)b; return fail_d3d ? -1 : 0
 static void rsx_set_backend(rsx_backend* p) { (void)p; }
 static ULONGLONG GetTickCount64(void) { return 1; }
 static void d3d12_init(void) {}
+/* 8001 (filtered downsample) */
+static int s_ds_mode;
+static void ds_shutdown(void) {}
 /* 7939 (the GPU overlap fence) and 7942 (the vertex pull ring): the fields the lifecycle bodies touch */
 static struct { Com* fence; } s_ovl;
 static struct { int on; Com *ring, *ib; } s_vv;
