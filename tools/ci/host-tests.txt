@@ -85,6 +85,7 @@ all     | installer/tools/glow_subtap_test.py {toolkit} {scratch}
 posix   | installer/tools/refresh_pick_test.sh {toolkit} {scratch}
 posix   | installer/tools/pick_art_test.sh
 posix   | installer/tools/train_skin_test.sh
+all     | installer/tools/ghost_build_test.py
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
