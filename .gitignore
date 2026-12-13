@@ -178,6 +178,9 @@ __pycache__/
 !/installer/music/tracks.tsv
 !/installer/tools/*.json
 !/installer/tools/*.cmake
+!/installer/tools/ghost_key_vectors.csv
+!/installer/tools/ghost_core_test.sh
+!/installer/tools/ghost_core_test.cpp
 !/installer/tools/train_skin_test.sh
 !/installer/tools/train_skin_test.cpp
 !/installer/tools/pick_art_test.sh
