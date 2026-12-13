@@ -1140,7 +1140,7 @@ namespace JStarsLauncher
         {
             p.Controls.Add(new Label { Text = "Look", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
             y += 22;
-            presetBox = new CheckBox { Text = "Remaster (recommended)", Location = P(16, y), AutoSize = true, AutoCheck = false };
+            presetBox = new CheckBox { Text = "Remaster (may lower FPS on slower PCs)", Location = P(16, y), AutoSize = true, AutoCheck = false };
             presetBox.Click += delegate {
                 if (loading) return;
                 bool on = PresetState() != RemasterPreset.On;   // Stock or Custom: one click turns the whole preset on; On: back to stock
