@@ -322,14 +322,14 @@ static inline int jhp_disc_digest(const char* disc, const char* title10, const u
         char path[1100]; snprintf(path, sizeof path, "%s/%s", disc, rel);
         HANDLE f = jhp_open_ro(path);
         uint64_t sz = 0;
-        if (f == INVALID_HANDLE_VALUE) { snprintf(why, whyn, "%s missing", rel); ok = 0; break; }
-        if (!jhp_size(f, &sz) || sz != want) { snprintf(why, whyn, "%s has another size", rel); CloseHandle(f); ok = 0; break; }
+        if (f == INVALID_HANDLE_VALUE) { snprintf(why, whyn, "%.120s missing", rel); ok = 0; break; }
+        if (!jhp_size(f, &sz) || sz != want) { snprintf(why, whyn, "%.120s has another size", rel); CloseHandle(f); ok = 0; break; }
         jhp_hash fh; jhp_hash_begin(&fh, NULL, 0);
         for (int k = 0; k < nr && ok == 1; k++, r += 12) {
             uint64_t off = jhp_u64(r); uint32_t len = jhp_u32(r + 8);
             if (len > JHP_RANGE_MAX || off > sz || len > sz - off) { ok = -1; break; }
             if ((total += len) > JHP_READ_MAX) { ok = -1; break; }   /* bounds the start-up reads of a hostile pack */
-            if (!jhp_read_at(f, off, buf, len)) { snprintf(why, whyn, "%s could not be read", rel); ok = 0; break; }
+            if (!jhp_read_at(f, off, buf, len)) { snprintf(why, whyn, "%.120s could not be read", rel); ok = 0; break; }
             jhp_hash_add(&fh, buf, len);
         }
         CloseHandle(f);
