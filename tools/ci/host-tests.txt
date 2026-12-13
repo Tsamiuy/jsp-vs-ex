@@ -81,6 +81,8 @@ posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/present_pass_test.py {toolkit} {scratch}
 all     | installer/tools/glow_subtap_test.py {toolkit} {scratch}
+# toolkit patch 8051 (REFRESH_MATCH: the fullscreen display-mode pick, rsx_refresh_pick.h)
+posix   | installer/tools/refresh_pick_test.sh {toolkit} {scratch}
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
@@ -112,3 +114,4 @@ exclude | installer/tools/net_team_rule_test.cpp | compiled and run by net_team_
 exclude | installer/tools/mods_overlay_test.cpp | compiled and run by mods_overlay_test.sh
 exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0.15 port: standalone C harnesses for patches that are not in the build, no runner
 exclude | installer/tools/present_pass_test.c | compiled and run by present_pass_test.py
+exclude | installer/tools/refresh_pick_test.c | compiled and run by refresh_pick_test.sh
