@@ -844,21 +844,26 @@ static void test_ghost_workshop()
 }
 
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
+static int g_px = 1;   // desk: --px N paints the Style A pages at N pixels per layout unit (as the game does for a large window)
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
-    std::vector<float> c(size_t(1280) * 720 * 3);
-    for (int y = 0; y < 720; y++) for (int x = 0; x < 1280; x++) {
-        float* o = &c[(size_t(y) * 1280 + x) * 3];
-        if (!bg.empty() && bw == 1280 && bh == 720) { for (int k = 0; k < 3; k++) o[k] = bg[(size_t(y) * 1280 + x) * 3 + k]; }
-        else { const float v = ((x / 16 + y / 16) & 1) ? 70.0f : 110.0f; o[0] = v; o[1] = v * 0.9f; o[2] = v * 0.8f; }
+    const int K = g_px, W = 1280 * K, H = 720 * K;
+    std::vector<float> c(size_t(W) * H * 3);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float* o = &c[(size_t(y) * W + x) * 3];
+        if (!bg.empty() && bw == 1280 && bh == 720) { for (int k = 0; k < 3; k++) o[k] = bg[(size_t(y / K) * 1280 + x / K) * 3 + k]; }
+        else { const float v = ((x / (16 * K) + y / (16 * K)) & 1) ? 70.0f : 110.0f; o[0] = v; o[1] = v * 0.9f; o[2] = v * 0.8f; }
     }
-    for (const jptskin::Pic* q : pics) for (int y = 0; y < q->h; y++) for (int x = 0; x < q->w; x++) {
-        const int X = q->x + x, Y = q->y + y; if (X < 0 || Y < 0 || X >= 1280 || Y >= 720) continue;
-        const uint8_t* s = &q->px[(size_t(y) * q->w + x) * 4]; const float a = s[3] / 255.0f; float* o = &c[(size_t(Y) * 1280 + X) * 3];
-        for (int k = 0; k < 3; k++) o[k] = s[k] * a + o[k] * (1 - a);
+    for (const jptskin::Pic* q : pics) {
+        const int r = K / std::max(1, q->s);   // a picture painted at a smaller scale is repeated (the game stretches it)
+        for (int y = 0; y < q->h * r; y++) for (int x = 0; x < q->w * r; x++) {
+            const int X = q->x * K + x, Y = q->y * K + y; if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+            const uint8_t* s = &q->px[(size_t(y / r) * q->w + x / r) * 4]; const float a = s[3] / 255.0f; float* o = &c[(size_t(Y) * W + X) * 3];
+            for (int k = 0; k < 3; k++) o[k] = s[k] * a + o[k] * (1 - a);
+        }
     }
     FILE* f = std::fopen(p.c_str(), "wb"); if (!f) return;
-    std::fprintf(f, "P6\n1280 720\n255\n");
+    std::fprintf(f, "P6\n%d %d\n255\n", W, H);
     std::vector<uint8_t> b(c.size()); for (size_t i = 0; i < c.size(); i++) b[i] = uint8_t(std::clamp(c[i], 0.0f, 255.0f));
     std::fwrite(b.data(), 1, b.size(), f); std::fclose(f);
 }
@@ -932,15 +937,53 @@ static int desk(const char* data, const char* dir, const char* bgp)
                 if (p.cat == 0 && p.focus == 1) { v.rows[1].value = "Fights"; v.rows[1].locked = true; }
                 if (p.focus == 0) v.help = v.about;
             }
+            v.px = g_px;
+            v.title_heavy = true;   // as make_view (feat_training_menu.cpp): the category's name as the title, a colour for each of ours
+            if (!p.match && v.cat >= 0 && v.cat < int(v.cats.size())) {
+                v.gold = v.cats[size_t(v.cat)]; if (!v.cat_game[size_t(v.cat)]) v.comic = jptskin::a_comic_for(v.gold, v.comic == 5); }
             v.guide = p.focus == 1 ? std::vector<jpskin::Guide>{ { jpart::PG_LEFT, jpart::PG_RIGHT, S.word("BUT_045", "Switch") }, { jpart::PG_CIRCLE, -1, S.word("BUT_013", "Back") } }
                                    : std::vector<jpskin::Guide>{ { jpart::PG_CROSS, -1, S.word("BUT_000", "Confirm") }, { jpart::PG_CIRCLE, -1, "Close menu" } };
             const auto t1 = std::chrono::steady_clock::now();
-            const std::vector<jptskin::Pic> back = jptskin::paint_back_a(S, v);
-            const jptskin::Pic l = jptskin::paint_list_a(S, v), r = jptskin::paint_panel_a(S, v), h = jptskin::paint_help_a(S, v.help), g = jptskin::paint_guide(S, v);
-            std::printf("%s: %.1f ms\n", p.name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+            auto ms = [](std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); };
+            const std::vector<jptskin::Pic> back = jptskin::paint_back_a(S, v); const double tb = ms(t1);
+            auto t2 = std::chrono::steady_clock::now(); const jptskin::Pic l = jptskin::paint_list_a(S, v); const double tl = ms(t2);
+            t2 = std::chrono::steady_clock::now(); const jptskin::Pic r = jptskin::paint_panel_a(S, v); const double tr = ms(t2);
+            t2 = std::chrono::steady_clock::now(); const jptskin::Pic h = jptskin::paint_help_a(S, v.help, v.px); const double th = ms(t2);
+            t2 = std::chrono::steady_clock::now(); const jptskin::Pic g = jptskin::paint_guide(S, v); const double tg = ms(t2);
+            std::printf("%s: %.1f ms (back %.1f, list %.1f, panel %.1f, help %.1f, guide %.1f)\n", p.name, ms(t1), tb, tl, tr, th, tg);
             std::vector<const jptskin::Pic*> ps; for (const auto& b : back) ps.push_back(&b);
             ps.push_back(&h); ps.push_back(&l); ps.push_back(&r); ps.push_back(&g);
             ppm(d0 + p.name + ".ppm", ps, bg, bw, bh);
+            {   // the same page as the game shows it: the sprites of frame_a (cold: every sprite painted; again: all kept), the flame's picture 7
+                static jptskin::Sprites store;
+                t2 = std::chrono::steady_clock::now(); const int n0 = store.painted;
+                jptskin::FrameA F = jptskin::frame_a(S, v, store, true); const double tc = ms(t2); const int n1 = store.painted;
+                t2 = std::chrono::steady_clock::now(); F = jptskin::frame_a(S, v, store, true);
+                std::printf("  sprites: %.1f ms (%d painted), again %.2f ms; %zu items, %zu flame pictures, store %.0f MB\n", tc, n1 - n0, ms(t2), F.items.size(), F.flames.size(), store.bytes / 1048576.0);
+                std::vector<jptskin::Pic> placed;
+                for (size_t i = 0; i <= F.items.size(); i++) {
+                    if (int(i) == F.flame_at && !F.flames.empty()) { jptskin::Pic q = *F.flames[7 % F.flames.size()]; q.x = F.flame_x; q.y = F.flame_y; placed.push_back(q); }
+                    if (i < F.items.size()) { jptskin::Pic q = *F.items[i].pic; q.x = F.items[i].x; q.y = F.items[i].y; placed.push_back(q); }
+                }
+                placed.push_back(g);
+                std::vector<const jptskin::Pic*> pp; for (const auto& q : placed) pp.push_back(&q);
+                ppm(d0 + "s" + (p.name + 1) + ".ppm", pp, bg, bw, bh);
+            }
+        }
+        {   // the same row labels from the game's cut-out faces (what the game shows when the faces were read), after the DXT5 round trip, under two of the game's own rows
+            std::vector<jptskin::Pic> ps; const char* const names[4] = { "Battle Modes", "Training Mode", "Impossible Mode", "Port Settings" };
+            for (int dark = 0; dark < 2; dark++) {
+                const std::vector<jpart::LabelSrc>& src = dark ? ma.big_on : ma.big_off;
+                for (int k = 0; k < 2 && k + 2 < int(src.size()); k++) { const Image& im = src[size_t(k) + 2].img; jptskin::Pic p; p.x = 20 + 320 * dark; p.y = 20 + 50 * k; p.w = im.w; p.h = im.h; p.px = im.px; ps.push_back(p); }
+                for (int i = 0; i < 4; i++) {
+                    const std::vector<uint8_t> px = jptskin::face_rgba(fa, names[i], dark ? jptskin::DARK : jptskin::LIGHT);
+                    if (px.empty()) continue;
+                    const Image back = jpart::decode_dxt(jptskin::dxt5_encode(px, 300, 43).data(), 13200, 300, 43, true);
+                    jptskin::Pic p; p.x = 20 + 320 * dark; p.y = 120 + 50 * i; p.w = 300; p.h = 43; p.px = back.px; ps.push_back(p);
+                }
+            }
+            std::vector<const jptskin::Pic*> pp; for (auto& p : ps) pp.push_back(&p);
+            ppm(d0 + "menu_faces.ppm", pp, std::vector<uint8_t>(), 0, 0);
         }
         S.menu = nullptr; S.faces = nullptr;
     }
@@ -974,6 +1017,7 @@ int main(int argc, char** argv)
         if (!std::strcmp(argv[i], "--data")) data = argv[i + 1];
         else if (!std::strcmp(argv[i], "--preview")) dir = argv[i + 1];
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--px")) g_px = std::clamp(std::atoi(argv[i + 1]), 1, 4);
     }
     if (data) return desk(data, dir, bg);
     test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_after_match(); test_style_a(); test_hide(); test_ghost_workshop();

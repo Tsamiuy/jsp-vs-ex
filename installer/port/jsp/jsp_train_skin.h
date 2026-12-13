@@ -25,6 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -386,7 +390,7 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
 {
     auto w = [S](const char* id, const char* d) { return S ? S->word(id, d) : std::string(d); };
     std::vector<Cat> v;
-    if (f.opts && !f.ghost_match) v.push_back({ "CPU Settings", 0, "", {
+    if (f.opts && !f.ghost_match) v.push_back({ "CPU Settings", 0, "How strong the CPU is, and what the training dummy does.", {
         { "CPU Level", K_STARS, V_STARS, f.ghost_rows > 0 ? "0 stars: a training dummy. 1 to 5 stars: the CPU fights. Right past 5 stars on Character Select: Ghost."
                                                          : "0 stars: a training dummy. 1 to 5 stars: the CPU fights at that level." },
         { "CPU Behavior", K_BEHAVIOR, V_BEHAVIOR, "What the dummy does at 0 stars." } } });
@@ -394,6 +398,7 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
         const size_t nc = f.ghost_cat_names.empty() ? 1 : f.ghost_cat_names.size();
         for (size_t c = 0; c < nc; c++) {
             Cat g{ f.ghost_cat_names.empty() ? std::string("Ghost") : f.ghost_cat_names[c], 0, "", {} };
+            if (g.name == "Ghost") g.about = "Fight a ghost: an opponent that plays the way its recorded fights went.";
             for (int i = 0; i < f.ghost_rows; i++) {
                 const size_t ci = i < int(f.ghost_cat.size()) ? size_t(f.ghost_cat[size_t(i)]) : 0;
                 if (ci != c) continue;
@@ -404,7 +409,7 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
         }
     }
     if (f.ghost_match) {   // GT0: a standard match: no practice settings; Hide HUD stays (pictures); the game's Restart is back
-        Cat cam{ "Camera / HUD", 0, "", { { "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." } } };
+        Cat cam{ "Camera / HUD", 0, "Hide the bars, portraits and map.", { { "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." } } };
         v.push_back(cam);
         v.push_back({ w("PAU_003", "Skill table"), 2, "The fighter's moves and how to do them.", {} });
         v.push_back({ "Restart", 3, "The match again from the start, against the same ghost.", {} });
@@ -412,17 +417,17 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
         v.push_back({ w("PAU_010", "Return to main menu"), 5, "Leave Training Mode.", {} });
         return v;
     }
-    Cat sys{ "System Settings", 0, "", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
+    Cat sys{ "System Settings", 0, "Practice rules: stamina, Supports and the Victory Burst.", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
     if (f.opts) { sys.opts.push_back({ "Infinite Support", K_ONOFF, V_COOLDOWN, "On: a Support can be called again as soon as it has left." });   // FIX (test15 report): was "Support Cooldown" with Off = no cooldown, read as "infinite support off"
                   sys.opts.push_back({ "Infinite Victory Burst", K_ONOFF, V_BURST, "The Victory gauge stays full and a burst does not run out." }); }
     v.push_back(sys);
-    if (f.opts) v.push_back({ "Position Reset", 0, "", {
+    if (f.opts) v.push_back({ "Position Reset", 0, "Put the fighters back in place, or save where they stand.", {
         { "Reset to Start Positions", K_ACTION, V_RESET_START, "Everyone back to where the fight began. In the fight: Select + Cross." },
         { "Reset Close Together", K_ACTION, V_RESET_CLOSE, "The opponent right in front of Player 1. In the fight: Select + Circle." },
         { "Move CPU to Player", K_ACTION, V_CALL, "Brings the opponent to Player 1. In the fight: Select + Triangle." },
         { "Save Positions", K_ACTION, V_SAVE, "Remembers where everyone stands now. In the fight: Select + R1." },
         { "Reset to Saved Positions", K_ACTION, V_RESET_SAVED, "Everyone back to the saved positions. In the fight: Select + Square." } } });
-    Cat cam{ "Camera / HUD", 0, "", { { "Free Camera", K_ONOFF, V_FREECAM, "Fly the camera with the sticks; the fighters stand still." } } };
+    Cat cam{ "Camera / HUD", 0, "Camera modes, and hiding the bars, portraits and map.", { { "Free Camera", K_ONOFF, V_FREECAM, "Fly the camera with the sticks; the fighters stand still." } } };
     if (f.groupcam) cam.opts.push_back({ "Group Camera", K_ONOFF, V_GROUPCAM, "One camera that keeps every fighter in view." });
     cam.opts.push_back({ "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." });
     v.push_back(cam);
@@ -445,17 +450,19 @@ struct View {
     int comic = 0;                                              // STYLE A: the comic strips' colour (0 red: Training, 5 purple: Ghost)
     std::string gold;                                           // STYLE A: the screen title in the gold face ("" = the game's "Pause Menu" plate)
     std::string tags;                                           // STYLE A: the ghost's style tags (GT1), right of the panel header
-    std::string key_back() const { return std::to_string(comic) + "|" + gold; }
+    int px = 1;                                                 // STYLE A: pixels per layout unit the pictures are painted at (the window's size)
+    bool title_heavy = false;                                   // STYLE A: the title in the row lettering, in the titles' colours (a title the gold face lacks letters for)
+    std::string key_back() const { return std::to_string(px) + "|" + std::to_string(comic) + "|" + (title_heavy ? "h" : "g") + gold; }
     std::vector<jpskin::Guide> guide;
     std::string key_left() const
     {
-        std::string k = ltitle + '\x1f' + std::to_string(cat) + '\x1f' + std::to_string(focus);
+        std::string k = std::to_string(px) + '\x1f' + ltitle + '\x1f' + std::to_string(cat) + '\x1f' + std::to_string(focus);
         for (size_t i = 0; i < cats.size(); i++) k += '\x1e' + cats[i] + (i < cat_game.size() && cat_game[i] ? "*" : "");
         return k;
     }
     std::string key_right() const
     {
-        std::string k = tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
+        std::string k = std::to_string(px) + "|" + tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
         for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
         return k;
     }
@@ -463,7 +470,7 @@ struct View {
     {
         std::string k;
         for (const jpskin::Guide& g : guide) k += std::to_string(g.glyph) + ',' + std::to_string(g.glyph2) + g.s + '\x1f';
-        return k + std::to_string(extra_keys);
+        return k + std::to_string(extra_keys) + '|' + std::to_string(px);
     }
 };
 
@@ -491,11 +498,13 @@ struct AfterMatch {
 };
 
 // Is this HUD draw (box x0, y0, x1, y1 in -1..1, y up) part of the game's pause panel under the menu? 1: wholly inside the panel's place
-// (720p x 432..848, y 192..528); 2 (wide): a thin draw (under 72 px high; the in-game log: the strip is two 64 px draws reaching y 551, under 1000 px wide) whose centre is inside it (its quad reaches
+// (720p x 320..960, y 173..547: the widest panel of the disc's languages); 2 (wide): a thin draw (under 72 px high; the in-game log: the strip is two 64 px draws reaching y 551, under 1000 px wide) whose centre is inside it (its quad reaches
 // out: the dark strip at y ~490 of the art review); 0: drawn.
 inline int pause_hide(const float* box, bool wide)
 {
-    if (box[0] >= -0.36f && box[2] <= 0.36f && box[1] >= -0.52f && box[3] <= 0.52f) return 1;
+    // x: +-0.50 (720p x 320..960). The English panel is x 432..848; the French one is wider (its side pieces at x 380..440 and 840..900
+    // stayed on screen as two dark bars: a test run 2026-12-10)
+    if (box[0] >= -0.50f && box[2] <= 0.50f && box[1] >= -0.52f && box[3] <= 0.52f) return 1;
     if (!wide) return 0;
     const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f, hh = box[3] - box[1], ww = box[2] - box[0];
     return cx >= -0.36f && cx <= 0.36f && cy >= -0.52f && cy <= 0.52f && hh < 72.0f / 360.0f && ww < 1000.0f / 640.0f ? 2 : 0;
@@ -572,8 +581,41 @@ inline void stars(Canvas& c, const Extra& e, float cx, float cy, float h, int n,
     for (int i = 0; i < 5 && i < n; i++) c.image(e.star_on, x0 + e.slot[size_t(i)] * k - s * 0.5f, cy - s * 0.5f, s, s, al);
 }
 
-struct Pic { int x = 0, y = 0, w = 0, h = 0; std::vector<uint8_t> px; };   // straight RGBA at (x, y) in layout space
-inline Pic finish(const Canvas& c, int x, int y) { Pic p; p.x = x; p.y = y; p.w = c.w; p.h = c.h; c.straight(p.px); return p; }
+// straight RGBA, w x h pixels, at (x, y) in layout space; s: its pixels per layout unit (1 unless it was painted for a large window: it
+// then covers w / s x h / s layout units, and goes on a layer of that scale without being stretched)
+struct Pic { int x = 0, y = 0, w = 0, h = 0; std::vector<uint8_t> px; int s = 1; };
+inline Pic finish(const Canvas& c, int x, int y) { Pic p; p.x = x; p.y = y; p.w = c.w; p.h = c.h; p.s = c.s; c.straight(p.px); return p; }
+// a picture cut to what it shows (whole layout units; x, y move with the cut): a sprite's box is mostly clear, and kept pictures cost memory
+inline Pic trim_pic(Pic p)
+{
+    const int K = std::max(1, p.s);
+    int x0 = p.w, y0 = p.h, x1 = 0, y1 = 0;
+    for (int y = 0; y < p.h; y++) {
+        const uint8_t* r = &p.px[size_t(y) * p.w * 4];
+        int a = 0; while (a < p.w && !r[size_t(a) * 4 + 3]) a++;
+        if (a == p.w) continue;
+        int b = p.w - 1; while (b > a && !r[size_t(b) * 4 + 3]) b--;
+        x0 = std::min(x0, a); x1 = std::max(x1, b + 1); y0 = std::min(y0, y); y1 = y + 1;
+    }
+    if (x1 <= x0) { p.w = p.h = 0; p.px.clear(); return p; }
+    x0 = x0 / K * K; y0 = y0 / K * K; x1 = std::min(p.w, (x1 + K - 1) / K * K); y1 = std::min(p.h, (y1 + K - 1) / K * K);
+    if (x0 == 0 && y0 == 0 && x1 == p.w && y1 == p.h) return p;
+    Pic o; o.s = p.s; o.x = p.x + x0 / K; o.y = p.y + y0 / K; o.w = x1 - x0; o.h = y1 - y0; o.px.resize(size_t(o.w) * o.h * 4);
+    for (int y = 0; y < o.h; y++) std::memcpy(&o.px[size_t(y) * o.w * 4], &p.px[(size_t(y0 + y) * p.w + x0) * 4], size_t(o.w) * 4);
+    return o;
+}
+// a picture painted at a smaller scale, for a layer of `k` pixels per layout unit: each pixel repeated (k a multiple of the picture's scale)
+inline Pic repeat_pic(const Pic& p, int k)
+{
+    const int f = p.s > 0 ? k / p.s : 0;
+    if (f <= 1 || p.px.empty()) return p;
+    Pic o; o.x = p.x; o.y = p.y; o.w = p.w * f; o.h = p.h * f; o.s = p.s * f; o.px.resize(size_t(o.w) * o.h * 4);
+    for (int y = 0; y < o.h; y++) {
+        const uint8_t* sr = &p.px[size_t(y / f) * p.w * 4]; uint8_t* d = &o.px[size_t(y) * o.w * 4];
+        for (int x = 0; x < o.w; x++) std::memcpy(d + size_t(x) * 4, sr + size_t(x / f) * 4, 4);
+    }
+    return o;
+}
 
 // The left window: the categories.
 inline Pic paint_left(const Set& S, const View& v)
@@ -659,7 +701,7 @@ inline Pic paint_guide(const Set& S, const View& v)
 {
     const jpskin::Painter P(S.art, nullptr);
     const float w = P.guide(nullptr, 0, 0, 0, 0, v.guide, 1.0f, nullptr);
-    Canvas c; c.make(int(w), 39);
+    Canvas c; c.make(int(w), 39, S.style_a() ? v.px : 1);
     std::vector<jpskin::TextOp> none;   // never filled: the font is there (usable())
     P.guide(&c, 0, 0, 0, 0, v.guide, 1.0f, &none);
     return finish(c, int((kLX + kRX + kRW) * 0.5f - w * 0.5f), S.style_a() ? 662 : kGuideY);
@@ -674,8 +716,8 @@ inline Pic paint_guide(const Set& S, const View& v)
 // Pictures (each painted only when what it shows changes, then blitted): the back (strips + slab + title), the list, the panel, the help bar
 // and the guide strip.
 constexpr int kAListX = 70, kAListY = 172, kAPitch = 44, kAStep = 9, kAGameGap = 14;   // the cascade
-constexpr int kAPX = 600, kAPY = 160, kAPW = 610, kAPH = 390;                        // the right panel
-constexpr int kARowY = 78, kARowPitch = 46, kARows = 6;                               // its rows (panel coordinates)
+constexpr int kAPX = 548, kAPY = 150, kAPW = 694, kAPH = 402;                        // the right panel (the maintainer 2026-12-10: "a bit bigger")
+constexpr int kARowY = 76, kARowPitch = 45, kARows = 7;                               // its rows (panel coordinates)
 constexpr int kAHelpY = 560, kAHelpH = 72, kAGuideY = 662;
 constexpr float kAOffCap = 23, kAOnCap = 27, kAHeadCap = 26, kATitleCap = 40;
 inline int right_rows(const Set& S) { return S.style_a() ? kARows : kRightRows; }
@@ -695,12 +737,16 @@ inline void face_say(Canvas& c, const Set& S, const jlface::Face* f, float x, fl
     static thread_local std::map<std::string, jlface::Label> memo;
     jlface::Label L;
     if (f) {
-        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(int(cap * 4)) + "|" + std::to_string(int(maxw)) + "|" + s;
+        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(c.s) + "|" + std::to_string(int(cap * 4)) + "|" + std::to_string(int(maxw)) + "|" + s;
         const auto it = memo.find(k);
         if (it != memo.end()) L = it->second;
-        else { L = jlface::render_fit(*f, s, cap, maxw); if (memo.size() > 96) memo.clear(); memo[k] = L; }
+        else { L = jlface::render_fit(*f, s, cap, maxw, c.s); if (memo.size() > 96) memo.clear(); memo[k] = L; }
     }
-    if (L.ok()) { c.image(L.img, x - L.left, base - L.base, float(L.img.w), float(L.img.h), al); return; }
+    if (L.ok()) {   // set at the canvas's own pixel size, on whole pixels: the letters are not resampled again
+        const float k = float(c.s), dx = std::round((x - L.left) * k) / k, dy = std::round((base - L.base) * k) / k;
+        c.image(L.img, dx, dy, float(L.img.w) / float(L.px), float(L.img.h) / float(L.px), al);
+        return;
+    }
     const jpart::Font& F = S.art->font; const jpskin::Painter P(S.art, nullptr);
     float sc = F.cap > 0 ? cap / float(F.cap) : 1.0f;
     if (P.tw(s, sc) > maxw && maxw > 0) sc *= maxw / P.tw(s, sc);
@@ -713,25 +759,25 @@ inline void say_shadow(Canvas& c, const jpart::Art& a, float x, float base, cons
     for (int dy = 1; dy <= 3; dy++) c.text(a.font, x + 1, base + float(dy), s, sc, 0, 0, 0, 0.35f);
     c.text(a.font, x, base, s, sc, 255, 255, 255, 1.0f);
 }
-// The back: comic strips, the title slab and the title. Three pictures (top strip with slab and title, bottom strip).
-inline std::vector<Pic> paint_back_a(const Set& S, const View& v)
+// ---- STYLE A: the drawing steps. Screen layout coordinates; (ox, oy) is where the canvas's corner sits on the screen, so the same step
+// draws into a whole-window picture (paint_*_a below: the host tests, the desk renders) or into a small sprite of its own (frame_a). ----
+// the face a screen title is set in: the game's gold title lettering, or (title_heavy) the row lettering in the titles' colours
+inline const jlface::Face* a_title_face(const Set& S, const View& v) { return v.title_heavy && S.faces->title.ok() ? &S.faces->title : &S.faces->gold; }
+inline void a_draw_strip(Canvas& c, const Set& S, int comic, bool top, float ox, float oy)
 {
-    const jpart::MenuA& m = *S.menu; const jpart::Art& a = *S.art;
-    const int ci = std::clamp(v.comic, 0, 6);
-    const jpart::Image& up = m.comic_up[ci].ok() ? m.comic_up[ci] : m.comic_up[0];
-    const jpart::Image& dn = m.comic_dn[ci].ok() ? m.comic_dn[ci] : m.comic_dn[0];
-    std::vector<Pic> out;
-    {   // top: y 0..150 (strip at -6, slab at 52)
-        Canvas c; c.make(1280, 150);
-        c.image(up, 0, -6, 1280, float(up.h), 1.0f);
-        c.image(m.title_bar, -40, 52, 760, 92, 1.0f);
-        if (!v.gold.empty() && S.faces) face_say(c, S, &S.faces->gold, 70, 112, v.gold, kATitleCap, 560, 1.0f, false);
-        else if (a.title_plate.ok()) c.image(a.title_plate, 70, 66, a.title_plate.w * (56.0f / a.title_plate.h), 56, 1.0f);
-        else face_say(c, S, &S.faces->gold, 70, 112, "Pause Menu", kATitleCap, 560, 1.0f, false);
-        out.push_back(finish(c, 0, 0));
-    }
-    {   Canvas c; c.make(1280, 58); c.image(dn, 0, 0, 1280, float(dn.h), 1.0f); out.push_back(finish(c, 0, 720 - 58)); }   // its foot below the screen is cut
-    return out;
+    const jpart::MenuA& m = *S.menu; const int ci = std::clamp(comic, 0, 6);
+    if (top) {   // strip at -6, slab at 52
+        const jpart::Image& up = m.comic_up[ci].ok() ? m.comic_up[ci] : m.comic_up[0];
+        c.image(up, 0 - ox, -6 - oy, 1280, float(up.h), 1.0f);
+        c.image(m.title_bar, -40 - ox, 52 - oy, 760, 92, 1.0f);
+    } else { const jpart::Image& dn = m.comic_dn[ci].ok() ? m.comic_dn[ci] : m.comic_dn[0]; c.image(dn, 0 - ox, 662 - oy, 1280, float(dn.h), 1.0f); }   // its foot below the screen is cut
+}
+inline void a_draw_title(Canvas& c, const Set& S, const View& v, float ox, float oy)
+{
+    const jpart::Art& a = *S.art;
+    if (!v.gold.empty() && S.faces) face_say(c, S, a_title_face(S, v), 70 - ox, 112 - oy, v.gold, kATitleCap, 560, 1.0f, false);
+    else if (a.title_plate.ok()) c.image(a.title_plate, 70 - ox, 66 - oy, a.title_plate.w * (56.0f / a.title_plate.h), 56, 1.0f);
+    else face_say(c, S, &S.faces->gold, 70 - ox, 112 - oy, "Pause Menu", kATitleCap, 560, 1.0f, false);
 }
 // the list's row tops (screen y) and pitch: the Main Menu's 44 px, closer when the list is long
 inline float a_pitch(const View& v) { const int n = std::max<int>(1, int(v.cats.size())); return std::min(float(kAPitch), (kAHelpY - 16.0f - kAListY - kAGameGap) / n); }
@@ -740,134 +786,281 @@ inline float a_row_y(const View& v, int i)
     bool gap = false; for (int k = 0; k <= i && k < int(v.cat_game.size()); k++) gap = gap || v.cat_game[size_t(k)];
     return kAListY + i * a_pitch(v) + (gap ? kAGameGap : 0);
 }
-// The list: the categories as the Main Menu's cascade. One picture, x 0..640, y 150..560.
-inline Pic paint_list_a(const Set& S, const View& v)
+inline float a_row_x(int i) { return float(kAListX + i * kAStep); }
+constexpr float kARowMaxW = 400;   // a row's words: the room left of the panel (the longest of the game's own, "Re-select character(s)", fits)
+// One row of the list at (x, y) = its place (a_row_x, a_row_y) less the origin. what: 1 the plain row, 2 the selected row's gold sweep
+// (with the still flame when `flame`), 4 the selected row's words; the selected row whole is 2 | 4.
+inline void a_draw_row(Canvas& c, const Set& S, const View& v, int i, float x, float y, int what, bool flame)
 {
     const jpart::MenuA& m = *S.menu;
-    const int X0 = 0, Y0 = 150;
-    Canvas c; c.make(640, kAHelpY - Y0);
     const float al = v.focus != 0 ? 0.55f : 1.0f;
-    for (int i = 0; i < int(v.cats.size()); i++) {
-        const float y = a_row_y(v, i) - Y0, x = float(kAListX + i * kAStep - X0);
-        const float maxw = 600.0f - x;
-        if (i == v.cat) {
-            c.image(m.sweep, x - 40, y - 2, 560, 44, v.focus != 0 ? 0.6f : 1.0f);
-            if (m.fire.ok()) c.image(m.fire, x - 70, y - 16, 120, 72, al, jpskin::GLOW);
-            face_say(c, S, &S.faces->on, x + 18, y + 33, v.cats[size_t(i)], kAOnCap, maxw, 1.0f, true);
-        } else face_say(c, S, &S.faces->off, x + 18, y + 33, v.cats[size_t(i)], kAOffCap, maxw, al, false);
+    if (what & 2) {
+        c.image(m.sweep, x - 40, y - 2, 560, 44, v.focus != 0 ? 0.6f : 1.0f);
+        if (flame && m.fire.ok()) c.image(m.fire, x - 70, y - 16, 120, 72, al, jpskin::GLOW);
     }
-    return finish(c, X0, Y0);
+    if (what & 4) face_say(c, S, &S.faces->on, x + 18, y + 33, v.cats[size_t(i)], kAOnCap, kARowMaxW, 1.0f, true);
+    if (what & 1) face_say(c, S, &S.faces->off, x + 18, y + 33, v.cats[size_t(i)], kAOffCap, kARowMaxW, al, false);
 }
-// The right panel: the pause panel, its corner deco, a chrome header, the rows (bands, cursor sweep, SpFt words and values, arrows, stars).
-inline Pic paint_panel_a(const Set& S, const View& v)
+// The right panel's still parts, each at the panel's corner (X, Y): the frame (the pause panel, its corner deco, the rule), the header
+// (a chrome title and the tags), and, for one of the game's own rows, its line and the Confirm glyph.
+inline void a_draw_panel_frame(Canvas& c, const Set& S, bool dim, float X, float Y)
+{
+    const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu;
+    const float W = kAPW, H = kAPH;
+    panel(c, a, X, Y, W, H, 48, dim ? 0.7f : 1.0f);
+    if (m.deco.ok()) c.image(m.deco, X + W - 70, Y + 4, 64, 64, 0.8f);
+    c.image(a.rule, X + 22, Y + 58, W - 44, 8, dim ? 0.6f : 1.0f);
+}
+inline void a_draw_panel_head(Canvas& c, const Set& S, const View& v, float X, float Y)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const bool dim = v.focus != 1; const float W = kAPW;
+    const float tw_ = v.tags.empty() ? 0.0f : std::min(260.0f, P.tw(v.tags, 0.62f));
+    face_say(c, S, &S.faces->off, X + 30, Y + 48, v.rtitle, kAHeadCap, W - 120 - (tw_ > 0 ? tw_ + 20 : 0), dim ? 0.75f : 1.0f, false);
+    if (tw_ > 0) say(c, a, X + W - 84 - tw_, Y + 46, P.fit(v.tags, 260.0f, 0.62f), 0.62f, jpskin::AMBER, dim);   // GT1 style tags
+}
+inline void a_draw_panel_about(Canvas& c, const Set& S, const View& v, float X, float Y)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const bool dim = v.focus != 1; const float W = kAPW;
+    int k = 0;
+    for (const std::string& l : wrap(P, v.about, W - 80.0f, 0.78f, 3)) say_c(c, a, P, X + W * 0.5f, Y + 150.0f + 32.0f * k++, l, 0.78f, jpskin::WHITE, dim);
+    const std::string cw = S.word("BUT_000", "Confirm");
+    const float gw = 30, tw = P.tw(cw, 0.78f), x0 = X + W * 0.5f - (gw + 8 + tw) * 0.5f, by = Y + 150.0f + 32.0f * k + 40.0f;
+    c.image(a.pad[jpart::PG_CROSS], x0, by - 24, gw, gw, dim ? 0.55f : 1.0f);
+    say(c, a, x0 + gw + 8, by, cw, 0.78f, jpskin::GREY, dim);
+}
+// all of the panel but its rows' words (the row bands and the scroll arrows too)
+inline void a_draw_panel_base(Canvas& c, const Set& S, const View& v, float ox, float oy)
+{
+    const jpart::Art& a = *S.art; const Extra& e = S.extra;
+    const bool dim = v.focus != 1;
+    const float W = kAPW, X = kAPX - ox, Y = kAPY - oy;
+    const int n = int(v.rows.size()), nb = v.rows.empty() ? 0 : std::min(kARows, n - v.scroll);
+    a_draw_panel_frame(c, S, dim, X, Y);
+    for (int k = 0; k < nb; k++) band(c, a, X + 18, Y + float(kARowY + k * kARowPitch), W - 36, kBandH, dim ? 0.5f : 1.0f);
+    a_draw_panel_head(c, S, v, X, Y);
+    if (v.rows.empty()) { a_draw_panel_about(c, S, v, X, Y); return; }
+    const float ax = X + W - 44.0f, aw = 21, ah = e.arrow_up.h * (aw / e.arrow_up.w);
+    if (v.scroll > 0) c.image(e.arrow_up, ax, Y + kARowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
+    if (v.scroll + kARows < n) c.image(e.arrow_dn, ax, Y + kARowY + kARows * kARowPitch - 4.0f, aw, ah, dim ? 0.5f : 1.0f);
+}
+// One row of the panel (row i of the view) with its band's corner at (x, y): the cursor sweep, the SpFt words and value, arrows, stars.
+inline void a_draw_panel_row(Canvas& c, const Set& S, const View& v, int i, float x, float y)
 {
     const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
     const bool dim = v.focus != 1;
-    const float W = kAPW, H = kAPH;
-    // the part that does not move with the cursor (panel, deco, header, tags, rule, the row bands) is kept and copied (review M2: a cursor
-    // move re-composites only the rows)
-    const int nb = v.rows.empty() ? 0 : std::min(kARows, int(v.rows.size()) - v.scroll);
-    static thread_local std::string bkey; static thread_local Canvas base;
-    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&S)) + "|" + std::to_string(reinterpret_cast<uintptr_t>(S.faces)) + "|" + (dim ? "d" : "f") + "|" +
-                            std::to_string(nb);
-    if (key != bkey) {
-        base.make(kAPW, kAPH);
-        panel(base, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
-        if (m.deco.ok()) base.image(m.deco, W - 70, 4, 64, 64, 0.8f);
-        base.image(a.rule, 22, 58, W - 44, 8, dim ? 0.6f : 1.0f);
-        for (int k = 0; k < nb; k++) band(base, a, 18, float(kARowY + k * kARowPitch), W - 36, kBandH, dim ? 0.5f : 1.0f);
-        bkey = key;
-    }
-    Canvas c = base;
-    const float tw_ = v.tags.empty() ? 0.0f : std::min(260.0f, P.tw(v.tags, 0.62f));
-    face_say(c, S, &S.faces->off, 30, 48, v.rtitle, kAHeadCap, W - 120 - (tw_ > 0 ? tw_ + 20 : 0), dim ? 0.75f : 1.0f, false);
-    if (tw_ > 0) say(c, a, W - 84 - tw_, 46, P.fit(v.tags, 260.0f, 0.62f), 0.62f, jpskin::AMBER, dim);   // GT1 style tags
-    if (v.rows.empty()) {
-        int k = 0;
-        for (const std::string& l : wrap(P, v.about, W - 80.0f, 0.78f, 3)) say_c(c, a, P, W * 0.5f, 150.0f + 32.0f * k++, l, 0.78f, jpskin::WHITE, dim);
-        const std::string cw = S.word("BUT_000", "Confirm");
-        const float gw = 30, tw = P.tw(cw, 0.78f), x0 = W * 0.5f - (gw + 8 + tw) * 0.5f, by = 150.0f + 32.0f * k + 40.0f;
-        c.image(a.pad[jpart::PG_CROSS], x0, by - 24, gw, gw, dim ? 0.55f : 1.0f);
-        say(c, a, x0 + gw + 8, by, cw, 0.78f, jpskin::GREY, dim);
-        return finish(c, kAPX, kAPY);
-    }
+    const float W = kAPW;
+    const Row& r = v.rows[size_t(i)];
+    const bool on = !dim && i == v.sel;
     const bool yaz = m.yaz.ok();
-    const float vcx = W - 150.0f;
-    const int n = int(v.rows.size());
-    for (int k = 0; k < kARows && v.scroll + k < n; k++) {
-        const int i = v.scroll + k; const Row& r = v.rows[size_t(i)];
-        const float y = float(kARowY + k * kARowPitch);
-        const bool on = !dim && i == v.sel;
-        if (on) cursor(c, a, 18, y, W - 36, kBandH, 1.0f);
-        say(c, a, 40, y + 29, P.fit(r.label, vcx - 120.0f - 40.0f, kRowSc), kRowSc, on ? jpskin::WHITE : jpskin::GREY, dim);
-        float vw = 0;
-        if (r.kind == K_STARS) { vw = e.star_row.w * (30.0f / e.star_row.h); stars(c, e, vcx, y + kBandH * 0.5f, 30, r.stars, dim ? 0.55f : 1.0f); }
-        else if (r.kind == K_ACTION) {
-            if (on && !r.dim_value) {
-                const std::string cw = r.value.empty() ? S.word("BUT_000", "Confirm") : r.value;
-                const float gw = 28, tw = P.tw(cw, kRowSc), x0 = vcx - (gw + 6 + tw) * 0.5f;
-                c.image(a.pad[jpart::PG_CROSS], x0, y + 6, gw, gw, 1.0f);
-                say(c, a, x0 + gw + 6, y + 29, cw, kRowSc, jpskin::WHITE, false);
-            } else if (r.dim_value || !r.value.empty()) say_c(c, a, P, vcx, y + 29, r.value, kRowSc, on ? jpskin::GREY : jpskin::DIM, dim);
-            continue;
+    const float vcx = x - 18 + W - 150.0f;
+    if (on) cursor(c, a, x, y, W - 36, kBandH, 1.0f);
+    say(c, a, x + 22, y + 29, P.fit(r.label, W - 150.0f - 120.0f - 40.0f, kRowSc), kRowSc, on ? jpskin::WHITE : jpskin::GREY, dim);
+    float vw = 0;
+    if (r.kind == K_STARS) { vw = e.star_row.w * (30.0f / e.star_row.h); stars(c, e, vcx, y + kBandH * 0.5f, 30, r.stars, dim ? 0.55f : 1.0f); }
+    else if (r.kind == K_ACTION) {
+        if (on && !r.dim_value) {
+            const std::string cw = r.value.empty() ? S.word("BUT_000", "Confirm") : r.value;
+            const float gw = 28, tw = P.tw(cw, kRowSc), x0 = vcx - (gw + 6 + tw) * 0.5f;
+            c.image(a.pad[jpart::PG_CROSS], x0, y + 6, gw, gw, 1.0f);
+            say(c, a, x0 + gw + 6, y + 29, cw, kRowSc, jpskin::WHITE, false);
+        } else if (r.dim_value || !r.value.empty()) say_c(c, a, P, vcx, y + 29, r.value, kRowSc, on ? jpskin::GREY : jpskin::DIM, dim);
+        return;
+    } else {
+        const std::string val = P.fit(r.value, 230.0f, kRowSc);
+        vw = P.tw(val, kRowSc);
+        const int pc = share_pct(r.value);
+        float base = y + 29;
+        if (pc >= 0 && m.grade0.ok() && m.grade1.ok()) {   // a share ("Dash in 46%", "This Match" shares): Options' volume bar under the words
+            const float bx = vcx - 115, bw = 230, by = y + 27, bh = 11;
+            c.image(m.grade0, bx, by, bw, bh, dim ? 0.55f : 1.0f);
+            const float f = std::clamp(pc / 100.0f, 0.0f, 1.0f);
+            if (f > 0) c.image(m.grade1, 0, 0, m.grade1.w * f, float(m.grade1.h), bx, by, bw * f, bh, dim ? 0.55f : 1.0f);
+            base = y + 23;
+        }
+        say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
+        if (r.locked && m.locked.ok()) c.image(m.locked, vcx - vw * 0.5f - 34, y + 4, 29, 32, dim ? 0.55f : 1.0f);
+    }
+    if (on && !r.locked && !r.noarrows) {   // Options' value arrows either side
+        const float half = std::max(vw * 0.5f, 60.0f), gap = 12;
+        if (yaz) {
+            const float ah = 28, aw = m.yaz.w * (ah / m.yaz.h);
+            c.image(mirror_x(m.yaz), vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+            c.image(m.yaz, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
         } else {
-            const std::string val = P.fit(r.value, 230.0f, kRowSc);
-            vw = P.tw(val, kRowSc);
-            const int pc = share_pct(r.value);
-            float base = y + 29;
-            if (pc >= 0 && m.grade0.ok() && m.grade1.ok()) {   // a share ("Dash in 46%", "This Match" shares): Options' volume bar under the words
-                const float bx = vcx - 115, bw = 230, by = y + 27, bh = 11;
-                c.image(m.grade0, bx, by, bw, bh, dim ? 0.55f : 1.0f);
-                const float f = std::clamp(pc / 100.0f, 0.0f, 1.0f);
-                if (f > 0) c.image(m.grade1, 0, 0, m.grade1.w * f, float(m.grade1.h), bx, by, bw * f, bh, dim ? 0.55f : 1.0f);
-                base = y + 23;
-            }
-            say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
-            if (r.locked && m.locked.ok()) c.image(m.locked, vcx - vw * 0.5f - 34, y + 4, 29, 32, dim ? 0.55f : 1.0f);
-        }
-        if (on && !r.locked && !r.noarrows) {   // Options' value arrows either side
-            const float half = std::max(vw * 0.5f, 60.0f), gap = 12;
-            if (yaz) {
-                const float ah = 28, aw = m.yaz.w * (ah / m.yaz.h);
-                c.image(mirror_x(m.yaz), vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
-                c.image(m.yaz, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
-            } else {
-                const float ah = 21, aw = e.arrow_r.w * (ah / e.arrow_r.h);
-                c.image(e.arrow_l, vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
-                c.image(e.arrow_r, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
-            }
+            const float ah = 21, aw = e.arrow_r.w * (ah / e.arrow_r.h);
+            c.image(e.arrow_l, vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+            c.image(e.arrow_r, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
         }
     }
-    const float ax = W - 44.0f, aw = 21, ah = e.arrow_up.h * (aw / e.arrow_up.w);
-    if (v.scroll > 0) c.image(e.arrow_up, ax, kARowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
-    if (v.scroll + kARows < n) c.image(e.arrow_dn, ax, kARowY + kARows * kARowPitch - 4.0f, aw, ah, dim ? 0.5f : 1.0f);
-    return finish(c, kAPX, kAPY);
 }
-// The help bar across the screen (the Battle Modes help bar: main_pl_000 between two thin gold lines) with the help line in SpFt.
-inline Pic paint_help_a(const Set& S, const std::string& help)
+// The help bar across the screen (the Battle Modes help bar: main_pl_000 between two thin gold lines); its words in SpFt. y = the top of
+// the bar's picture (kAHelpY - 8 on the screen).
+inline void a_draw_help_bar(Canvas& c, const Set& S, float x, float y)
 {
-    const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const jpskin::Painter P(S.art, nullptr);
-    static thread_local std::string bkey; static thread_local Canvas base;   // the bar itself is kept; only the words change
-    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&m));
-    if (key != bkey) {
-        base.make(1280, kAHelpH + 16);
-        base.image(m.help_pl, 0, 8, 1280, kAHelpH, 0.95f);
-        base.image(m.gold_line, 0, 2, 1280, 10, 0.9f); base.image(m.gold_line, 0, kAHelpH + 4, 1280, 10, 0.9f);
-        bkey = key;
-    }
-    Canvas c = base;
+    const jpart::MenuA& m = *S.menu;
+    c.image(m.help_pl, x, y + 8, 1280, kAHelpH, 0.95f);
+    c.image(m.gold_line, x, y + 2, 1280, 10, 0.9f); c.image(m.gold_line, x, y + kAHelpH + 4, 1280, 10, 0.9f);
+}
+inline void a_draw_help_text(Canvas& c, const Set& S, const std::string& help, float x0, float y)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
     if (help.find('\n') != std::string::npos) {   // GT1's one-card explainer: up to three lines
         std::vector<std::string> ls; std::string cur;
         for (char ch : help) { if (ch == '\n') { ls.push_back(cur); cur.clear(); } else cur += ch; }
         ls.push_back(cur);
-        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, 120, 8 + 22.0f + 20.0f * k, P.fit(ls[k], 1100.0f, 0.6f), 0.6f);
+        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, x0 + 120, y + 8 + 22.0f + 20.0f * k, P.fit(ls[k], 1100.0f, 0.6f), 0.6f);
     } else if (!help.empty()) {
         const float x = 120, w = 1280 - x - 60;
-        if (P.tw(help, 0.86f) <= w) say_shadow(c, a, x, 8 + 46, help, 0.86f);
+        if (P.tw(help, 0.86f) <= w) say_shadow(c, a, x0 + x, y + 8 + 46, help, 0.86f);
         else { int k = 0; const std::vector<std::string> ls = wrap(P, help, w, 0.72f, 2);
-               for (const std::string& l : ls) say_shadow(c, a, x, 8 + (ls.size() > 1 ? 32.0f : 46.0f) + 28.0f * k++, l, 0.72f); }
+               for (const std::string& l : ls) say_shadow(c, a, x0 + x, y + 8 + (ls.size() > 1 ? 32.0f : 46.0f) + 28.0f * k++, l, 0.72f); }
     }
+}
+
+// ---- STYLE A: whole-window pictures (the host tests and the desk renders; the game shows the sprites of frame_a below) ----
+// The back: comic strips, the title slab and the title. Two pictures (top strip with slab and title, bottom strip).
+inline std::vector<Pic> paint_back_a(const Set& S, const View& v)
+{
+    std::vector<Pic> out;
+    { Canvas c; c.make(1280, 150, v.px); a_draw_strip(c, S, v.comic, true, 0, 0); a_draw_title(c, S, v, 0, 0); out.push_back(finish(c, 0, 0)); }
+    { Canvas c; c.make(1280, 58, v.px); a_draw_strip(c, S, v.comic, false, 0, 662); out.push_back(finish(c, 0, 720 - 58)); }
+    return out;
+}
+// The list: the categories as the Main Menu's cascade. One picture, x 0..640, y 150..560.
+inline Pic paint_list_a(const Set& S, const View& v)
+{
+    const int Y0 = 150;
+    Canvas c; c.make(640, kAHelpY - Y0, v.px);
+    for (int i = 0; i < int(v.cats.size()); i++) a_draw_row(c, S, v, i, a_row_x(i), a_row_y(v, i) - Y0, i == v.cat ? 2 | 4 : 1, true);
+    return finish(c, 0, Y0);
+}
+inline Pic paint_panel_a(const Set& S, const View& v)
+{
+    Canvas c; c.make(kAPW, kAPH, v.px);
+    a_draw_panel_base(c, S, v, float(kAPX), float(kAPY));
+    for (int k = 0; k < kARows && v.scroll + k < int(v.rows.size()); k++) a_draw_panel_row(c, S, v, v.scroll + k, 18, float(kARowY + k * kARowPitch));
+    return finish(c, kAPX, kAPY);
+}
+inline Pic paint_help_a(const Set& S, const std::string& help, int px = 1)
+{
+    Canvas c; c.make(1280, kAHelpH + 16, px);
+    a_draw_help_bar(c, S, 0, 0); a_draw_help_text(c, S, help, 0, 0);
     return finish(c, 0, kAHelpY - 8);
+}
+
+// ---- STYLE A: the frame as sprites. The game shows the menu as a list of small pictures, each painted once and kept: a cursor move only
+// places pictures that are already there (painting a whole window for a large screen takes a quarter of a second; a sprite a few ms). ----
+struct Item { std::shared_ptr<const Pic> pic; int x = 0, y = 0; };   // a kept picture and where it goes (layout units)
+struct Sprites {   // the painter thread's store (one thread; emptied whole when it grows past `limit` bytes: pictures on show stay alive)
+    std::map<std::string, std::shared_ptr<const Pic>> m; size_t bytes = 0, limit = size_t(256) << 20; int painted = 0;
+    template <class F> std::shared_ptr<const Pic> get(const std::string& key, F&& paint)
+    {
+        const auto it = m.find(key);
+        if (it != m.end()) return it->second;
+        if (bytes > limit) { m.clear(); bytes = 0; }
+        auto p = std::make_shared<const Pic>(paint());
+        bytes += p->px.size(); painted++;
+        m[key] = p;
+        return p;
+    }
+};
+constexpr int kAFlameW = 230, kAFlameH = 91, kAFlameMs = 33;   // the Main Menu's burning flame: its pictures' size, a picture every 33 ms
+struct FrameA {
+    std::vector<Item> items;                               // in drawing order
+    int flame_at = -1;                                     // the flame goes before items[flame_at] (after the sweep, under the words); -1: none
+    int flame_x = 0, flame_y = 0;
+    std::vector<std::shared_ptr<const Pic>> flames;        // its pictures, in order
+    int px = 1;
+};
+// One of the flame's pictures (the game's are light on black: the brightness is the cover).
+inline Pic paint_flame_a(const Set& S, int f, int px, float al)
+{
+    Canvas c; c.make(kAFlameW, kAFlameH, px);
+    c.image(S.menu->fire_anim[f], 0, 0, kAFlameW, kAFlameH, al, jpskin::GLOW);
+    return finish(c, 0, 0);
+}
+inline bool same_frame(const FrameA& a, const FrameA& b)
+{
+    if (a.px != b.px || a.flame_at != b.flame_at || a.flame_x != b.flame_x || a.flame_y != b.flame_y || a.items.size() != b.items.size() || a.flames != b.flames) return false;
+    for (size_t i = 0; i < a.items.size(); i++) if (a.items[i].pic != b.items[i].pic || a.items[i].x != b.items[i].x || a.items[i].y != b.items[i].y) return false;
+    return true;
+}
+// the comic strips' colour for one of our categories (the maintainer 2026-12-10: "a different color for each menu"; the game's own rows keep
+// the red): 1 orange, 2 yellow, 3 green, 4 blue, 5 purple
+inline int a_comic_for(const std::string& name, bool ghost)
+{
+    if (ghost) return 5;
+    if (name == "CPU Settings") return 1;
+    if (name == "System Settings") return 4;
+    if (name == "Position Reset") return 3;
+    if (name == "Camera / HUD") return 2;
+    return 0;
+}
+inline FrameA frame_a(const Set& S, const View& v, Sprites& sp, bool burn)
+{
+    FrameA F; F.px = v.px;
+    const std::string P = std::to_string(v.px) + "|" + std::to_string(reinterpret_cast<uintptr_t>(&S)) + "|";
+    auto put = [&F](std::shared_ptr<const Pic> p, int x, int y) { if (p->px.empty()) return; const int px = x + p->x, py = y + p->y; F.items.push_back({ std::move(p), px, py }); };
+    auto sprite = [&](const std::string& key, int w, int h, const std::function<void(Canvas&)>& draw) {
+        return sp.get(P + key, [&] { Canvas c; c.make(w, h, v.px); draw(c); return trim_pic(finish(c, 0, 0)); });   // the picture's x, y: where its cut starts in the box
+    };
+    const int frames = burn ? S.menu->fire_frames() : 0;
+    // the back: the two strips (kept per colour), the title
+    put(sprite("st" + std::to_string(v.comic), 1280, 150, [&](Canvas& c) { a_draw_strip(c, S, v.comic, true, 0, 0); }), 0, 0);
+    put(sprite("sb" + std::to_string(v.comic), 1280, 58, [&](Canvas& c) { a_draw_strip(c, S, v.comic, false, 0, 662); }), 0, 662);
+    put(sprite("ti" + std::to_string(int(v.title_heavy)) + v.gold, 660, 96, [&](Canvas& c) { a_draw_title(c, S, v, 40, 50); }), 40, 50);
+    // the help bar and its words
+    put(sprite("hb", 1280, kAHelpH + 16, [&](Canvas& c) { a_draw_help_bar(c, S, 0, 0); }), 0, kAHelpY - 8);
+    if (!v.help.empty()) {
+        const jpskin::Painter Pt(S.art, nullptr);
+        const int tw = v.help.find('\n') != std::string::npos ? 1120 : int(std::min(1120.0f, Pt.tw(v.help, 0.86f) + 40.0f));
+        put(sprite("ht" + v.help, tw, kAHelpH, [&](Canvas& c) { a_draw_help_text(c, S, v.help, -100, -8); }), 100, kAHelpY);
+    }
+    // the list: the plain rows, then the selected one (sweep, flame, words)
+    const std::string fo = std::to_string(v.focus != 0);
+    for (int i = 0; i < int(v.cats.size()); i++) {
+        if (i == v.cat) continue;
+        const int x = int(a_row_x(i)), y = int(std::floor(a_row_y(v, i)));
+        put(sprite("ro" + fo + v.cats[size_t(i)], int(kARowMaxW) + 80, 52, [&](Canvas& c) { a_draw_row(c, S, v, i, 0, 4, 1, false); }), x, y - 4);
+    }
+    if (v.cat >= 0 && v.cat < int(v.cats.size())) {
+        const int i = v.cat, x = int(a_row_x(i)), y = int(std::floor(a_row_y(v, i)));
+        const int sww = std::min(640, kAPX - 6 - (x - 72));   // the sweep stops short of the panel (it showed through the panel's glass)
+        put(sprite(std::string("sw") + fo + (frames ? "b" : "s") + std::to_string(sww), sww, 80, [&](Canvas& c) { a_draw_row(c, S, v, i, 72, 18, 2, frames == 0); }), x - 72, y - 18);
+        if (frames) {
+            F.flame_at = int(F.items.size()); F.flame_x = x + 18 - 76; F.flame_y = y + 20 - kAFlameH / 2;
+            const float al = v.focus != 0 ? 0.55f : 1.0f;
+            for (int f = 0; f < frames; f++) F.flames.push_back(sp.get(P + "fl" + fo + std::to_string(f), [&] { return paint_flame_a(S, f, v.px, al); }));
+        }
+        put(sprite("rs" + v.cats[size_t(i)], int(kARowMaxW) + 80, 56, [&](Canvas& c) { a_draw_row(c, S, v, i, 0, 6, 4, false); }), x, y - 6);
+    }
+    // the panel: its frame, the row bands (one picture, placed for each row), the header, the scroll arrows, then each row's words
+    {
+        const jpart::Art& a = *S.art; const Extra& e = S.extra;
+        const bool dim = v.focus != 1; const int n = int(v.rows.size()), nb = v.rows.empty() ? 0 : std::min(kARows, n - v.scroll);
+        const std::string d = dim ? "d" : "f";
+        put(sprite("pf" + d, kAPW, kAPH, [&](Canvas& c) { a_draw_panel_frame(c, S, dim, 0, 0); }), kAPX, kAPY);
+        if (nb > 0) {
+            const auto bd = sprite("bd" + d, kAPW - 36, kBandH, [&](Canvas& c) { band(c, a, 0, 0, kAPW - 36, kBandH, dim ? 0.5f : 1.0f); });
+            for (int k = 0; k < nb; k++) put(bd, kAPX + 18, kAPY + kARowY + k * kARowPitch);
+        }
+        put(sprite("ph" + d + v.rtitle + '\x1f' + v.tags, kAPW - 70, 64, [&](Canvas& c) { a_draw_panel_head(c, S, v, 0, 0); }), kAPX, kAPY);
+        if (v.rows.empty()) put(sprite("pa" + d + v.about, kAPW - 40, 190, [&](Canvas& c) { a_draw_panel_about(c, S, v, -20, -120); }), kAPX + 20, kAPY + 120);
+        else {
+            const float aw = 21, ah = e.arrow_up.h * (aw / e.arrow_up.w); const int hh = int(std::ceil(ah)) + 1;
+            if (v.scroll > 0) put(sprite("au" + d, 22, hh, [&](Canvas& c) { c.image(e.arrow_up, 0, 0, aw, ah, dim ? 0.5f : 1.0f); }), kAPX + kAPW - 44, int(kAPY + kARowY - ah - 2));
+            if (v.scroll + kARows < n) put(sprite("ad" + d, 22, hh, [&](Canvas& c) { c.image(e.arrow_dn, 0, 0, aw, ah, dim ? 0.5f : 1.0f); }), kAPX + kAPW - 44, kAPY + kARowY + kARows * kARowPitch - 4);
+        }
+        for (int q = 0; q < kARows && v.scroll + q < n; q++) {
+            const int i = v.scroll + q; const Row& r = v.rows[size_t(i)];
+            const std::string rk = "pr" + d + (!dim && i == v.sel ? "o" : "-") + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) +
+                                   (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
+            put(sprite(rk, kAPW - 20, kBandH + 20, [&](Canvas& c) { a_draw_panel_row(c, S, v, i, 8, 6); }), kAPX + 10, kAPY + kARowY + q * kARowPitch - 6);
+        }
+    }
+    return F;
 }
 
 // ======================================================================================================================================
@@ -3004,9 +3197,14 @@ inline std::vector<uint8_t> styled_rgba(const jpart::Font& f, const std::string&
 inline std::vector<uint8_t> face_rgba(const jlface::Faces& F, const std::string& text, int st)
 {
     if (st == MARK) return {};
-    const jlface::Face& f = st == TITLE ? F.gold : st == DARK ? F.on : F.off;
+    // a row label: the face cut from the main menu's own row pictures (the same 300 x 43 pictures these labels sit between), at its own
+    // letter height, so a new row matches its neighbours; the sub-list face scaled up looked different next to them (the maintainer 2026-12-10)
+    const bool row = st == LIGHT || st == DARK;
+    const jlface::Face& big = st == DARK ? F.big_on : F.big_off;
+    const jlface::Face& f = st == TITLE ? F.gold : (row && big.ok()) ? big : st == DARK ? F.on : F.off;
     const StyleSpec S = style_spec(st);
-    const jlface::Label L = jlface::render_fit(f, ascii_fold(text), S.cap, S.W - S.left - 12.0f);
+    const float cap = row && big.ok() && big.cap > 0 ? big.cap : S.cap;
+    const jlface::Label L = jlface::render_fit(f, ascii_fold(text), cap, S.W - S.left - 12.0f);
     if (!L.ok()) return {};
     Canvas c; c.make(S.W, S.H);
     c.image(L.img, S.left - L.left, S.base - L.base, float(L.img.w), float(L.img.h), 1.0f);

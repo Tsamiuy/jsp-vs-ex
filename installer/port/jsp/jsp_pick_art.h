@@ -484,38 +484,84 @@ inline Art load_art(jmods::Io& io, std::vector<std::string>& log)
 // The Main Menu's screen parts and the label pictures the menu's two cut-out faces are made from (jsp_label_face.h). Read at run time from
 // the player's disc copy like everything above; the repository keeps only these names. Every piece is optional: the painter falls back
 // piece by piece (jsp_train_skin.h).
-struct LabelSrc { std::string name, text; Image img; };   // a pre-rendered label picture and the US words on it
+struct LabelSrc { std::string name, text; Image img; };   // a pre-rendered label picture and the words on it
 struct MenuA {
     Image comic_up[7], comic_dn[7];        // common_bg: the comic strips (0 red, 5 purple, ...)
     Image title_bar;                       // main_title_bar_000: the dark diagonal title slab
     Image sweep, fire;                     // main_menu_pl_001 (gold sweep of the selected row), main_menu_fire_001 (flame, additive)
+    Image fire_anim[20];                   // main_menu_fire_anime_000..019: the selected row's burning flame (on black, additive)
     Image help_pl, gold_line;              // main_pl_000 (help bar), map_line_001 (thin gold line)
     Image deco, band2;                     // pause_pldeco_000 (panel corner), pause_gurade_001
     Image yaz;                             // yazirusi_000 (Options' value arrow, pointing right)
     Image grade0, grade1;                  // grade_ar_000 / 001: the volume bar track and fill
     Image level[10];                       // level_000..009: the chevrons (yellow to red)
     Image locked;                          // locked_000: the padlock
-    std::vector<LabelSrc> chrome_off, chrome_on, gold;
+    // the label pictures the faces are cut from: the sub-list rows (512 x 64), the Main Menu's own rows (300 x 43, larger letters) and the
+    // screen titles. English first, then the disc's other languages (their pictures hold letters the English ones never show: T, b, j, q, x)
+    std::vector<LabelSrc> chrome_off, chrome_on, big_off, big_on, gold;
     bool frame_ok() const { return comic_up[0].ok() && comic_dn[0].ok() && title_bar.ok() && sweep.ok() && help_pl.ok() && gold_line.ok(); }
+    int fire_frames() const { int n = 0; while (n < 20 && fire_anim[n].ok()) n++; return n; }
 };
-// The US words of the label pictures (texture name -> text); the cutter needs the text to name the letters it finds.
-inline const std::vector<std::pair<const char*, const char*>>& menu2_words()
+// The words of the label pictures (texture name -> text) per language of the disc; the cutter needs the text to name the letters it finds.
+// \001 stands for a letter with an accent (cut, never kept). Words about the art only: the pictures are read from the player's disc copy.
+struct LabelWords {
+    const char* lang;                                             // the package tag: US, FR (French), NS (Spanish)
+    std::vector<std::pair<const char*, const char*>> menu2;       // menu2_off_tx_<name> / menu2_on_tx_<name>
+    const char* rows[9];                                          // menu_off_tx_000..008 / menu_on_tx_000..008
+    const char* titles[8];                                        // main_title_tx_000..007
+    const char* main_title;                                       // _rgb8_main_title_tx_000
+    const char* option[4];                                        // option_title_tx_000..003
+    const char* map[3];                                           // map_title_tx_000 (stage), 001 (music), 002 (time)
+};
+inline const std::vector<LabelWords>& label_words()
 {
-    static const std::vector<std::pair<const char*, const char*>> w = {
-        { "cross_000", "Download Save Data" }, { "cross_001", "Upload Save Data" }, { "freebattle_000", "2 Players" }, { "freebattle_001", "1 Player" },
-        { "gallery_000", "Battle Replay" }, { "gallery_003", "Character Info" }, { "main_000", "Pursuit Arc" }, { "main_001", "Investigation Arc" },
-        { "main_002", "Hope Arc" }, { "main_003", "Dynamic Arc" }, { "mainmode_000", "Continue" }, { "mainmode_001", "New Game" },
-        { "online_000", "Player Settings" }, { "online_001", "Battle Records" }, { "online_002", "Rankings" }, { "online_003", "Friendly Match" },
-        { "online_004", "Rank Match" }, { "option_000", "Cross-Save" }, { "option_001", "BGM Editor" }, { "option_002", "Sound Settings" },
-        { "option_003", "Display Settings" }, { "option_004", "Control Settings" }, { "replay_000", "Delete Replay Data" }, { "replay_001", "Watch Replay" } };
+    static const std::vector<LabelWords> w = {
+        { "US",
+          { { "cross_000", "Download Save Data" }, { "cross_001", "Upload Save Data" }, { "freebattle_000", "2 Players" }, { "freebattle_001", "1 Player" },
+            { "gallery_000", "Battle Replay" }, { "gallery_003", "Character Info" }, { "main_000", "Pursuit Arc" }, { "main_001", "Investigation Arc" },
+            { "main_002", "Hope Arc" }, { "main_003", "Dynamic Arc" }, { "mainmode_000", "Continue" }, { "mainmode_001", "New Game" },
+            { "online_000", "Player Settings" }, { "online_001", "Battle Records" }, { "online_002", "Rankings" }, { "online_003", "Friendly Match" },
+            { "online_004", "Rank Match" }, { "option_000", "Cross-Save" }, { "option_001", "BGM Editor" }, { "option_002", "Sound Settings" },
+            { "option_003", "Display Settings" }, { "option_004", "Control Settings" }, { "replay_000", "Delete Replay Data" }, { "replay_001", "Watch Replay" },
+            { "ranking_000", "CP (Card Effects Off)" }, { "ranking_001", "CP (Card Effects On)" }, { "ranking_002", "SP (Card Effects Off)" },
+            { "ranking_003", "SP (Card Effects On)" } },
+          { "J-Adventure", "Victory Road", "Free Battle", "Online Battle", "J-Customize", "J-Point Shop", "Gallery", "Options", "Arcade" },
+          { "J-Adventure", "Free Battle", "J-Customize", "J-Point Shop", "Online Battle", "Gallery", "Options", "Arcade" }, "Main Menu",
+          { "Control Settings", "Display Settings", "Sound Settings", "BGM Editor" }, { "Stage Select", "BGM", "Time Limit" } },
+        { "FR",
+          { { "cross_000", "T\001l\001charger sauvegarde" }, { "cross_001", "T\001l\001charg. sauvegarde en amont" }, { "freebattle_000", "2 joueurs" },
+            { "freebattle_001", "1 joueur" }, { "gallery_000", "Vid\001os de combat" }, { "gallery_003", "Encyclo. des perso." },
+            { "main_000", "Chapitre Poursuite" }, { "main_001", "Chapitre Recherche" }, { "main_002", "Chapitre Espoir" }, { "main_003", "Chapitre \001nergie" },
+            { "mainmode_000", "Continuer" }, { "mainmode_001", "Nouvelle partie" }, { "online_000", "Param\001tres du joueur" },
+            { "online_001", "Records de combat" }, { "online_002", "Classements" }, { "online_003", "Combat amical" }, { "online_004", "Combat class\001" },
+            { "option_001", "Juke-box" }, { "option_002", "Son" }, { "option_003", "Affichage" }, { "option_004", "Contr\001les" },
+            { "ranking_000", "PP (cartes d\001sactiv\001es)" }, { "ranking_001", "PP (cartes activ\001es)" }, { "ranking_002", "PJ (cartes d\001sactiv\001es)" },
+            { "ranking_003", "PJ (cartes activ\001es)" }, { "replay_000", "Supprimer des vid\001os" }, { "replay_001", "Regarder des vid\001os" } },
+          { "Aventure-J", "Route de la victoire", "Combat libre", "Combat en ligne", "Personnalisation-J", "Boutique J-Point", "Galerie", "Options", "Arcade" },
+          { "Aventure-J", "Combat libre", "Personnalisation-J", "Boutique J-Point", "Combat en ligne", "Galerie", "Options", "Arcade" }, "Menu principal",
+          { "Contr\001les", "Affichage", "Son", "Juke-box" }, { "Choix du niveau", "Musique", "Limite de temps" } },
+        { "NS",
+          { { "cross_000", "Descargar datos guardados" }, { "cross_001", "Enviar datos guardados" }, { "freebattle_000", "2 jugadores" },
+            { "freebattle_001", "1 jugador" }, { "gallery_000", "Repetici\001n de combate" }, { "gallery_003", "Informaci\001n de personaje" },
+            { "main_000", "Arco de persecuci\001n" }, { "main_001", "Arco de investigaci\001n" }, { "main_002", "Arco de esperanza" },
+            { "main_003", "Arco din\001mico" }, { "mainmode_000", "Continuar" }, { "mainmode_001", "Nueva partida" }, { "online_000", "Ajustes de jugador" },
+            { "online_001", "Registros de combate" }, { "online_002", "Clasificaci\001n" }, { "online_003", "Combate amistoso" },
+            { "online_004", "Combate clasific." }, { "option_001", "Editor de m\001sica" }, { "option_002", "Ajustes de sonido" },
+            { "option_003", "Ajustes de pantalla" }, { "option_004", "Ajustes de control" }, { "replay_000", "Borrar datos repetici\001n" },
+            { "replay_001", "Ver repetici\001n" } },
+          { "Aventura-J", "Camino de la victoria", "Combate libre", "Combate online", "Personalizaci\001n-J", "Tienda de Puntos-J", "Galer\001a", "Opciones", "Arcade" },
+          { "Aventura-J", "Combate libre", "Personalizaci\001n-J", "Tienda de Puntos-J", "Combate online", "Galer\001a", "Opciones", "Arcade" }, "Men\001 principal",
+          { "Ajustes de control", "Ajustes de pantalla", "Ajustes de sonido", "Editor de m\001sica" }, { "Elegir escenario", "M\001sica de fondo", "Tiempo l\001mite" } } };
     return w;
 }
+// the former name of the English sub-list words (the host tests read it)
+inline const std::vector<std::pair<const char*, const char*>>& menu2_words() { return label_words()[0].menu2; }
 inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
 {
     MenuA m;
     // an SRD / SRDV pair two packages deep: <cpk entry _m / _v> > <inner _m / _v pak> > <srd / srdv>
     auto pair = [&](const jmods::Archive& a, const std::string& m_path, const std::string& inner, const std::string& srd, Bytes& s, Bytes& v,
-                    std::map<std::string, std::pair<Bytes, Bytes>>& cache) {
+                    std::map<std::string, std::pair<Bytes, Bytes>>& cache, bool quiet = false) {
         auto& c = cache[m_path];
         if (c.first.empty() && c.second.empty()) {
             std::string v_path = m_path; const size_t k = v_path.rfind("_m.pak"); if (k != std::string::npos) v_path.replace(k, 6, "_v.pak");
@@ -524,7 +570,8 @@ inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
         std::string iv = inner; const size_t k = iv.rfind("_m.pak"); if (k != std::string::npos) iv.replace(k, 6, "_v.pak");
         Bytes pm, pv;
         if (c.first.empty() || !stpk_get(c.first, inner, pm) || !stpk_get(c.second, iv, pv) || !stpk_get(pm, srd, s) || !stpk_get(pv, srd + "v", v)) {
-            log.push_back(srd + ": not found"); return false;
+            if (!quiet) log.push_back(srd + ": not found");
+            return false;
         }
         return true;
     };
@@ -534,20 +581,11 @@ inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
     else {
         Bytes s, v;
         const std::string mm = "progress/mainmenu/progress_scene_mainmenu_US_m.pak";
-        if (pair(p, mm, "mainmenu_US_m.pak", "main_menu_US.srd", s, v, cache)) { m.sweep = srd_image(s, v, "main_menu_pl_001.png"); m.fire = srd_image(s, v, "main_menu_fire_001.png"); }
-        if (pair(p, mm, "mainmenu_US_m.pak", "main_menu2_US.srd", s, v, cache))
-            for (const auto& w : menu2_words()) {
-                LabelSrc a{ std::string("menu2_off_tx_") + w.first, w.second, srd_image(s, v, std::string("menu2_off_tx_") + w.first + ".png") };
-                LabelSrc b{ std::string("menu2_on_tx_") + w.first, w.second, srd_image(s, v, std::string("menu2_on_tx_") + w.first + ".png") };
-                if (a.img.ok()) m.chrome_off.push_back(std::move(a));
-                if (b.img.ok()) m.chrome_on.push_back(std::move(b));
-            }
-        if (pair(p, mm, "mainmenu_US_m.pak", "main_title2_US.srd", s, v, cache)) {
-            m.title_bar = srd_image(s, v, "main_title_bar_000.png");
-            static const char* const t[8] = { "J-Adventure", "Free Battle", "J-Customize", "J-Point Shop", "Online Battle", "Gallery", "Options", "Arcade" };
-            for (int i = 0; i < 8; i++) { LabelSrc a{ "main_title_tx_00" + std::to_string(i), t[i], srd_image(s, v, "main_title_tx_00" + std::to_string(i) + ".png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_menu_US.srd", s, v, cache)) {
+            m.sweep = srd_image(s, v, "main_menu_pl_001.png"); m.fire = srd_image(s, v, "main_menu_fire_001.png");
+            for (int i = 0; i < 20; i++) { char n[48]; std::snprintf(n, sizeof n, "main_menu_fire_anime_%03d.png", i); m.fire_anim[i] = srd_image(s, v, n); }
         }
-        if (pair(p, mm, "mainmenu_US_m.pak", "main_title_US.srd", s, v, cache)) { LabelSrc a{ "_rgb8_main_title_tx_000", "Main Menu", srd_image(s, v, "_rgb8_main_title_tx_000.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_title2_US.srd", s, v, cache)) m.title_bar = srd_image(s, v, "main_title_bar_000.png");
         if (pair(p, mm, "mainmenu_US_m.pak", "main_pl_US.srd", s, v, cache)) m.help_pl = srd_image(s, v, "main_pl_000.png");
         if (pair(p, "progress/bg/progress_bg_ALL_m.pak", "common_bg_ALL_m.pak", "common_bg.srd", s, v, cache))
             for (int i = 0; i < 7; i++) { m.comic_up[i] = srd_image(s, v, "comic_up_00" + std::to_string(i) + ".png"); m.comic_dn[i] = srd_image(s, v, "comic_dn_00" + std::to_string(i) + ".png"); }
@@ -555,14 +593,32 @@ inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
             m.yaz = srd_image(s, v, "yazirusi_000.png"); m.grade0 = srd_image(s, v, "grade_ar_000.png"); m.grade1 = srd_image(s, v, "grade_ar_001.png");
             for (int i = 0; i < 10; i++) m.level[i] = srd_image(s, v, "level_00" + std::to_string(i) + ".png");
         }
-        if (pair(p, "progress/option/progress_scene_option_US_m.pak", "option_title_US_m.pak", "option_title_US.srd", s, v, cache)) {
-            static const char* const t[4] = { "Control Settings", "Display Settings", "Sound Settings", "BGM Editor" };
-            for (int i = 0; i < 4; i++) { LabelSrc a{ "option_title_tx_00" + std::to_string(i), t[i], srd_image(s, v, "option_title_tx_00" + std::to_string(i) + ".png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        if (pair(p, "progress/map_select/progress_scene_map_select_US_m.pak", "map_select_bgm_US_m.pak", "bgmselect_US.srd", s, v, cache)) {
+            m.gold_line = srd_image(s, v, "map_line_001.png"); m.locked = srd_image(s, v, "locked_000.png");
         }
-        const std::string ms = "progress/map_select/progress_scene_map_select_US_m.pak";
-        if (pair(p, ms, "map_select_bgm_US_m.pak", "bgmselect_US.srd", s, v, cache)) { m.gold_line = srd_image(s, v, "map_line_001.png"); m.locked = srd_image(s, v, "locked_000.png"); }
-        if (pair(p, ms, "map_select_map_US_m.pak", "mapselect_US.srd", s, v, cache)) { LabelSrc a{ "map_title_tx_000", "Stage Select", srd_image(s, v, "map_title_tx_000.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
-        if (pair(p, ms, "map_select_time_US_m.pak", "timeselect_US.srd", s, v, cache)) { LabelSrc a{ "map_title_tx_002", "Time Limit", srd_image(s, v, "map_title_tx_002.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        // the label pictures, per language (a language the disc does not have is skipped without a word: the English set alone works)
+        for (const LabelWords& w : label_words()) {
+            const std::string L = w.lang, tag = L == "US" ? std::string() : L + ":";
+            const bool quiet = L != "US";
+            auto add = [&](std::vector<LabelSrc>& to, const std::string& tex, const char* text) {
+                LabelSrc a{ tag + tex, text, srd_image(s, v, tex + ".png") };
+                if (a.img.ok()) to.push_back(std::move(a));
+            };
+            const std::string lm = "progress/mainmenu/progress_scene_mainmenu_" + L + "_m.pak", in = "mainmenu_" + L + "_m.pak";
+            if (pair(p, lm, in, "main_menu2_" + L + ".srd", s, v, cache, quiet))
+                for (const auto& q : w.menu2) { add(m.chrome_off, std::string("menu2_off_tx_") + q.first, q.second); add(m.chrome_on, std::string("menu2_on_tx_") + q.first, q.second); }
+            if (pair(p, lm, in, "main_menu_" + L + ".srd", s, v, cache, quiet))
+                for (int i = 0; i < 9; i++) { add(m.big_off, "menu_off_tx_00" + std::to_string(i), w.rows[i]); add(m.big_on, "menu_on_tx_00" + std::to_string(i), w.rows[i]); }
+            if (pair(p, lm, in, "main_title2_" + L + ".srd", s, v, cache, quiet)) for (int i = 0; i < 8; i++) add(m.gold, "main_title_tx_00" + std::to_string(i), w.titles[i]);
+            if (pair(p, lm, in, "main_title_" + L + ".srd", s, v, cache, quiet)) add(m.gold, "_rgb8_main_title_tx_000", w.main_title);
+            if (pair(p, "progress/option/progress_scene_option_" + L + "_m.pak", "option_title_" + L + "_m.pak", "option_title_" + L + ".srd", s, v, cache, quiet))
+                for (int i = 0; i < 4; i++) add(m.gold, "option_title_tx_00" + std::to_string(i), w.option[i]);
+            const std::string ms = "progress/map_select/progress_scene_map_select_" + L + "_m.pak";
+            if (pair(p, ms, "map_select_map_" + L + "_m.pak", "mapselect_" + L + ".srd", s, v, cache, quiet)) add(m.gold, "map_title_tx_000", w.map[0]);
+            if (pair(p, ms, "map_select_bgm_" + L + "_m.pak", "bgmselect_" + L + ".srd", s, v, cache, quiet)) add(m.gold, "map_title_tx_001", w.map[1]);
+            if (pair(p, ms, "map_select_time_" + L + "_m.pak", "timeselect_" + L + ".srd", s, v, cache, quiet)) add(m.gold, "map_title_tx_002", w.map[2]);
+            if (L != "US") cache.erase(lm);   // the other languages' packages are not kept in memory
+        }
     }
     const jmods::Archive b = jmods::load_archive(io, "partition_op_battle_ps3.cpk");
     Bytes s, v;
