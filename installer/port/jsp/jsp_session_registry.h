@@ -152,7 +152,11 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TRAINING", Trigger::NonZero }, { "TRAINING_MODE", Trigger::StartsWithZero }, { "TRAINING_TEST", Trigger::NonEmpty },
     { "TRAINING_TEST_LOW", Trigger::NonEmpty }, { "TRAINING_NODUMMY", Trigger::NonEmpty }, { "TRAINING_NOLOCK", Trigger::NonEmpty },
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
+    { "JSP_GHOST_PLAY", Trigger::NonEmpty }, { "JSP_GHOST_FEED", Trigger::NonEmpty },   // jsp_ghost.cpp / jsp_ghost_rec.cpp: a ghost or a test feed drives a pad (offline only)
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
+    { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
+    { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s
+    { "JSP_GHOST_SLOT", Trigger::NotEqual, "2" },   // jsp_ghost_core.h (ghost P1 test layout): the ghost drives Player 1's port
     { "USLEEP_AFTER_US", Trigger::NonEmpty }, { "USLEEP_GAP_US", Trigger::NonEmpty }, { "USLEEP_REAL_US", Trigger::NonEmpty },
     { "USLEEP_SPIN", Trigger::StartsWithOne },
     { "LATE_FLIP", Trigger::StartsWithZero }, { "LATE_VBLANK_MS", Trigger::NonEmpty }, { "VBLANK_QPC", Trigger::StartsWithZero },

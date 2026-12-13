@@ -129,6 +129,13 @@ static void test_model()
     CHECK(m3.size() == m.size() + 1 && m3[1].name == "Ghost" && m3[1].opts.size() == 3 && m3[1].game_row == 0);
     CHECK(m3[1].opts[0].kind == K_GHOST && m3[1].opts[2].id == V_GHOST0 + 2 && m3[1].opts[1].label == "Level" && m3[1].opts[2].label == "Ghost");
     CHECK(m3[1].opts[0].help == "Which ghost." && m3[1].opts[1].help.empty());
+    // GT0: a ghost match is a standard match: ghost rows in three categories, no practice settings, the game's Restart (row 3) is back
+    Flags gm = f; gm.ghost_rows = 5; gm.ghost_match = true; gm.ghost_cat = { 0, 0, 1, 1, 2 }; gm.ghost_cat_names = { "Ghost", "What would they do?", "This Match" };
+    const std::vector<Cat> m4 = build_model(gm);
+    CHECK(names(m4) == std::vector<std::string>({ "Ghost", "What would they do?", "This Match", "Camera / HUD", "Skill table", "Restart", "Re-select character(s)", "Return to main menu" }));
+    CHECK(m4[0].opts.size() == 2 && m4[1].opts.size() == 2 && m4[2].opts.size() == 1 && m4[2].opts[0].id == V_GHOST0 + 4);
+    CHECK(m4[3].opts.size() == 1 && m4[3].opts[0].id == V_HIDEHUD && m4[5].game_row == 3);
+    for (const Cat& c : m4) for (const Opt& o : c.opts) CHECK(o.id != V_STAMINA && o.id != V_BURST && o.id != V_COOLDOWN && o.id != V_FREECAM && o.id != V_STARS && o.kind != K_ACTION);
     // the game's own names when the set has them
     jpart::Art a = art(); Set S = set(a); S.words["PAU_003"] = "Tabla";
     CHECK(build_model(f, &S)[4].name == "Tabla");
@@ -281,6 +288,19 @@ static void test_label()
     CHECK(fb.ok() && fb.px[0] == 255 && fb.px[3] == 255);
 }
 
+
+// FIX (gt0 g4): a re-show soon after a blink keeps the focus window; a real leave (the menu asked the game for a row) or a late re-show does not
+static void test_resume()
+{
+    jptskin::Resume r;
+    CHECK(r.show(100) == 0);                       // nothing kept: the left window
+    r.lost(1000, false, 1, 3000); CHECK(r.show(2500) == 1);   // a blink, back within the keep time: the right window again
+    CHECK(r.show(2600) == 0);                      // used once
+    r.lost(1000, false, 1, 3000); CHECK(r.show(4001) == 0);   // too late: a new pause
+    r.lost(1000, true, 1, 3000); CHECK(r.show(1100) == 0);    // the menu asked the game for a row: a real leave
+    r.lost(1000, false, 0, 3000); CHECK(r.show(1100) == 0);   // the left window was in use: stays left
+}
+
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
@@ -362,7 +382,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }
