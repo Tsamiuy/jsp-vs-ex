@@ -76,6 +76,7 @@ static struct {
     float clear_color[4];
     int dump_frames_left, dump_skip_left, initialized;
     HANDLE hwnd, fence_event;
+    HANDLE latency_wait;   /* 7940 */
     int window_closed;   /* 7937: set by the window thread when the window is closed */
     ULONGLONG last_fps_time;
     Com *vertex_buffer, *pipeline_state, *pipeline_state_lines, *pipeline_state_points;
