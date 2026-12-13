@@ -26,6 +26,7 @@
  * The addresses and the pause menu's layout are the US disc's (the build the port is lifted from).
  */
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <memory>
 #include <cstdint>
@@ -71,6 +72,7 @@ extern "C" const char* ppu_vfs_root;                      // ppu_fs.cpp: the fol
 extern "C" __attribute__((weak)) int jsp_overlay_begin_rect(int x, int y, int w, int h);   /* toolkit patch "overlay rectangle edits": may be missing */
 extern "C" __attribute__((weak)) void jsp_overlay_blit_premul(int x, int y, int w, int h, const uint8_t* rgba, int stride);   /* toolkit patch "overlay light": may be missing */
 extern "C" __attribute__((weak)) unsigned jsp_overlay_gen(void);                           /* the same patch: the layer's edit count */
+extern "C" __attribute__((weak)) int jsp_overlay_dim(int k);                               /* toolkit patch "overlay dim": may be missing */
 extern "C" __attribute__((weak)) int jsp_port_menu_overlay_held(void);
 extern "C" __attribute__((weak)) int jsp_net_overlay_held(void);
 // GHOST EXTENSION POINT (GT0, feat_ghost_training.cpp; offline only like everything here). Absent (today): no Ghost category.
@@ -257,6 +259,7 @@ const std::vector<Cat>& cats()
         const int nc = jsp_ghost_menu_cats ? jsp_ghost_menu_cats() : 0;
         for (int k = 0; k < nc && k < 8; k++) { const char* n = jsp_ghost_menu_cat_name ? jsp_ghost_menu_cat_name(k) : nullptr; f.ghost_cat_names.push_back(n ? n : "Ghost"); }
         f.ghost_match = f.ghost_rows > 0 && jsp_ghost_menu_match && jsp_ghost_menu_match() != 0;
+        f.merge_game = envi("TRAIN_MENU_MERGE", 1) != 0;   /* the game's own rows as one category with its rows in the right window */
         return jptskin::build_model(f, tm_set()); }();
     return c;
 }
@@ -316,6 +319,8 @@ unsigned long long g_drawn_at = 0;   /* the last draw (the windows are put on th
 unsigned long long g_left_at = 0;   /* when the game left its pause list (our windows and the cover go a moment later) */
 unsigned long long g_gone_since = 0;   /* since when the pause info has read "no pause" (a blink of one poll is not the end of the pause) */
 bool g_asked = false;                  /* go() asked the game for one of its rows: its list leaves for real */
+int g_asked_row = 0; unsigned long long g_asked_at = 0;   /* the last row go() asked the game for, and when */
+bool g_reload_said = false;
 const unsigned long long kReblitMs = 250;
 jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink keeps the focus window */
 jptskin::AfterMatch g_after;           /* FIX (g15): the game's after-match list is not its pause list: no windows over it */
@@ -334,6 +339,74 @@ unsigned long long g_sk_left_at = 0, g_sk_close_at = 0, g_cat_since = 0;
 volatile unsigned long long g_sk_seen = 0;   /* render thread: when the table's frame was last drawn */
 uint16_t g_sk_mask = 0;              /* buttons held when the table was entered: not the game's until let go */
 int g_sk_fail = 0;                   /* times the table did not come: after two, not asked for again in this pause */
+/* THE MERGED CATEGORY (the maintainer 2026-12-10): the Skill table is a row of the right window. Cross asks the game for it; our window stays
+ * until the table's first frame is drawn (g_sk_shown), so nothing empty shows in between; Circle closes the table and the window with its
+ * rows is back. The "looked at" state (1) is not used there. */
+bool g_sk_shown = false;             /* the table has been drawn since it was asked for (pad thread's note of g_sk_seen) */
+bool g_force_cross = false;          /* a Cross pressed while the table was closing: done when the list is back */
+/* THE GAME'S YES / NO BOX OVER THE RIGHT WINDOW (the maintainer 2026-12-10: "have the yes/no window show over the right window in the middle
+ * of it without closing the whole menu"). Cross on Re-select character(s), Return to main menu (and Restart in a ghost match) asks the
+ * game for that row as always; our windows and the cover stay, the render thread moves the game's own box over the right window
+ * (train_menu_skill), and the pad is the game's while its box is up. No = the list is back and the windows are as they were; Yes = the
+ * game leaves the fight and the windows go. TRAIN_YESNO_BOX=0: the menu makes way for the box as before. */
+volatile int g_yn = 0;               /* 0 no; 1 the row is asked of the game; 2 its box is up; 3 Yes was pressed in it: our windows are gone, the box keeps its place */
+int g_yn_row0 = 0, g_yn_row = 0;     /* the box's selected row when it came up (the game puts it on No) and now */
+uint16_t g_yn_prev = 0;              /* the buttons of the last poll that went to the box */
+uint16_t g_yn_mask = 0;              /* buttons held when the row was asked for: not the game's until let go */
+unsigned long long g_yn_gone = 0;    /* since when the pause info has read "no pause" with the box up */
+volatile unsigned long long g_yn_seen = 0;   /* render thread: when the box (with its words) was last drawn */
+volatile float g_yn_fr[4] = { 0, 0, 0, 0 };  /* render thread: its frame (clip space) */
+int g_yn_hole[4] = { 0, 0, 0, 0 };   /* pad thread: the place left clear on the layer for it (w 0: none) */
+float g_yn_hole_at[2] = { 0, 0 };    /* pad thread: the frame's left and top (clip space) that place was made for */
+/* The box is drawn only where the layer has room for it (the maintainer 2026-12-12: while it came in it showed under our window, and in
+ * front only once it was all there). The room and the box come in the same picture: the pad thread puts the layer up whole and says
+ * where the room goes (g_yn_show 1: g_yn_cut in layer pixels, for a frame whose left and top are g_yn_show_at); the render thread, at
+ * the first piece of the box's next frame, clears that place itself and shows the box from that frame on (g_yn_show 2). Until then, and
+ * whenever the frame is another one (the frames in which the pause list's frame turns into the box's and back), the box's draws are
+ * hidden. A layer drawn again while the box shows gets its room at once. Closing goes the same way round (a test run: the layer
+ * put up whole by the pad thread showed the box under the window for a picture): the pad thread only asks (g_yn_show 3) and waits with
+ * its whole layer; the render thread, at the start of its next frame, fills the room from the pictures on the layer and hides the box
+ * from that frame on (g_yn_show 0). No frame within 120 ms: the pad thread goes on by itself. g_yn_mu: the layer's whole drawing with
+ * its say (pad thread) and the render thread's clearing and filling never cross. */
+volatile int g_yn_show = 0; volatile float g_yn_show_at[2] = { 0, 0 }; volatile int g_yn_cut[4] = { 0, 0, 0, 0 };
+std::mutex g_yn_mu;
+unsigned long long g_yn_close_at = 0;   /* when the closing was asked (g_yn_show 3) */
+volatile unsigned g_layer_gen = 0;   /* the layer's edit count after our last drawing */
+unsigned long long g_yn_closing = 0; /* pad thread: when No was pressed in the box (the place is closed at once; 0: not) */
+/* Yes in the box (the maintainer 2026-12-12: "the whole Training Menu would stay and fade like the Yes/No window does"): the game fades
+ * the fight to black with its box still up (a test run: from about 250 ms after the press, a second long, then black until
+ * the pause ends near 1.9 s). Our windows stay as they are, without the pad, and the layer's colour follows the game's fader
+ * (jsp_overlay_dim), 16 steps to black. g_yn_fade: 0 not fading, else the layer's light now, 1..256 (pad thread). */
+int g_yn_fade = 0; unsigned long long g_yn_fade_at = 0, g_yn_black_at = 0;
+bool yn_fade_on() { static const bool v = envi("TRAIN_YESNO_FADE", 1) != 0; return v && jsp_overlay_dim; }
+/* the game's screen fader: G2 = *(0x00953584), F = *(G2 + 0x58), its level at F + 4 (0 clear .. 1 black); -1: not readable */
+float fader_level()
+{
+    const uint32_t g2 = vm_read32(0x00953584u);
+    if (g2 < 0x10000u || g2 >= 0x30000000u) return -1.0f;
+    const uint32_t f = vm_read32(g2 + 0x58);
+    if (f < 0x10000u || f >= 0x30000000u) return -1.0f;
+    const uint32_t u = vm_read32(f + 4); float v; std::memcpy(&v, &u, 4);
+    return (v >= 0.0f && v <= 1.001f) ? v : -1.0f;
+}
+/* pad thread, every poll after Yes: the layer one step darker when the fader has gone that far */
+void hide_windows(const char* why);
+void yn_fade_tick(unsigned long long now)
+{
+    if (!g_yn_fade) return;
+    float lv = fader_level();
+    if (lv < 0.0f) lv = std::clamp(float((long long)(now - g_yn_fade_at) - 250) / 1000.0f, 0.0f, 1.0f);   /* no fader: by the clock */
+    static float said = -1.0f;
+    if (logon() && std::fabs(lv - said) >= 0.02f) { said = lv; std::printf("[trainmenu] after Yes: fader %.3f at +%llu ms (layer light %d)\n", lv, now - g_yn_fade_at, g_yn_fade); std::fflush(stdout); }
+    const int want = std::max(0, 256 - int(lv * 16.0f + 0.5f) * 16);   /* 16 steps */
+    /* black for 200 ms: the windows go now, unseen. Not at once: the picture shown is a frame or two behind the fader (a test run:
+     * the fight at its last light without the windows); not later: the fader is on its way back, 0.967, before the
+     * pause is over (a test run), and black windows would stand over the next screen coming in */
+    if (g_yn_black_at && now - g_yn_black_at >= 200) { g_yn_black_at = 0; hide_windows("faded to black with the game"); return; }
+    if (want >= g_yn_fade || !layer_free() || !jsp_overlay_active()) return;
+    if (jsp_overlay_dim(want * 256 / g_yn_fade)) { g_yn_fade = std::max(want, 1); if (jsp_overlay_gen) g_layer_gen = jsp_overlay_gen(); }
+    if (!want && !g_yn_black_at) g_yn_black_at = now;
+}
 
 /* ---- drawing: three pictures (left window, right window, guide strip) painted from the game's art when what they show changes, then put on
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
@@ -383,6 +456,7 @@ jptskin::View make_view(const jptskin::Set& S)
         case K_STARS: r.stars = value_of(o.id); break;
         case K_BEHAVIOR: r.locked = stars > 0; r.value = r.locked ? "Fights" : beh[value_of(o.id) & 3]; break;   /* a fighting CPU has no dummy behaviour */
         case K_ACTION: if (o.id == V_RESET_SAVED && !train_opt_saved()) { r.value = "Nothing saved"; r.dim_value = true; } break;
+        case jptskin::K_GAME: r.kind = K_ACTION; break;   /* one of the game's own rows: Cross + "Confirm" */
         case K_GHOST: {
             const int gi = o.id - V_GHOST0, gk = jsp_ghost_menu_kind ? jsp_ghost_menu_kind(gi) : 0;
             const char* t = jsp_ghost_menu_value ? jsp_ghost_menu_value(gi) : nullptr; r.value = t ? t : "";
@@ -405,6 +479,8 @@ jptskin::View make_view(const jptskin::Set& S)
         v.px = menu_scale();
         v.title_heavy = true;
         if (g_sk && cat.game_row == 2) { v.skill = g_sk == 2 ? 2 : 1; if (g_sk == 2) v.focus = 1; }   /* the game's Skill table in the panel's place */
+        else if (g_sk == 2 && g_sk_shown && !cat.game_row) v.skill = 2;                               /* ... asked for from the merged category's row: once it is drawn */
+        if (g_yn_hole[2] > 0) { for (int i = 0; i < 4; i++) v.hole[i] = g_yn_hole[i]; v.focus = 2; }   /* the game's Yes / No box over the right window: both windows wait */
         if (!gm) { v.gold = cat.name; if (!cat.game_row) v.comic = jptskin::a_comic_for(cat.name, ghost_cat); }
     }
     /* GT1 (jsp_ghost_gt_panel2): the ghost's style tags right of the Ghost panel's header; the one-card explainer (first time, on the
@@ -423,7 +499,7 @@ jptskin::View make_view(const jptskin::Set& S)
     /* the game's guide strip: its glyphs and its words (Confirm, Back, Switch, Close menu) */
     const std::string confirm = S.word("BUT_000", "Confirm"), back = S.word("BUT_013", "Back"), sw = S.word("BUT_045", "Switch"), close = S.word("PAU_000", "Close menu");
     if (g_focus == 0) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, close } };
-    else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
+    else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || cat.opts[(size_t)g_row].kind == jptskin::K_GAME || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
     if (v.skill == 2) { v.guide = { { jpart::PG_CIRCLE, -1, back } }; v.help = "Up and Down scroll the list. L1 and R1 change the page."; }   /* the Skill table in use: Circle goes back to the list */
     if (g_focus == 1 && n && cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_keys) v.extra_keys = jsp_ghost_menu_keys(cat.opts[(size_t)g_row].id - V_GHOST0);   /* creative control */
@@ -578,19 +654,35 @@ void paint_worker()
         if (logon()) { std::printf("[trainmenu] painted in %.1f ms (worker)\n", double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart)); std::fflush(stdout); }
     }
 }
-/* STYLE A on the layer: the frame's sprites in order (the flame's picture `flame` in its place), then the guide strip. `part`: only the
- * flame's rectangle is drawn again (jsp_overlay_begin_rect: the other sprites are cut to it), for the flame's next picture. */
-bool compose_a(const Ready& r, int flame, bool part)
+/* STYLE A on the layer: the frame's sprites in order (the flame's picture `flame` and the panel selector's strength `sel` in their places),
+ * then the guide strip. `part` 1: only the flame's rectangle is drawn again (jsp_overlay_begin_rect: the other sprites are cut to it), for
+ * the flame's next picture; 2: only the selector's, for the next strength of its breath; 3: only `rect` (layer pixels; the caller holds
+ * g_yn_mu): the Yes / No box's room filled again. */
+std::shared_ptr<const Ready> g_layer_ready;   /* the pictures of the layer's last whole drawing (g_yn_mu) */
+bool compose_a(const std::shared_ptr<const Ready>& rp, int flame, int sel, int part, const int* rect = nullptr)
 {
-    const jptskin::FrameA& F = *r.fa; const int K = F.px;
-    if (part) { if (!jsp_overlay_begin_rect || !jsp_overlay_begin_rect(F.flame_x * K, F.flame_y * K, jptskin::kAFlameW * K, jptskin::kAFlameH * K)) return false; }
+    const Ready& r = *rp; const jptskin::FrameA& F = *r.fa; const int K = F.px;
+    std::unique_lock<std::mutex> yl(g_yn_mu, std::defer_lock);
+    const bool want = F.hole[2] > 0 && F.hole[3] > 0 && jsp_overlay_begin_rect && F.hole[0] == g_yn_hole[0] && F.hole[1] == g_yn_hole[1] && F.hole[2] == g_yn_hole[2] && F.hole[3] == g_yn_hole[3];
+    if (!part) {
+        yl.lock();
+        const int sh = g_yn_show;
+        if (!want && (sh == 2 || sh == 3)) {   /* the box is on show in its room: the render thread closes it with its next frame (see g_yn_show) */
+            const unsigned long long now = GetTickCount64();
+            if (sh == 2) { g_yn_show = 3; g_yn_close_at = now; return false; }
+            if (now - g_yn_close_at < 120) return false;
+        }
+    }
+    if (part == 1) { if (!jsp_overlay_begin_rect || !jsp_overlay_begin_rect(F.flame_x * K, F.flame_y * K, jptskin::kAFlameW * K, jptskin::kAFlameH * K)) return false; }
+    else if (part == 2) { if (!jsp_overlay_begin_rect || !jsp_overlay_begin_rect(F.sel_x * K, F.sel_y * K, (jptskin::kAPW - 36) * K, jptskin::kASelH * K)) return false; }
+    else if (part == 3) { if (!rect || !jsp_overlay_begin_rect || !jsp_overlay_begin_rect(rect[0], rect[1], rect[2], rect[3])) return false; }
     else if (!jsp_overlay_begin(1280 * K, 720 * K)) return false;
     auto at = [K](const jptskin::Pic& p, int x, int y) {
         if (p.px.empty()) return;
         if (!p.light) { jsp_overlay_blit_rgba(x * K, y * K, p.w, p.h, p.px.data(), p.w * 4); return; }
         if (jsp_overlay_blit_premul) { jsp_overlay_blit_premul(x * K, y * K, p.w, p.h, p.px.data(), p.w * 4); return; }
         /* a toolkit without the light blit: the nearest plain picture (the light as its own cover) */
-        static std::vector<uint8_t> t; t.resize(p.px.size());
+        static thread_local std::vector<uint8_t> t; t.resize(p.px.size());
         for (size_t i = 0; i + 3 < p.px.size(); i += 4) {
             const unsigned a = std::max(std::max(p.px[i], p.px[i + 1]), std::max(p.px[i + 2], p.px[i + 3]));
             for (int k = 0; k < 3; k++) t[i + k] = a ? uint8_t(p.px[i + k] * 255u / a) : 0;
@@ -600,14 +692,26 @@ bool compose_a(const Ready& r, int flame, bool part)
     };
     for (size_t i = 0; i <= F.items.size(); i++) {
         if (int(i) == F.flame_at && !F.flames.empty()) at(*F.flames[size_t(flame) % F.flames.size()], F.flame_x, F.flame_y);
+        if (int(i) == F.sel_at && !F.sels.empty()) at(*F.sels[size_t(sel) % F.sels.size()], F.sel_x, F.sel_y);
         if (i < F.items.size()) at(*F.items[i].pic, F.items[i].x, F.items[i].y);
     }
     at(r.g, r.g.x, r.g.y);
     jsp_overlay_end();
+    /* the game's Yes / No box is under the layer: its place is cleared (see g_yn_show) */
+    if (!part) {
+        const int cut[4] = { F.hole[0] * K, F.hole[1] * K, F.hole[2] * K, F.hole[3] * K };
+        g_layer_ready = rp;
+        if (!want) g_yn_show = 0;   /* no room (or one made for a frame that is no longer the box's): no box */
+        else if (g_yn_show == 2 && cut[0] == g_yn_cut[0] && cut[1] == g_yn_cut[1] && cut[2] == g_yn_cut[2] && cut[3] == g_yn_cut[3]) {
+            if (jsp_overlay_begin_rect(cut[0], cut[1], cut[2], cut[3])) jsp_overlay_end(); else g_yn_show = 0;   /* the box is on show: its room stays */
+        } else { for (int i = 0; i < 4; i++) g_yn_cut[i] = cut[i]; g_yn_show_at[0] = g_yn_hole_at[0]; g_yn_show_at[1] = g_yn_hole_at[1]; g_yn_show = 1; }
+    }
     return true;
 }
 int flame_now(unsigned long long now, const jptskin::FrameA& F) { return F.flames.empty() ? 0 : int((now / jptskin::kAFlameMs) % F.flames.size()); }
-unsigned g_layer_gen = 0; int g_flame_shown = -1;   /* the layer's edit count after our last drawing; the flame's picture on it */
+/* the panel selector's breath (the maintainer 2026-12-12: as the Pause Menu's selector). TRAIN_MENU_BREATH=0: it stays at its full light. */
+int sel_now(unsigned long long now) { static const bool on = envi("TRAIN_MENU_BREATH", 1) != 0; return on ? jptskin::a_sel_step(now) : jptskin::kASelN - 1; }
+int g_flame_shown = -1, g_sel_shown = -1;   /* the flame's picture and the selector's strength on the layer */
 /* the newest finished pictures on the overlay layer (pad thread) */
 void blit_ready()
 {
@@ -617,9 +721,9 @@ void blit_ready()
     const unsigned long long now = GetTickCount64();
     if (r->a && r->fa) {
         LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
-        const int fl = flame_now(now, *r->fa);
-        if (!compose_a(*r, fl, false)) return;
-        g_flame_shown = fl;
+        const int fl = flame_now(now, *r->fa), se = sel_now(now);
+        if (!compose_a(r, fl, se, 0)) return;
+        g_flame_shown = fl; g_sel_shown = se;
         QueryPerformanceCounter(&t1);
         if (logon()) { static int said = 0; const double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
                        if (said < 40 || ms > 20.0) { said++; std::printf("[trainmenu] on the layer in %.1f ms (%zu sprites, scale %d)\n", ms, r->fa->items.size(), r->fa->px); std::fflush(stdout); } }
@@ -638,13 +742,13 @@ bool layer_ours() { return jsp_overlay_gen && jsp_overlay_active() && jsp_overla
 void flame_tick(unsigned long long now)
 {
     std::shared_ptr<const Ready> r; { std::lock_guard<std::mutex> lk(g_pmu); r = g_ready; }
-    if (!r || !r->a || !r->fa || r->fa->flames.empty() || !layer_free() || !layer_ours()) return;
-    const int fl = flame_now(now, *r->fa);
-    if (fl == g_flame_shown) return;
-    if (compose_a(*r, fl, true)) { g_flame_shown = fl; g_layer_gen = jsp_overlay_gen(); }
+    if (!r || !r->a || !r->fa || !layer_free() || !layer_ours()) return;
+    const int fl = flame_now(now, *r->fa), se = sel_now(now);
+    if (!r->fa->flames.empty() && fl != g_flame_shown && compose_a(r, fl, g_sel_shown, 1)) { g_flame_shown = fl; g_layer_gen = jsp_overlay_gen(); }
+    if (!r->fa->sels.empty() && se != g_sel_shown && layer_ours() && compose_a(r, g_flame_shown, se, 2)) { g_sel_shown = se; g_layer_gen = jsp_overlay_gen(); }
 }
 /* windows gone: nothing painted for them is shown again (the next pause waits for its own paint) */
-void clear_ready() { std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_ps.ws_ready = nullptr; g_ps.ws_pending = nullptr; g_clear_gen++; }
+void clear_ready() { { std::lock_guard<std::mutex> yl(g_yn_mu); g_layer_ready = nullptr; g_yn_show = 0; } std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_ps.ws_ready = nullptr; g_ps.ws_pending = nullptr; g_clear_gen++; }
 void draw()
 {
     const jptskin::Set* S = tm_set();
@@ -700,6 +804,7 @@ void go(int game_row, const char* what)
 {
     g_resume.until = 0;   /* a real leave: the next pause starts on the left */
     g_goal = game_row; g_final = false; g_asked = true; g_until = 0; g_next = GetTickCount64() + 40; g_sent = 0; g_tries = 0;
+    g_asked_row = game_row; g_asked_at = GetTickCount64();
     if (game_row == 2 && g_owner == 1) { g_skill_mirror = true; g_skill_away = false; }   /* the Skill Table of a pause Player 2 opened */
     jsp_tr_pause_set_row(game_row);
     std::printf("[trainmenu] %s (the game's pause row %d) at %llu\n", what, game_row, GetTickCount64()); std::fflush(stdout);
@@ -984,19 +1089,59 @@ void skill_end(const char* why)
 {
     if (g_sk && logon()) { std::printf("[trainmenu] the Skill table in the window: over (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
     g_sk = 0; g_sk_away = false; g_sk_close = false; g_sk_enter = false; g_sk_left_at = 0; g_sk_close_at = 0; g_sk_mask = 0; g_cat_since = GetTickCount64();
+    g_sk_shown = false;
 }
 void skill_begin(int state, uint16_t held, const char* what)
 {
     g_sk_away = false; g_sk_close = false; g_sk_enter = false; g_sk_left_at = 0; g_sk_close_at = 0; g_sk_mask = held; g_sk_seen = 0;
+    g_sk_shown = false;
     g_sk = state;
     go(2, what);
     draw();   /* the view without our panel */
 }
 void list_move(int d)
 {
+    if (g_focus == 1) {   /* the merged category: the selector is on a row of the right window */
+        const std::vector<Cat>& cs = cats();
+        const int m = g_cat < (int)cs.size() ? (int)cs[(size_t)g_cat].opts.size() : 0;
+        if (m > 0) g_row = (g_row + m + d) % m;
+        return;
+    }
     const int n = (int)cats().size();
     if (n > 0) g_cat = (g_cat + n + d) % n;
     g_row = 0; g_scroll = 0; g_cat_since = GetTickCount64();
+}
+/* ---- the game's Yes / No box over the right window ---- */
+bool yn_box_on()
+{
+    static const bool on = envi("TRAIN_YESNO_BOX", 1) != 0;
+    const jptskin::Set* S = tm_set();
+    return on && S && S->style_a() && g_owner == 0 && jsp_overlay_begin_rect;   /* the layer must be able to leave the box's place clear */
+}
+/* pad thread, every poll with a box pending: the place left clear follows what the render thread sees (the box with its words drawn in the
+ * last 150 ms); a change is a new drawing */
+void yn_tick(unsigned long long now)
+{
+    int h[4] = { 0, 0, 0, 0 }; float at[2] = { 0, 0 };
+    const unsigned long long seen = g_yn_seen;
+    /* No was pressed: the room is closed at once (the game plays its box out, unseen). Should the box still be there 600 ms later (a press
+     * the game did not take), it is shown again. */
+    static const unsigned long long back_ms = (unsigned long long)envi("TRAIN_YESNO_BACK_MS", 600);
+    if (g_yn_closing && now - g_yn_closing >= back_ms) g_yn_closing = 0;
+    if (g_yn == 2 && !g_yn_closing && seen && now - seen < 150) { const float fr[4] = { g_yn_fr[0], g_yn_fr[1], g_yn_fr[2], g_yn_fr[3] }; jptskin::yn_hole(fr, h); at[0] = fr[0]; at[1] = fr[3]; }
+    if (h[0] == g_yn_hole[0] && h[1] == g_yn_hole[1] && h[2] == g_yn_hole[2] && h[3] == g_yn_hole[3]) return;
+    for (int i = 0; i < 4; i++) g_yn_hole[i] = h[i];
+    g_yn_hole_at[0] = at[0]; g_yn_hole_at[1] = at[1];
+    draw();
+}
+void yn_end(const char* why)
+{
+    if (g_yn && logon()) { std::printf("[trainmenu] the Yes / No box over the window: over (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
+    const bool faded = g_yn_fade != 0 && g_yn_fade < 256;
+    g_yn = 0; g_yn_mask = 0; g_yn_gone = 0; g_yn_seen = 0; g_yn_closing = 0; g_yn_fade = 0;
+    { std::lock_guard<std::mutex> yl(g_yn_mu); if (g_yn_show == 2) { g_yn_show = 3; g_yn_close_at = GetTickCount64(); } else if (g_yn_show == 1) g_yn_show = 0; }
+    for (int i = 0; i < 4; i++) g_yn_hole[i] = 0;
+    if (faded && g_shown) g_layer_gen = ~0u;   /* the layer is darkened: not ours as it is, so the next drawing puts it up whole again */
 }
 /* a view the worker has painted, the look at the live values, the flame's next picture (pad thread, a poll without a press) */
 void upkeep(unsigned long long now)
@@ -1010,10 +1155,62 @@ void upkeep(unsigned long long now)
  * that reaches from the top of the window to far under the screen: y -1.978..0.867, at every step of its opening) to the end of the
  * HUD's frame; the next frame starts with the full-screen copy of the scene. Its own guide strip ("Back", y 628..667) is not drawn:
  * ours is on the layer. */
+/* render thread, g_yn_mu held: the box's room on the layer is filled again from the pictures of the layer's last whole drawing; the box
+ * is not shown from this frame on (a room without its box shows the fight through the window) */
+void yn_fill(const char* why)
+{
+    if (g_yn == 3) { g_yn_show = 0; return; }   /* after Yes the layer is fading (or gone): the room stays, the picture under it is going black */
+    const int cut[4] = { g_yn_cut[0], g_yn_cut[1], g_yn_cut[2], g_yn_cut[3] };
+    bool ok = false;
+    if (g_layer_ready && g_layer_ready->a && g_layer_ready->fa) { ok = compose_a(g_layer_ready, g_flame_shown, g_sel_shown, 3, cut); if (ok && jsp_overlay_gen) g_layer_gen = jsp_overlay_gen(); }
+    g_yn_show = 0;
+    if (logon()) { std::printf("[trainmenu] the Yes / No box: its room is filled with this frame (%s; %s), hidden from it on (%llu)\n", why, ok ? "done" : "no layer", GetTickCount64()); std::fflush(stdout); }
+}
 float train_menu_skill(const float* box, float* ax, float* ay)
 {
     static bool in = false;
-    if (box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f && box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f) { in = false; return 1.0f; }
+    /* the game's Yes / No box (g_yn): from its frame's first piece to the end of the HUD's frame every draw is moved over the right window.
+     * Its frame is the first nine pieces; a frame with the box's words (34 draws for "Re-select your character?"; 20 and more count) is
+     * noted for the pad thread, which makes room on the layer; until the layer has that room the box's draws are hidden, as are the two
+     * or three frames in which the pause list's frame turns into the box's (frame pieces only, another corner). */
+    static int yin = 0; static float yfr[4] = { 0, 0, 0, 0 };
+    if (box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f && box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f) {
+        if (yin >= 20) { for (int i = 0; i < 4; i++) g_yn_fr[i] = yfr[i]; g_yn_seen = GetTickCount64(); }
+        /* the closing was asked, or no box was drawn since the full-screen draw before the last one (a frame may have two): the room is
+         * filled with this frame, the box is not shown in it */
+        static int yhad = 0; if (yin) yhad = 2; else if (yhad) yhad--;
+        if (g_yn_show == 3 || (g_yn_show == 2 && !yhad)) { std::lock_guard<std::mutex> yl(g_yn_mu); if (g_yn_show == 3 || (g_yn_show == 2 && !yhad)) yn_fill(g_yn_show == 3 ? "asked" : "no box drawn"); }
+        yin = 0; in = false; return 1.0f; }
+    static bool yshow = false;
+    const int yn = g_yn;
+    if (yn || g_yn_show >= 2) {   /* also a box still on show after the pad thread's part is over (its room is closed with the next frame) */
+        if (!yin && jptskin::yn_corner(box)) {
+            yin = 1; for (int i = 0; i < 4; i++) yfr[i] = box[i];
+            /* shown: the layer has room for a frame with this corner (made here, with the box's first frame over it), or our windows are
+             * gone (Yes was pressed) */
+            yshow = yn == 3;
+            if (!yshow && g_yn_show) {
+                std::lock_guard<std::mutex> yl(g_yn_mu);
+                const int sh = g_yn_show;
+                const bool same = std::fabs(box[0] - g_yn_show_at[0]) < 0.004f && std::fabs(box[3] - g_yn_show_at[1]) < 0.004f;
+                /* the closing was asked since this frame began (the game draws its box after it has read the pad; a test run: a
+                 * picture with the room and no box), or the frame is turning into the list's: not shown, so no room either */
+                if (sh == 3 || (sh == 2 && !same)) yn_fill(sh == 3 ? "asked, at the box" : "the box's frame is another one");
+                else if (sh && same) {
+                    if (sh == 2) yshow = true;
+                    else if (jsp_overlay_begin_rect && jsp_overlay_begin_rect(g_yn_cut[0], g_yn_cut[1], g_yn_cut[2], g_yn_cut[3])) {
+                        jsp_overlay_end(); if (jsp_overlay_gen) g_layer_gen = jsp_overlay_gen();
+                        g_yn_show = 2; yshow = true;
+                        if (logon()) { std::printf("[trainmenu] the Yes / No box: its room is made with this frame, shown from it on (%llu)\n", GetTickCount64()); std::fflush(stdout); }
+                    }
+                }
+            }
+        }
+        else if (yin) { if (yin < 9) { yfr[0] = std::min(yfr[0], box[0]); yfr[1] = std::min(yfr[1], box[1]); yfr[2] = std::max(yfr[2], box[2]); yfr[3] = std::max(yfr[3], box[3]); } yin++; }
+        if (yin) {
+            if (!yshow) { *ax = 8.0f; *ay = 8.0f; return 0.0001f; }
+            *ax = jptskin::kAYnAX; *ay = jptskin::kAYnAY; return jptskin::kAYnS; }
+    } else yin = 0;
     const int sk = g_sk;
     if (!sk) { in = false; return 1.0f; }
     if (!in && box[1] < -1.9f && box[1] > -2.05f && box[3] > 0.85f && box[3] < 0.885f) { in = true; g_sk_seen = GetTickCount64(); }
@@ -1037,13 +1234,14 @@ int skill_pad(unsigned long long now, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (logon()) { std::printf("[trainmenu] the Skill table comes up in the right window (state %d) at %llu\n", (int)g_sk, now); std::fflush(stdout); } }
     /* the table is not drawn (the game did something else): the pad and the windows go the usual way */
     if (g_sk != 3 && now - g_sk_left_at > 1500 && now - g_sk_seen > 800) { g_sk_fail++; skill_end("the table is not drawn"); return 0; }
+    if (g_sk == 2 && !g_sk_shown && g_sk_seen) { g_sk_shown = true; draw(); }   /* the table's first frame: our window makes way */
     if (g_sk == 1) {
         if (pressed & (B_UP | B_DOWN)) { list_move((pressed & B_UP) ? -1 : 1); g_sk = 3; draw(); }
         else if (pressed & (B_CIRCLE | B_START)) { g_sk = 3; g_sk_close = true; }
         else if (pressed & (B_CROSS | B_RIGHT)) { g_sk = 2; g_sk_mask = cur; draw(); }
     } else if (g_sk == 2) {
         g_sk_mask &= raw;
-        if (pressed & B_CIRCLE) { g_sk = 1; draw(); }
+        if (pressed & B_CIRCLE) { if (g_focus == 1) { g_sk = 3; g_sk_shown = false; } else g_sk = 1; draw(); }   /* from a row of the right window: the table closes */
         else if (pressed & B_START) { g_sk = 3; g_sk_close = true; }
         else { *b = (uint16_t)(raw & ~(g_sk_mask | B_CIRCLE | B_START | B_SELECT)); *lx = rx; *ly = ry; }   /* the table is used as always */
     } else {
@@ -1111,6 +1309,46 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 if (!jsp_tr_active() || !g_shown) skill_end("Training is over");
                 else if (skill_pad(now, b, lx, ly)) return 1;
             }
+            if (g_yn) {   /* the game's Yes / No box over the right window: our windows stay, the pad is the game's */
+                int dy = 0, ry = 0;
+                if (!jsp_tr_active() || (!g_shown && g_yn != 3)) yn_end("Training is over");
+                else if (jsp_tr_pause_info(&dy, &ry)) {
+                    g_yn_gone = 0;
+                    if (g_yn == 1) { g_yn = 2; g_goal = 0; g_sent = 0; g_yn_row0 = g_yn_row = ry; g_yn_prev = 0xFFFF;
+                        if (logon()) { std::printf("[trainmenu] the Yes / No box is up over the right window (depth %d) at %llu\n", dy, now); std::fflush(stdout); } }
+                    g_yn_mask &= *b; *b = (uint16_t)(*b & ~g_yn_mask);
+                    if (g_yn == 3) yn_fade_tick(now);
+                    if (g_yn == 2) {
+                        if (ry != g_yn_row) { g_yn_row = ry; if (logon()) { std::printf("[trainmenu] the Yes / No box: row %d (it came up on %d)\n", ry, g_yn_row0); std::fflush(stdout); } }
+                        /* Yes (Cross on the row the box did not come up on): the game fades the fight out with its box still up, for more than a
+                         * second. Our windows stay and fade with it (yn_fade_tick; the box keeps its room). Without the layer's dim they go
+                         * now, and the box keeps its place until the pause is over. A wrong guess costs little: with the list back the
+                         * windows come up again. */
+                        const bool cross = (*b & B_CROSS) && !(g_yn_prev & B_CROSS), circle = (*b & B_CIRCLE) && !(g_yn_prev & B_CIRCLE);
+                        if (dy >= 1 && cross && ry != g_yn_row0) {
+                            g_yn = 3;
+                            if (yn_fade_on() && g_yn_show == 2) { g_yn_fade = 256; g_yn_fade_at = now; g_yn_black_at = 0;
+                                if (logon()) { std::printf("[trainmenu] Yes in the game's box: the windows stay and fade with it, from %llu\n", now); std::fflush(stdout); } }
+                            else { for (int i = 0; i < 4; i++) g_yn_hole[i] = 0; hide_windows("Yes in the game's box"); }
+                        } else {
+                            /* No (Circle, or Cross on the row the box came up on): our window is whole again with the next drawing, and the box
+                             * goes with it (the frames in which the game plays it out are not shown over the window) */
+                            if (dy >= 1 && (circle || cross) && !g_yn_closing && g_yn_hole[2] > 0) { g_yn_closing = now;
+                                { std::lock_guard<std::mutex> yl(g_yn_mu); if (g_yn_show == 2) { g_yn_show = 3; g_yn_close_at = now; } else if (g_yn_show == 1) g_yn_show = 0; }
+                                if (logon()) { std::printf("[trainmenu] the Yes / No box: No pressed, the window is whole again at %llu\n", now); std::fflush(stdout); } }
+                            yn_tick(now); upkeep(now);
+                        }
+                        g_yn_prev = *b;
+                    }
+                    return 0;   /* the box is answered as always */
+                } else {   /* no pause: Yes (the game leaves the fight); a blink of one poll is not that */
+                    if (!g_yn_gone) g_yn_gone = now;
+                    if (now - g_yn_gone < 250) { *b = 0; *lx = 128; *ly = 128; if (g_yn != 3) { yn_tick(now); upkeep(now); } else yn_fade_tick(now); return 1; }
+                    const bool faded = g_yn_fade != 0;
+                    yn_end("Yes: the game goes on");
+                    if (faded) hide_windows("the fight is left");
+                }
+            }
             /* The game plays its list out before its Yes / No box or the Skill table is up: for a few frames the old pause
              * list was drawn again. Our windows
              * and the cover stay for TRAIN_MENU_LEAVE_MS (default 280) after the list is left. */
@@ -1143,6 +1381,17 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         return 0;
     }
     g_left_at = 0; g_gone_since = 0;
+    /* FIX (a test run): after a Yes in the game's Restart box (the Restart row of a ghost
+     * match, or Start Ghost Match, which asks the game's Restart) the game's pause list reads as up again, on row 0, for about 1.1 s while
+     * the match reloads, and our windows came back over the new match's start. A list on row 0 within 10 s of asking the game's Restart
+     * (row 3) is that reload, not a pause: no windows, and the presses are not the game's. A pause opens on row 1, and after a No the
+     * list comes back on the Restart row. The Restart row's own box (g_yn 3: the windows stayed and faded with the game) is answered
+     * the same way: the box is over and the windows go, unseen at black (a test run). */
+    if ((!g_shown || g_yn == 3) && row == 0 && g_asked_row == 3 && now - g_asked_at < 10000) {
+        if (g_yn == 3) { yn_end("Yes: the match reloads"); hide_windows("the match reloads"); g_cover = false; }
+        if (!g_reload_said) { g_reload_said = true; if (logon()) { std::printf("[trainmenu] the game's list on row 0 after its Restart: the match reloads, no windows (%llu)\n", now); std::fflush(stdout); } }
+        *b = 0; *lx = 128; *ly = 128; return 1; }
+    g_reload_said = false;
     if (port == 0 && !g_goal && !g_sent) g_asked = false;   /* the list is up and no row of the game's is pending */
     if (port != 0) {   /* the main pad drives the menu; what it sends to the game also goes out on Player 2's pad when the pause is Player 2's */
         *b = (port == 1 && g_owner == 1 && now < g_until) ? g_btn : (uint16_t)0; *lx = 128; *ly = 128; return 1; }
@@ -1164,7 +1413,12 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 g_focus = 1; g_row = 0; g_scroll = 0;
             }
         }
+        else if (enter && g_focus == 1) g_force_cross = true;   /* ... on the row of the right window the selector is on now */
         draw();
+    }
+    if (g_yn) {   /* the list is up with a Yes / No pending: the row is on its way to the game, or its box was answered with No */
+        if (g_yn == 3) yn_end("the list is back after all");   /* the windows come up again below */
+        if (g_yn == 2) { yn_end("No: the list is back"); g_prev = cur; draw(); }
     }
     if (g_sk && (g_goal || g_sent)) {   /* the table is on its way: the presses of this moment are kept (a move off the row, a close) */
         if (g_prev != 0xFFFF) {
@@ -1180,6 +1434,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (now - g_sent < 1500) return 1;
         g_sent = 0;
         if (g_sk) { g_sk_fail++; skill_end("the game did not open its Skill table"); draw(); }
+        if (g_yn) { yn_end("the game did not open its box"); draw(); }
     }
     if (g_goal) {   /* walking the hidden selector: 70 ms presses, 190 ms apart */
         if (now < g_until) { *b = g_btn; return 1; }
@@ -1206,6 +1461,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (logon()) { std::printf("[trainmenu] windows on (pause row %d) at %llu\n", row, now); std::fflush(stdout); } }
     if (g_prev == 0xFFFF) { if (cur & (B_START | B_CROSS | B_CIRCLE)) return 1; g_prev = 0; }   /* the press that opened the pause menu is let go first */
     uint16_t pressed = (uint16_t)(cur & ~g_prev); g_prev = cur;
+    if (g_force_cross) { g_force_cross = false; if (g_focus == 1) pressed |= B_CROSS; }
     const int dir = (cur & B_UP) ? 1 : (cur & B_DOWN) ? 2 : (cur & B_LEFT) ? 3 : (cur & B_RIGHT) ? 4 : 0;   /* a held direction repeats */
     if (dir && dir == g_hold_dir) { if (++g_hold > 24 && (g_hold % 8) == 0) pressed |= dir == 1 ? B_UP : dir == 2 ? B_DOWN : dir == 3 ? B_LEFT : B_RIGHT; }
     else { g_hold_dir = dir; g_hold = 0; }
@@ -1268,6 +1524,14 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 if (jgw::Model* ws = jsp_ghost_ws ? jsp_ghost_ws() : nullptr) if (ws->active()) { g_wa.gen = -1; ws_poll(ws, now, true); return 1; }   /* My Ghost... opened it */
                 const int gr = jsp_ghost_menu_go ? jsp_ghost_menu_go() : 0;
                 if (gr >= 1 && gr <= 5) { go(gr, o.label.c_str()); hide_windows("a ghost row asked the game"); return 1; }
+            }
+        }
+        else if (o.kind == jptskin::K_GAME) {   /* one of the game's own rows, from the merged category */
+            if (pressed & B_CROSS) {
+                const int gr = o.id - jptskin::V_GAME0;
+                if (gr == 2 && skill_box_on()) { skill_begin(2, cur, "Skill table (in the right window, from its row)"); return 1; }
+                if (gr != 2 && yn_box_on()) { g_yn = 1; g_yn_mask = cur; g_yn_gone = 0; go(gr, o.label.c_str()); return 1; }   /* its Yes / No box comes over the right window */
+                go(gr, o.label.c_str()); return 1;   /* the menu makes way for the game's screen, as before */
             }
         }
         else if (o.kind == K_ACTION) {

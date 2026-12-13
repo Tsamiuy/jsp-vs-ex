@@ -321,7 +321,8 @@ inline bool spft_parse(const Bytes& stx, const Image& tex, Font& f)
 enum PadGlyph { PG_CROSS, PG_CIRCLE, PG_UP, PG_DOWN, PG_LEFT, PG_RIGHT, PG_N };
 struct Art {
     Image pl[9];                                   // the pause panel 9-slice (TL, T, TR, L, C, R, BL, B, BR)
-    Image cursor, cursorline, rule, band;          // the pause cursor sweep (additive), its glow line (additive), the header rule, the row band
+    Image cursor, cursorline, rule, band;          // the pause cursor sweep (additive), its glow line (additive), the rule, the header's sheen
+    Image sele_base;                               // the pause list's row band (pause_sele_base_000)
     Image win[3], carsol, halftone, swirl;         // the general dialog: left, right, middle; the yellow button glow (additive); decorations
     Image guide[3];                                // the guide strip: left, middle, right
     Image pad[PG_N];                               // the game's button glyphs
@@ -469,6 +470,7 @@ inline Art load_art(jmods::Io& io, std::vector<std::string>& log)
             for (int i = 0; i < 9; i++) art.pl[i] = srd_image(s, v, "pause_pl_00" + std::to_string(i) + ".png");
             art.cursor = srd_image(s, v, "pause_cursor_000.png"); art.cursorline = srd_image(s, v, "pause_cursorline_000.png");
             art.rule = srd_image(s, v, "pause_line_000.png"); art.band = srd_image(s, v, "pause_gurade_000.png");
+            art.sele_base = srd_image(s, v, "pause_sele_base_000.png");
         } else log.push_back("pause_menu: not found");
         Bytes um, uv, pu, pw;
         if (cpk_get(io, battle, "battle/resident/battle_resident_US_m.pak", um) && stpk_get(um, "pause_menu_US_m.pak", pu)) {

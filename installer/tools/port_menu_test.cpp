@@ -16,6 +16,12 @@ int main()
     int32_t t2 = 4, v2 = 4, l2 = 3;
     CHECK(!six_rows(&t2, &v2, &l2) && t2 == 4);      // another layout: untouched
     CHECK(row_of(5, 0) == kPortRow && row_of(7, 2) == 5);
+    // the label gate: the panel's labels show while it comes in (2), is active (3) and goes out (4), not otherwise
+    CHECK(label_panel(8, 2) == 8 && label_panel(8, 3) == 8 && label_panel(8, 4) == 8 && label_panel(3, 2) == 3);
+    CHECK(label_panel(8, 0) == 0 && label_panel(8, 1) == 0 && label_panel(9, 5) == 0);
+    // going out: the object reads the next panel's id in state 5 while its rows still show; the label's panel is kept for a short while
+    CHECK(label_panel(9, 5, 8, 0) == 8 && label_panel(9, 5, 8, kLabelHoldFlips - 1) == 8 && label_panel(9, 5, 8, kLabelHoldFlips) == 0 && label_panel(9, 5, 0, 0) == 0);
+    CHECK(label_panel(9, 2, 8, 0) == 9 && label_panel(9, 0, 8, 0) == 0 && label_panel(9, 1, 8, 0) == 0);
     // JSP_PORT_MENU: on unless it starts with '0'
     CHECK(port_menu_on(nullptr) && port_menu_on("") && port_menu_on("1") && port_menu_on("yes"));
     CHECK(!port_menu_on("0") && !port_menu_on("00"));
