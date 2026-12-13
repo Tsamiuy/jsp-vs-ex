@@ -76,6 +76,9 @@ windows | installer/tools/script_paths_test.py {fake_tool} {scratch}
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7980 (cellFiber stale-thread guard): the patch's own test with host threads, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
+# toolkit patch 7995 (HD texture dump/replacement): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
+posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
+windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
