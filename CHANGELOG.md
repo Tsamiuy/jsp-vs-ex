@@ -12,6 +12,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Ghost Workshop.** In Ghost Training, My Ghost opens a Workshop to shape your ghost (style, aggression, defence, combos), see advice from your own matches and rebuild the ghost from your latest recordings.
 - **The game picks a resolution for your screen.** At first start the game picks a resolution that fits your screen and PC; if fights run too slow, it steps down one level next time. A resolution you choose yourself is never changed.
 - **Remaster look in one click.** The settings window's Graphics tab has a Remaster box that turns on richer colour, a soft glow and lighting, smoother edges, cel shading, softer effects and shadows; click again for the game's own look.
+- **Fullscreen (smoothest).** A new display choice plays fullscreen at a refresh rate that shows the game's 30 frames evenly (for example 120 Hz on a 144 Hz screen), so motion no longer judders.
 
 **Changed**
 
@@ -55,6 +56,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `jsp_safemode.h` with `jsp_port_menu.cpp` / `jsp_game.cpp` / `jsp_settings.h` wiring (only with `RES_SCALE_AUTO=1`); `installer/tools/safemode_test.sh`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#325)
 - **First run:** `installer/tools/firstrun.py` (first start picks `RES_SCALE`), both launchers (`launcher/JStarsLauncher*.cs`), `installer/README.md`; `installer/tools/autores_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#326)
 - **Settings window:** `launcher/JStarsLauncher.cs` Remaster preset (7 keys), `jsp_session_registry.h` (local-only), `installer/README.md`; `installer/tools/preset_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#327)
+- **Settings window:** `launcher/JStarsLauncher*.cs` "Fullscreen (smoothest)", `installer/tools/firstrun.py` note; `installer/tools/refresh_match_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#328)
 
 #### Changed
 
