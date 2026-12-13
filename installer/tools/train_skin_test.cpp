@@ -233,6 +233,18 @@ static void test_fight()
     { jptskin::Set T = set(a); T.extra.btn_r1 = Image(); CHECK(!jptskin::keys_ok(T)); }
     { jpart::Art b = art(); b.note[1] = Image(); jptskin::Set T = set(b); CHECK(!jptskin::fight_ok(T)); }
     const jptskin::Pic k = jptskin::paint_keyline(S), t = jptskin::paint_toast(S, "Positions saved"), r = jptskin::paint_readout(S, "Damage 120 | Combo 3", "P1 HP 4000/4000");
+    // the key line and the HUD's size: full size and centred at 100 %; smaller with the HUD, never under kKeyMin unless the gap is narrower;
+    // where it reaches into the HUD's rows it lies between the bottom-left block and the timer
+    { const float w1 = 1052.0f;
+      const jptskin::KeyFit f1 = jptskin::keyline_fit(1.0f, w1); CHECK(f1.k == 1.0f && f1.cx == 640.0f);
+      for (int i = 100; i >= 50; i -= 5) {
+          const float s = float(i) / 100.0f; const jptskin::KeyFit f = jptskin::keyline_fit(s, w1);
+          CHECK(f.k <= 1.0f && f.k > 0.55f && f.k <= std::max(s, jptskin::kKeyMin) + 0.0001f);
+          const float x0 = f.cx - w1 * f.k * 0.5f, x1 = f.cx + w1 * f.k * 0.5f, top = 716.0f - 39.0f * f.k;
+          CHECK(x0 >= 0.0f && x1 <= 1280.0f);
+          if (top < 720.0f - 47.0f * s) CHECK(x0 >= 575.0f * s && x1 <= 1280.0f - 427.0f * s);   // beside the HUD where it is not under it
+      }
+      const jptskin::Pic kh = jptskin::paint_keyline(S, 0.5f); CHECK(kh.w < k.w && kh.h < k.h && kh.y + kh.h <= 716 + 1 && kh.x >= 575 / 2); }
     CHECK(inside(k) && inside(t) && inside(r));
     CHECK(k.y + k.h <= 720 && std::abs((k.x + k.w / 2) - 640) <= 1);   // centred at the foot
     CHECK(r.x + r.w == jptskin::kReadRight && r.y == jptskin::kReadY);  // the readout keeps its place at the top right
@@ -859,7 +871,7 @@ static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pi
         for (int y = 0; y < q->h * r; y++) for (int x = 0; x < q->w * r; x++) {
             const int X = q->x * K + x, Y = q->y * K + y; if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
             const uint8_t* s = &q->px[(size_t(y / r) * q->w + x / r) * 4]; const float a = s[3] / 255.0f; float* o = &c[(size_t(Y) * W + X) * 3];
-            for (int k = 0; k < 3; k++) o[k] = s[k] * a + o[k] * (1 - a);
+            for (int k = 0; k < 3; k++) o[k] = (q->light ? float(s[k]) : s[k] * a) + o[k] * (1 - a);   // light: premultiplied, the colour above its alpha is added
         }
     }
     FILE* f = std::fopen(p.c_str(), "wb"); if (!f) return;
@@ -957,9 +969,17 @@ static int desk(const char* data, const char* dir, const char* bgp)
             {   // the same page as the game shows it: the sprites of frame_a (cold: every sprite painted; again: all kept), the flame's picture 7
                 static jptskin::Sprites store;
                 t2 = std::chrono::steady_clock::now(); const int n0 = store.painted;
-                jptskin::FrameA F = jptskin::frame_a(S, v, store, true); const double tc = ms(t2); const int n1 = store.painted;
-                t2 = std::chrono::steady_clock::now(); F = jptskin::frame_a(S, v, store, true);
+                jptskin::View v2 = v; if (std::strstr(p.name, "skilltable")) v2.skill = 1;   // as the game: the Skill table's place is left to the game's own table (looked at, not in use)
+                jptskin::FrameA F = jptskin::frame_a(S, v2, store, true); const double tc = ms(t2); const int n1 = store.painted;
+                t2 = std::chrono::steady_clock::now(); F = jptskin::frame_a(S, v2, store, true);
                 std::printf("  sprites: %.1f ms (%d painted), again %.2f ms; %zu items, %zu flame pictures, store %.0f MB\n", tc, n1 - n0, ms(t2), F.items.size(), F.flames.size(), store.bytes / 1048576.0);
+                {   // the game's Skill table in the panel's place (View::skill): nothing of ours is put there
+                    jptskin::View vs = v; vs.skill = 1; const jptskin::FrameA Fs = jptskin::frame_a(S, vs, store, true);
+                    int in_panel = 0; for (const auto& it : Fs.items) if (it.x >= jptskin::kAPX && it.y >= jptskin::kAPY && it.y < jptskin::kAPY + jptskin::kAPH - 12) in_panel++;
+                    vs.skill = 2; const jptskin::FrameA Fu = jptskin::frame_a(S, vs, store, true);
+                    int in_use = 0; for (const auto& it : Fu.items) if (it.x >= jptskin::kAPX && it.y >= jptskin::kAPY && it.y < jptskin::kAPY + jptskin::kAPH - 12) in_use++;
+                    std::printf("  with the Skill table in the panel's place: looked at %zu items, %d in the panel's place (the darkening glass); in use %zu items, %d there\n", Fs.items.size(), in_panel, Fu.items.size(), in_use);
+                }
                 std::vector<jptskin::Pic> placed;
                 for (size_t i = 0; i <= F.items.size(); i++) {
                     if (int(i) == F.flame_at && !F.flames.empty()) { jptskin::Pic q = *F.flames[7 % F.flames.size()]; q.x = F.flame_x; q.y = F.flame_y; placed.push_back(q); }

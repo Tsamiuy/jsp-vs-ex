@@ -69,6 +69,7 @@ extern "C" const char* ppu_vfs_root;                      // ppu_fs.cpp: the fol
 // The other users of the one overlay layer (weak: a build without them has none). While one holds the layer the windows are not drawn
 // (they come back with the next pulse once it is free) and the layer is not closed from here.
 extern "C" __attribute__((weak)) int jsp_overlay_begin_rect(int x, int y, int w, int h);   /* toolkit patch "overlay rectangle edits": may be missing */
+extern "C" __attribute__((weak)) void jsp_overlay_blit_premul(int x, int y, int w, int h, const uint8_t* rgba, int stride);   /* toolkit patch "overlay light": may be missing */
 extern "C" __attribute__((weak)) unsigned jsp_overlay_gen(void);                           /* the same patch: the layer's edit count */
 extern "C" __attribute__((weak)) int jsp_port_menu_overlay_held(void);
 extern "C" __attribute__((weak)) int jsp_net_overlay_held(void);
@@ -178,15 +179,20 @@ extern "C" const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8)
 /* The in-fight pieces of Training, put on the overlay layer by their owners inside a drawing they opened with jsp_overlay_begin(1280, 720):
  * the key line and the short messages (feat_training_opts.cpp) and the readout (jsp_game.cpp). Painted from the game's art when their text
  * changes, cached, blitted. 0 = not drawn (the art is not there: nothing is drawn rather than a stand-in). */
+extern "C" __attribute__((weak)) int jsp_setting_gen(void);                             /* jsp_settings.cpp */
+extern "C" __attribute__((weak)) int jsp_setting_get(const char* key, char* out, int n);
 static void tm_blit(const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); }
 extern "C" int jsp_train_keyline_blit(void)
 {
     if (g_tm_art.load(std::memory_order_acquire) < 2) return 0;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !jptskin::keys_ok(*s)) return 0;
-    static std::mutex& mu = *new std::mutex; static jptskin::Pic& pic = *new jptskin::Pic; static bool made = false;   /* never destroyed (exit() under a blit) */
+    static std::mutex& mu = *new std::mutex; static jptskin::Pic& pic = *new jptskin::Pic; static int made = -2;   /* never destroyed (exit() under a blit) */
     std::lock_guard<std::mutex> lk(mu);
-    if (!made) { pic = jptskin::paint_keyline(*s); made = true; }
+    /* the line takes the fight HUD's size (UI_SCALE, live: painted again when a setting changes) */
+    const int gen = jsp_setting_gen ? jsp_setting_gen() : -1;
+    if (made != gen) { char b[48]; const float hud = jsp_setting_get && jsp_setting_get("UI_SCALE", b, sizeof b) ? float(std::atof(b)) : 1.0f;
+                       pic = jptskin::paint_keyline(*s, hud > 0.0f ? hud : 1.0f); made = gen; }
     tm_blit(pic);
     return 1;
 }
@@ -314,6 +320,20 @@ const unsigned long long kReblitMs = 250;
 jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink keeps the focus window */
 jptskin::AfterMatch g_after;           /* FIX (g15): the game's after-match list is not its pause list: no windows over it */
 bool g_after_said = false;
+/* THE GAME'S SKILL TABLE IN THE RIGHT WINDOW (the maintainer 2026-12-10: "when you hover over it, it shows the skill table at the right there, and
+ * when you press X, you enter that menu and can scroll the skill table like normal"). On in Style A for a pause of Player 1's outside a
+ * ghost match; TRAIN_SKILL_BOX=0: the game's table over the whole screen as before.
+ * The table is the game's own screen: the menu asks the game for it (go(2)) when the selector has rested on the row for
+ * TRAIN_SKILL_DWELL_MS (350), keeps its own list on the layer, and the render thread shrinks the table's draws into the panel's place
+ * (train_menu_skill). Moving off the row presses Circle for the game (its list comes back, hidden as always). */
+volatile int g_sk = 0;               /* 0 no; 1 looked at from the list; 2 in use (the pad is the game's, Circle and Start are ours); 3 being closed */
+bool g_sk_away = false;              /* the game's list has left since the table was asked for */
+bool g_sk_close = false;             /* when the list is back: close the menu */
+bool g_sk_enter = false;             /* a Cross while the table was being closed: done on the row the selector is on when the list is back */
+unsigned long long g_sk_left_at = 0, g_sk_close_at = 0, g_cat_since = 0;
+volatile unsigned long long g_sk_seen = 0;   /* render thread: when the table's frame was last drawn */
+uint16_t g_sk_mask = 0;              /* buttons held when the table was entered: not the game's until let go */
+int g_sk_fail = 0;                   /* times the table did not come: after two, not asked for again in this pause */
 
 /* ---- drawing: three pictures (left window, right window, guide strip) painted from the game's art when what they show changes, then put on
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
@@ -384,6 +404,7 @@ jptskin::View make_view(const jptskin::Set& S)
     if (S.style_a()) {
         v.px = menu_scale();
         v.title_heavy = true;
+        if (g_sk && cat.game_row == 2) { v.skill = g_sk == 2 ? 2 : 1; if (g_sk == 2) v.focus = 1; }   /* the game's Skill table in the panel's place */
         if (!gm) { v.gold = cat.name; if (!cat.game_row) v.comic = jptskin::a_comic_for(cat.name, ghost_cat); }
     }
     /* GT1 (jsp_ghost_gt_panel2): the ghost's style tags right of the Ghost panel's header; the one-card explainer (first time, on the
@@ -404,6 +425,7 @@ jptskin::View make_view(const jptskin::Set& S)
     if (g_focus == 0) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, close } };
     else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
+    if (v.skill == 2) { v.guide = { { jpart::PG_CIRCLE, -1, back } }; v.help = "Up and Down scroll the list. L1 and R1 change the page."; }   /* the Skill table in use: Circle goes back to the list */
     if (g_focus == 1 && n && cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_keys) v.extra_keys = jsp_ghost_menu_keys(cat.opts[(size_t)g_row].id - V_GHOST0);   /* creative control */
     return v;
 }
@@ -563,7 +585,19 @@ bool compose_a(const Ready& r, int flame, bool part)
     const jptskin::FrameA& F = *r.fa; const int K = F.px;
     if (part) { if (!jsp_overlay_begin_rect || !jsp_overlay_begin_rect(F.flame_x * K, F.flame_y * K, jptskin::kAFlameW * K, jptskin::kAFlameH * K)) return false; }
     else if (!jsp_overlay_begin(1280 * K, 720 * K)) return false;
-    auto at = [K](const jptskin::Pic& p, int x, int y) { if (!p.px.empty()) jsp_overlay_blit_rgba(x * K, y * K, p.w, p.h, p.px.data(), p.w * 4); };
+    auto at = [K](const jptskin::Pic& p, int x, int y) {
+        if (p.px.empty()) return;
+        if (!p.light) { jsp_overlay_blit_rgba(x * K, y * K, p.w, p.h, p.px.data(), p.w * 4); return; }
+        if (jsp_overlay_blit_premul) { jsp_overlay_blit_premul(x * K, y * K, p.w, p.h, p.px.data(), p.w * 4); return; }
+        /* a toolkit without the light blit: the nearest plain picture (the light as its own cover) */
+        static std::vector<uint8_t> t; t.resize(p.px.size());
+        for (size_t i = 0; i + 3 < p.px.size(); i += 4) {
+            const unsigned a = std::max(std::max(p.px[i], p.px[i + 1]), std::max(p.px[i + 2], p.px[i + 3]));
+            for (int k = 0; k < 3; k++) t[i + k] = a ? uint8_t(p.px[i + k] * 255u / a) : 0;
+            t[i + 3] = uint8_t(a);
+        }
+        jsp_overlay_blit_rgba(x * K, y * K, p.w, p.h, t.data(), p.w * 4);
+    };
     for (size_t i = 0; i <= F.items.size(); i++) {
         if (int(i) == F.flame_at && !F.flames.empty()) at(*F.flames[size_t(flame) % F.flames.size()], F.flame_x, F.flame_y);
         if (i < F.items.size()) at(*F.items[i].pic, F.items[i].x, F.items[i].y);
@@ -939,6 +973,95 @@ int train_menu_hide(const float* box)
     return h ? 1 : 0;
 }
 
+/* ---- the game's Skill table in the right window ---- */
+bool skill_box_on()
+{
+    static const bool on = envi("TRAIN_SKILL_BOX", 1) != 0;
+    const jptskin::Set* S = tm_set();
+    return on && S && S->style_a() && g_owner == 0 && g_sk_fail < 2 && !(jsp_ghost_menu_match && jsp_ghost_menu_match());
+}
+void skill_end(const char* why)
+{
+    if (g_sk && logon()) { std::printf("[trainmenu] the Skill table in the window: over (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
+    g_sk = 0; g_sk_away = false; g_sk_close = false; g_sk_enter = false; g_sk_left_at = 0; g_sk_close_at = 0; g_sk_mask = 0; g_cat_since = GetTickCount64();
+}
+void skill_begin(int state, uint16_t held, const char* what)
+{
+    g_sk_away = false; g_sk_close = false; g_sk_enter = false; g_sk_left_at = 0; g_sk_close_at = 0; g_sk_mask = held; g_sk_seen = 0;
+    g_sk = state;
+    go(2, what);
+    draw();   /* the view without our panel */
+}
+void list_move(int d)
+{
+    const int n = (int)cats().size();
+    if (n > 0) g_cat = (g_cat + n + d) % n;
+    g_row = 0; g_scroll = 0; g_cat_since = GetTickCount64();
+}
+/* a view the worker has painted, the look at the live values, the flame's next picture (pad thread, a poll without a press) */
+void upkeep(unsigned long long now)
+{
+    bool fresh; { std::lock_guard<std::mutex> lk(g_pmu); fresh = g_ready_gen != g_blit_gen; }
+    if (fresh) blit_ready();
+    else if (now - g_drawn_at >= kReblitMs) { if (layer_ours()) { g_drawn_at = now; draw_view_only(); } else draw(); }   /* live values are looked at again either way */
+    else flame_tick(now);
+}
+/* render thread, for every HUD draw: the Skill table's draws come after the fight HUD's, from its frame's first piece (the only HUD draw
+ * that reaches from the top of the window to far under the screen: y -1.978..0.867, at every step of its opening) to the end of the
+ * HUD's frame; the next frame starts with the full-screen copy of the scene. Its own guide strip ("Back", y 628..667) is not drawn:
+ * ours is on the layer. */
+float train_menu_skill(const float* box, float* ax, float* ay)
+{
+    static bool in = false;
+    if (box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f && box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f) { in = false; return 1.0f; }
+    const int sk = g_sk;
+    if (!sk) { in = false; return 1.0f; }
+    if (!in && box[1] < -1.9f && box[1] > -2.05f && box[3] > 0.85f && box[3] < 0.885f) { in = true; g_sk_seen = GetTickCount64(); }
+    if (!in) return 1.0f;
+    if (sk == 3 || (box[3] < -0.70f && box[1] > -0.90f)) { *ax = 8.0f; *ay = 8.0f; return 0.0001f; }   /* being closed; its guide strip */
+    *ax = jptskin::kASkillFX / 640.0f - 1.0f; *ay = 1.0f - jptskin::kASkillFY / 360.0f;
+    return jptskin::kASkillS;
+}
+/* pad thread: Player 1's pad while the game's list is away and the table is (or is coming) up. 1 = the read is done. */
+int skill_pad(unsigned long long now, uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    const uint16_t raw = *b, rx = *lx, ry = *ly;
+    uint16_t cur = raw;
+    if (ry < 64) cur |= B_UP; else if (ry > 192) cur |= B_DOWN;
+    if (rx < 64) cur |= B_LEFT; else if (rx > 192) cur |= B_RIGHT;
+    *b = 0; *lx = 128; *ly = 128;
+    if (g_goal) return 1;   /* a blink of the pause info while the hidden selector is walked: the Cross has not gone out yet */
+    if (g_prev == 0xFFFF) g_prev = cur;
+    const uint16_t pressed = (uint16_t)(cur & ~g_prev); g_prev = cur;
+    if (!g_sk_away) { g_sk_away = true; g_sk_left_at = now; g_sent = 0;
+        if (logon()) { std::printf("[trainmenu] the Skill table comes up in the right window (state %d) at %llu\n", (int)g_sk, now); std::fflush(stdout); } }
+    /* the table is not drawn (the game did something else): the pad and the windows go the usual way */
+    if (g_sk != 3 && now - g_sk_left_at > 1500 && now - g_sk_seen > 800) { g_sk_fail++; skill_end("the table is not drawn"); return 0; }
+    if (g_sk == 1) {
+        if (pressed & (B_UP | B_DOWN)) { list_move((pressed & B_UP) ? -1 : 1); g_sk = 3; draw(); }
+        else if (pressed & (B_CIRCLE | B_START)) { g_sk = 3; g_sk_close = true; }
+        else if (pressed & (B_CROSS | B_RIGHT)) { g_sk = 2; g_sk_mask = cur; draw(); }
+    } else if (g_sk == 2) {
+        g_sk_mask &= raw;
+        if (pressed & B_CIRCLE) { g_sk = 1; draw(); }
+        else if (pressed & B_START) { g_sk = 3; g_sk_close = true; }
+        else { *b = (uint16_t)(raw & ~(g_sk_mask | B_CIRCLE | B_START | B_SELECT)); *lx = rx; *ly = ry; }   /* the table is used as always */
+    } else {
+        if (pressed & (B_UP | B_DOWN)) { list_move((pressed & B_UP) ? -1 : 1); g_sk_enter = false; draw(); }
+        else if (pressed & (B_CIRCLE | B_START)) g_sk_close = true;
+        else if (pressed & B_CROSS) g_sk_enter = true;
+    }
+    if (g_sk == 3) {
+        if (!g_sk_close_at) g_sk_close_at = now;
+        /* Circle for the game until its list is back: 70 ms presses, 400 ms apart, not before its window has opened (it takes none then) */
+        const unsigned long long t0 = g_sk_close_at > g_sk_left_at + 300 ? g_sk_close_at : g_sk_left_at + 300;
+        if (now >= t0 && (now - t0) % 400 < 70) *b = B_CIRCLE;
+        if (now - g_sk_close_at > 4000) { g_sk_fail++; skill_end("the list did not come back"); return 0; }
+    }
+    upkeep(now);
+    return 1;
+}
+
 /* jsp_game.cpp game_pad_filter, before everything else of Training: 1 = the pad read is ours */
 int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
@@ -984,6 +1107,10 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         }
         if (port == 0) {
             if (!jsp_tr_active()) g_warm = false; else if (!g_shown && !g_cover) warm_up();
+            if (g_sk) {   /* the game's Skill table in the right window: our windows stay, the pad is read here */
+                if (!jsp_tr_active() || !g_shown) skill_end("Training is over");
+                else if (skill_pad(now, b, lx, ly)) return 1;
+            }
             /* The game plays its list out before its Yes / No box or the Skill table is up: for a few frames the old pause
              * list was drawn again. Our windows
              * and the cover stay for TRAIN_MENU_LEAVE_MS (default 280) after the list is left. */
@@ -1024,9 +1151,35 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (*lx < 64) cur |= B_LEFT; else if (*lx > 192) cur |= B_RIGHT;
     *b = 0; *lx = 128; *ly = 128;
 
+    if (g_sk && g_sk_away) {   /* the list is back from the Skill table in the window */
+        const bool close = g_sk_close, enter = g_sk_enter;
+        skill_end("the list is back");
+        if (close) { go(1, "close"); hide_windows("closing"); return 1; }
+        if (enter && g_focus == 0) {   /* the Cross of a moment ago, on the row the selector is on now */
+            const std::vector<Cat>& c3 = cats();
+            if (g_cat < (int)c3.size()) {
+                const Cat& k3 = c3[(size_t)g_cat];
+                if (k3.game_row == 2 && skill_box_on()) { skill_begin(2, cur, "Skill table (in the right window, in use)"); return 1; }
+                if (k3.game_row) { go(k3.game_row, k3.name.c_str()); return 1; }
+                g_focus = 1; g_row = 0; g_scroll = 0;
+            }
+        }
+        draw();
+    }
+    if (g_sk && (g_goal || g_sent)) {   /* the table is on its way: the presses of this moment are kept (a move off the row, a close) */
+        if (g_prev != 0xFFFF) {
+            const uint16_t pr = (uint16_t)(cur & ~g_prev); g_prev = cur;
+            if (pr & (B_UP | B_DOWN)) { list_move((pr & B_UP) ? -1 : 1); g_sk = 3; g_sk_enter = false; draw(); }
+            else if (pr & (B_CIRCLE | B_START)) { g_sk = 3; g_sk_close = true; }
+            else if (g_sk == 1 && (pr & B_CROSS)) { g_sk = 2; g_sk_mask = cur; draw(); }
+            else if (g_sk == 3 && (pr & B_CROSS)) g_sk_enter = true;
+        }
+        upkeep(now);
+    }
     if (g_sent) {   /* the Cross went to the game: its screen comes (or the menu closes); after 1.5 s without either, ours again */
         if (now - g_sent < 1500) return 1;
         g_sent = 0;
+        if (g_sk) { g_sk_fail++; skill_end("the game did not open its Skill table"); draw(); }
     }
     if (g_goal) {   /* walking the hidden selector: 70 ms presses, 190 ms apart */
         if (now < g_until) { *b = g_btn; return 1; }
@@ -1044,7 +1197,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened(row);   /* GT0: the game's No to a Restart asked by a ghost row */
         { static int shown_match = -1; const int gm = jsp_ghost_menu_match ? jsp_ghost_menu_match() : 0;   /* GT0: a ghost match began or ended: */
           if (gm != shown_match) { if (shown_match >= 0) { g_cat = 0; g_row = 0; g_scroll = 0; } shown_match = gm; } }   /* its first category */
-        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF;
+        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF; g_cat_since = now; g_sk_fail = 0;
         first_open_ghost();   /* GT1: the first pause of the session in Training opens on the "Fight <alias>" row */
         clear_ready();        /* what warm_up had painted is for an earlier state: its sprites are kept, the view is painted from them */
         draw();
@@ -1071,10 +1224,12 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (was) { g_wa.gen = -1; draw(); return 1; }   /* the Workshop closed: the Ghost category again */
     }
     if (!pressed) {   /* a newly painted view (the worker), or the cached pictures again (another user may have had the layer) */
-        bool fresh; { std::lock_guard<std::mutex> lk(g_pmu); fresh = g_ready_gen != g_blit_gen; }
-        if (fresh) blit_ready();
-        else if (now - g_drawn_at >= kReblitMs) { if (layer_ours()) { g_drawn_at = now; draw_view_only(); } else draw(); }   /* live values are looked at again either way */
-        else flame_tick(now);
+        if (!g_sk && g_focus == 0 && skill_box_on()) {   /* the selector rests on "Skill table": the game's table comes up in the right window */
+            static const unsigned long long dwell = (unsigned long long)envi("TRAIN_SKILL_DWELL_MS", 350);
+            const std::vector<Cat>& c2 = cats();
+            if (g_cat < (int)c2.size() && c2[(size_t)g_cat].game_row == 2 && now - g_cat_since >= dwell) { skill_begin(1, 0, "Skill table (in the right window)"); return 1; }
+        }
+        upkeep(now);
         return 1; }   /* the cached pictures again (another user may have had the layer) */
     const std::vector<Cat>& cs = cats();
     if (g_cat >= (int)cs.size()) { g_cat = 0; g_row = 0; g_scroll = 0; }   /* GT0: the model can be built again (a ghost match began or ended) */
@@ -1083,9 +1238,10 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     bool redraw = false;
     if (g_focus == 0) {
         if (pressed & (B_CIRCLE | B_START)) { go(1, "close"); hide_windows("closing"); return 1; }
-        if (pressed & B_UP) { g_cat = (g_cat + (int)cs.size() - 1) % (int)cs.size(); g_row = 0; g_scroll = 0; redraw = true; }
-        else if (pressed & B_DOWN) { g_cat = (g_cat + 1) % (int)cs.size(); g_row = 0; g_scroll = 0; redraw = true; }
+        if (pressed & B_UP) { g_cat = (g_cat + (int)cs.size() - 1) % (int)cs.size(); g_row = 0; g_scroll = 0; g_cat_since = now; redraw = true; }
+        else if (pressed & B_DOWN) { g_cat = (g_cat + 1) % (int)cs.size(); g_row = 0; g_scroll = 0; g_cat_since = now; redraw = true; }
         else if (pressed & (B_CROSS | B_RIGHT)) {
+            if (cat.game_row == 2 && (pressed & B_CROSS) && !g_sk && skill_box_on()) { skill_begin(2, cur, "Skill table (in the right window, in use)"); return 1; }
             if (cat.game_row) { if (pressed & B_CROSS) { go(cat.game_row, cat.name.c_str()); return 1; } }
             else { g_focus = 1; g_row = 0; g_scroll = 0; redraw = true; }
         }

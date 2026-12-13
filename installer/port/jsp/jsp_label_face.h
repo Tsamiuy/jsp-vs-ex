@@ -147,6 +147,7 @@ struct Face {
     std::map<char, Glyph> g;
     int sources = 0, tried = 0;
     std::string lent;   // the letters taken from the donor face
+    std::vector<float> upright;   // upright_lean of the first sources cut the ordinary way (gold: the measure for a picture drawn wider)
     std::vector<std::string> log;
     bool ok() const { return sources > 0; }
     bool has(char c) const { const auto it = g.find(c); return it != g.end() && !it->second.patched; }
@@ -161,6 +162,134 @@ struct Face {
 
 inline float median(std::vector<float> v) { if (v.empty()) return 0; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; }
 
+// A source whose letters stand too close for the column cut (the gold titles "Main Menu", "Display Settings", "BGM Editor": their bodies
+// overlap in columns even upright; the maintainer 2026-12-10: the M of "Battle Modes" was a patched letter). Each letter is one connected body
+// of core pixels; a small low body (an i's dot, an accent) joins the letter it stands over or under. A letter's picture is the pixels
+// nearer to its body than to any other, up to 6 px out (its rim and glow). Kept only when the bodies count as many as the letters.
+// These pictures lean more than the main titles do (desk 2026-12-10: their letters stand upright at 0.84-0.88, the main titles' at
+// 0.66-0.68; the letters are as wide): `slant` is what to take off so that they lean as the face's other letters do. With `score`
+// nothing is kept: it gets the bodies' widths added up (the lean at which that is least stands the letters upright).
+inline bool add_source_blobs_at(Face& f, const Image& im, const std::string& text, float slant, std::vector<float>& caps, float* score)
+{
+    const std::string ch = letters(text);
+    const Image up = shear(im, slant, false), ups = score ? Image() : shear(im, slant, false, true);
+    const int W = up.w, H = up.h;
+    if (W <= 0 || H <= 0 || ch.empty() || (!score && (ups.w != W || ups.h != H))) return false;
+    struct B { int x0, y0, x1, y1, n, root; };
+    static const int ths[5] = { 170, 200, 140, 185, 120 };
+    for (int t = 0; t < 5; t++) {
+        std::vector<int> lab(size_t(W) * H, -1), stack;
+        std::vector<B> bs;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            if (lab[size_t(y) * W + x] >= 0 || !core_px(&up.px[(size_t(y) * W + x) * 4], f.look, ths[t])) continue;
+            const int id = int(bs.size()); B b{ x, y, x + 1, y + 1, 0, id };
+            stack.push_back(y * W + x); lab[size_t(y) * W + x] = id;
+            while (!stack.empty()) {
+                const int q = stack.back(); stack.pop_back();
+                const int qx = q % W, qy = q / W;
+                b.n++; b.x0 = std::min(b.x0, qx); b.x1 = std::max(b.x1, qx + 1); b.y0 = std::min(b.y0, qy); b.y1 = std::max(b.y1, qy + 1);
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    const int nx = qx + dx, ny = qy + dy;
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= H || lab[size_t(ny) * W + nx] >= 0) continue;
+                    if (!core_px(&up.px[(size_t(ny) * W + nx) * 4], f.look, ths[t])) continue;
+                    lab[size_t(ny) * W + nx] = id; stack.push_back(ny * W + nx);
+                }
+            }
+            bs.push_back(b);
+        }
+        std::vector<float> areas, heights;
+        for (const B& b : bs) if (b.n >= 8) { areas.push_back(float(b.n)); heights.push_back(float(b.y1 - b.y0)); }
+        if (areas.empty()) continue;
+        const float ma = median(areas), mh = median(heights);
+        for (B& b : bs) {
+            if (b.n < 8) { b.root = -1; continue; }   // a speck
+            if (!(float(b.n) < 0.3f * ma && float(b.y1 - b.y0) < 0.45f * mh)) continue;
+            int best = -1, bo = 0;   // a dot or an accent: the letter whose columns it stands in
+            for (size_t k = 0; k < bs.size(); k++) {
+                const B& o = bs[k];
+                if (&o == &b || o.n < 8 || (float(o.n) < 0.3f * ma && float(o.y1 - o.y0) < 0.45f * mh)) continue;
+                const int ov = std::min(b.x1, o.x1) - std::max(b.x0, o.x0);
+                if (ov > bo) { bo = ov; best = int(k); }
+            }
+            if (best >= 0 && bo * 2 >= b.x1 - b.x0) b.root = best;
+        }
+        std::vector<int> order;
+        for (size_t k = 0; k < bs.size(); k++) if (bs[k].root == int(k)) order.push_back(int(k));
+        if (order.size() != ch.size()) continue;
+        for (size_t k = 0; k < bs.size(); k++) if (bs[k].root >= 0 && bs[k].root != int(k)) {
+            B& o = bs[size_t(bs[k].root)]; const B& b = bs[k];
+            o.y0 = std::min(o.y0, b.y0); o.y1 = std::max(o.y1, b.y1);   // the columns stay the letter's own (its place in the line)
+        }
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return bs[size_t(a)].x0 + bs[size_t(a)].x1 < bs[size_t(b)].x0 + bs[size_t(b)].x1; });
+        if (score) { *score = 0; for (int k : order) *score += float(bs[size_t(k)].x1 - bs[size_t(k)].x0); return true; }
+        // every pixel's letter: its body's, spread 6 px out (nearest body first)
+        std::vector<int> own(size_t(W) * H, -1), cur, next;
+        for (size_t i = 0; i < own.size(); i++) if (lab[i] >= 0 && bs[size_t(lab[i])].root >= 0) { own[i] = bs[size_t(lab[i])].root; cur.push_back(int(i)); }
+        for (int d = 0; d < 6 && !cur.empty(); d++) {
+            next.clear();
+            for (int q : cur) {
+                const int qx = q % W, qy = q / W;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    const int nx = qx + dx, ny = qy + dy;
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= H || own[size_t(ny) * W + nx] >= 0) continue;
+                    own[size_t(ny) * W + nx] = own[size_t(q)]; next.push_back(ny * W + nx);
+                }
+            }
+            cur.swap(next);
+        }
+        // cap and base line as add_source takes them: from the capitals and digits, else from the tall lower-case letters
+        std::vector<float> tops, bots;
+        for (int pass = 0; pass < 2 && tops.empty(); pass++)
+            for (size_t i = 0; i < ch.size(); i++) {
+                const char q = ch[i];
+                const bool upper = ((q >= 'A' && q <= 'Z') || (q >= '0' && q <= '9')) && q != 'J' && q != 'Q';
+                if (pass == 0 ? !upper : std::string("bdfhklt").find(q) == std::string::npos) continue;
+                const B& b = bs[size_t(order[i])]; int tp = -1, bt = -1;
+                for (int y = 0; y < H; y++) for (int x = std::max(0, b.x0 - 2); x < std::min(W, b.x1 + 2); x++)
+                    if (own[size_t(y) * W + x] == order[i] && core_px(&up.px[(size_t(y) * W + x) * 4], f.look, 110)) { if (tp < 0) tp = y; bt = y; }
+                if (tp >= 0) { tops.push_back(float(tp)); bots.push_back(float(bt)); }
+            }
+        if (tops.empty()) continue;
+        const float base = median(bots), cap = base - median(tops) + 1;
+        if (cap < 6) continue;
+        for (size_t i = 0; i < ch.size(); i++) {
+            if (static_cast<unsigned char>(ch[i]) < 32) continue;   // a letter with an accent: counted, not kept
+            if (f.g.count(ch[i]) && !f.g[ch[i]].patched) continue;
+            const B& b = bs[size_t(order[i])];
+            const int bx0 = std::max(0, b.x0 - 6), bx1 = std::min(W, b.x1 + 6);
+            Glyph gl; gl.cap = cap; gl.base = base; gl.l = float(b.x0 - bx0); gl.w = float(b.x1 - b.x0);
+            gl.img.w = bx1 - bx0; gl.img.h = H; gl.img.px.assign(size_t(gl.img.w) * H * 4, 0);
+            for (int y = 0; y < H; y++) for (int x = bx0; x < bx1; x++)
+                if (own[size_t(y) * W + x] == order[i]) std::copy_n(&ups.px[(size_t(y) * W + x) * 4], 4, &gl.img.px[(size_t(y) * gl.img.w + (x - bx0)) * 4]);
+            f.g[ch[i]] = std::move(gl);
+        }
+        caps.push_back(cap);
+        f.sources++;
+        return true;
+    }
+    return false;
+}
+// The lean at which the letters of a picture stand upright: where their bodies are narrowest, added up (0: the bodies never count as
+// many as the letters). Desk 2026-12-10: 0.66-0.68 in the main titles, 0.84-0.88 in "Main Menu", the option and the map titles.
+inline float upright_lean(Face& f, const Image& im, const std::string& text, std::vector<float>& caps)
+{
+    float best = 0, best_score = 0;
+    for (int i = 0; i <= 32; i++) {
+        const float sl = 0.40f + 0.02f * float(i); float sc = 0;
+        if (add_source_blobs_at(f, im, text, sl, caps, &sc) && (best == 0 || sc < best_score)) { best = sl; best_score = sc; }
+    }
+    return best;
+}
+inline bool add_source_blobs(Face& f, const Image& im, const std::string& text, float face_slant, std::vector<float>& caps)
+{
+    const float best = upright_lean(f, im, text, caps);
+    if (best == 0) return false;
+    // un-slanted as far as the face's other letters are: those keep what the face's slant leaves of their lean (the maintainer 2026-12-10: the M
+    // of "Battle Modes" stood too far from the o; cut at the face's slant it kept more lean than its neighbours and counted as wider)
+    const float keep = f.upright.empty() ? 0.0f : std::max(0.0f, median(f.upright) - face_slant);
+    return add_source_blobs_at(f, im, text, std::max(0.1f, best - keep), caps, nullptr);
+}
+
 // Adds the letters of one source picture (first source wins a letter). false: the source was not cut cleanly (nothing kept).
 inline bool add_source(Face& f, const std::string& name, const Image& im, const std::string& text, std::vector<float>& slants,
                        std::vector<float>& tracks, std::vector<float>& spaces, std::vector<float>& caps)
@@ -172,6 +301,7 @@ inline bool add_source(Face& f, const std::string& name, const Image& im, const 
         if (!got) f.log.push_back(name + ": the pinned cut no longer fits");
     }
     if (!got) got = auto_cut(im, f.look, text, c);
+    if (!got && f.look == GOLD && add_source_blobs(f, im, text, slants.empty() ? 0.38f : median(slants), caps)) return true;   // letters set close: by their bodies
     if (!got) { if (name.size() < 3 || name[2] != ':') f.log.push_back(name + ": not cut"); return false; }   // another language's picture ("FR:...") is an extra: a miss is not reported
     const Image up = shear(im, c.slant, false);
     const std::string ch = letters(text);
@@ -220,6 +350,7 @@ inline bool add_source(Face& f, const std::string& name, const Image& im, const 
     }
     slants.push_back(c.slant); caps.push_back(cap);
     f.sources++;
+    if (f.look == GOLD && f.upright.size() < 4) { std::vector<float> none; const float u = upright_lean(f, im, text, none); if (u > 0) f.upright.push_back(u); }
     return true;
 }
 

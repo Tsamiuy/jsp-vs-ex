@@ -451,6 +451,7 @@ struct View {
     std::string gold;                                           // STYLE A: the screen title in the gold face ("" = the game's "Pause Menu" plate)
     std::string tags;                                           // STYLE A: the ghost's style tags (GT1), right of the panel header
     int px = 1;                                                 // STYLE A: pixels per layout unit the pictures are painted at (the window's size)
+    int skill = 0;                                              // STYLE A: the game's Skill table shows in the panel's place (1 looked at from the list, 2 in use): no panel of ours
     bool title_heavy = false;                                   // STYLE A: the title in the row lettering, in the titles' colours (a title the gold face lacks letters for)
     std::string key_back() const { return std::to_string(px) + "|" + std::to_string(comic) + "|" + (title_heavy ? "h" : "g") + gold; }
     std::vector<jpskin::Guide> guide;
@@ -462,7 +463,7 @@ struct View {
     }
     std::string key_right() const
     {
-        std::string k = std::to_string(px) + "|" + tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
+        std::string k = std::to_string(px) + "|" + std::to_string(skill) + "|" + tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
         for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
         return k;
     }
@@ -583,7 +584,8 @@ inline void stars(Canvas& c, const Extra& e, float cx, float cy, float h, int n,
 
 // straight RGBA, w x h pixels, at (x, y) in layout space; s: its pixels per layout unit (1 unless it was painted for a large window: it
 // then covers w / s x h / s layout units, and goes on a layer of that scale without being stretched)
-struct Pic { int x = 0, y = 0, w = 0, h = 0; std::vector<uint8_t> px; int s = 1; };
+struct Pic { int x = 0, y = 0, w = 0, h = 0; std::vector<uint8_t> px; int s = 1;
+             bool light = false; };   // light: px is premultiplied and its colour may exceed its alpha = light added to what is under it (jsp_overlay_blit_premul)
 inline Pic finish(const Canvas& c, int x, int y) { Pic p; p.x = x; p.y = y; p.w = c.w; p.h = c.h; p.s = c.s; c.straight(p.px); return p; }
 // a picture cut to what it shows (whole layout units; x, y move with the cut): a sprite's box is mostly clear, and kept pictures cost memory
 inline Pic trim_pic(Pic p)
@@ -788,6 +790,7 @@ inline float a_row_y(const View& v, int i)
 }
 inline float a_row_x(int i) { return float(kAListX + i * kAStep); }
 constexpr float kARowMaxW = 400;   // a row's words: the room left of the panel (the longest of the game's own, "Re-select character(s)", fits)
+constexpr float kASweepW = 711;    // the selected row's sweep at the main menu's own size (main_menu_pl_000 / 001: 711 x 42)
 // One row of the list at (x, y) = its place (a_row_x, a_row_y) less the origin. what: 1 the plain row, 2 the selected row's gold sweep
 // (with the still flame when `flame`), 4 the selected row's words; the selected row whole is 2 | 4.
 inline void a_draw_row(Canvas& c, const Set& S, const View& v, int i, float x, float y, int what, bool flame)
@@ -795,7 +798,8 @@ inline void a_draw_row(Canvas& c, const Set& S, const View& v, int i, float x, f
     const jpart::MenuA& m = *S.menu;
     const float al = v.focus != 0 ? 0.55f : 1.0f;
     if (what & 2) {
-        c.image(m.sweep, x - 40, y - 2, 560, 44, v.focus != 0 ? 0.6f : 1.0f);
+        if (m.sweep_shadow.ok()) c.image(m.sweep_shadow, x - 40, y - 2, kASweepW, 44, v.focus != 0 ? 0.6f : 1.0f);   // as the main menu: a soft shadow, the gold as light
+        c.image(m.sweep, x - 40, y - 2, kASweepW, 44, v.focus != 0 ? 0.6f : 1.0f, jpskin::GLOW);
         if (flame && m.fire.ok()) c.image(m.fire, x - 70, y - 16, 120, 72, al, jpskin::GLOW);
     }
     if (what & 4) face_say(c, S, &S.faces->on, x + 18, y + 33, v.cats[size_t(i)], kAOnCap, kARowMaxW, 1.0f, true);
@@ -975,12 +979,44 @@ struct FrameA {
     int px = 1;
 };
 // One of the flame's pictures (the game's are light on black: the brightness is the cover).
+// The selected row's sweep as the main menu draws it (the maintainer 2026-12-10: "more transparent", "the same effect on the selector bar"):
+// main_menu_pl_000, a soft dark bar, blended; then main_menu_pl_001, gold light on black, ADDED. One premultiplied picture holds both:
+// alpha = the shadow's, colour = the light (Pic::light). w: the sprite's width (the bar starts 32 in, 16 down, as a_draw_row's what 2);
+// its last 70 units fade out (it stops short of the panel).
+inline Pic paint_sweep_a(const Set& S, int w, int px, float al)
+{
+    const jpart::MenuA& m = *S.menu;
+    Canvas sh, li; sh.make(w, 80, px); li.make(w, 80, px);
+    if (m.sweep_shadow.ok()) sh.image(m.sweep_shadow, 32, 16, kASweepW, 44, 1.0f);
+    li.image(m.sweep, 32, 16, kASweepW, 44, 1.0f);   // opaque in the picture: its colour is the light
+    Pic p; p.w = sh.w; p.h = sh.h; p.s = sh.s; p.light = true; p.px.assign(size_t(p.w) * p.h * 4, 0);
+    const float fade0 = float(w - 70) * px, fade1 = float(w) * px;
+    for (int y = 0; y < p.h; y++) for (int x = 0; x < p.w; x++) {
+        const size_t i = (size_t(y) * p.w + x) * 4;
+        const float k = al * std::clamp((fade1 - float(x)) / std::max(1.0f, fade1 - fade0), 0.0f, 1.0f);
+        for (int c = 0; c < 3; c++) p.px[i + c] = uint8_t(std::clamp((sh.c[i + c] + li.c[i + c]) * k, 0.0f, 1.0f) * 255.0f + 0.5f);
+        p.px[i + 3] = uint8_t(std::clamp(sh.c[i + 3] * k, 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+    // cut to what it shows (whole layout units), as trim_pic does for a straight picture
+    int y0 = p.h, y1 = 0;
+    for (int y = 0; y < p.h; y++) { bool any = false; for (int x = 0; x < p.w * 4 && !any; x++) any = p.px[size_t(y) * p.w * 4 + x] != 0; if (any) { y0 = std::min(y0, y); y1 = y + 1; } }
+    if (y1 <= y0) { p.w = p.h = 0; p.px.clear(); return p; }
+    y0 = y0 / px * px; y1 = std::min(p.h, (y1 + px - 1) / px * px);
+    p.px = std::vector<uint8_t>(p.px.begin() + size_t(y0) * p.w * 4, p.px.begin() + size_t(y1) * p.w * 4); p.h = y1 - y0; p.y = y0 / px;
+    return p;
+}
 inline Pic paint_flame_a(const Set& S, int f, int px, float al)
 {
     Canvas c; c.make(kAFlameW, kAFlameH, px);
     c.image(S.menu->fire_anim[f], 0, 0, kAFlameW, kAFlameH, al, jpskin::GLOW);
     return finish(c, 0, 0);
 }
+// The game's Skill table in the panel's place (the maintainer 2026-12-10): its window is x 100..1182, y 52..597 at 720p (a test run
+// 2026-12-10). Each of its draws is shrunk by kASkillS about one fixed point (layout units), which puts the window where the panel is.
+constexpr float kASkillS = 0.641f;
+constexpr float kASkillVeil = 0.6f;   // how much of the panel's glass lies over the table while it is only looked at
+constexpr float kASkillFX = (float(kAPX) - 100.0f * kASkillS) / (1.0f - kASkillS);
+constexpr float kASkillFY = (float(kAPY) + (float(kAPH) - 545.0f * kASkillS) * 0.5f - 52.0f * kASkillS) / (1.0f - kASkillS);
 inline bool same_frame(const FrameA& a, const FrameA& b)
 {
     if (a.px != b.px || a.flame_at != b.flame_at || a.flame_x != b.flame_x || a.flame_y != b.flame_y || a.items.size() != b.items.size() || a.flames != b.flames) return false;
@@ -1027,8 +1063,10 @@ inline FrameA frame_a(const Set& S, const View& v, Sprites& sp, bool burn)
     }
     if (v.cat >= 0 && v.cat < int(v.cats.size())) {
         const int i = v.cat, x = int(a_row_x(i)), y = int(std::floor(a_row_y(v, i)));
-        const int sww = std::min(640, kAPX - 6 - (x - 72));   // the sweep stops short of the panel (it showed through the panel's glass)
-        put(sprite(std::string("sw") + fo + (frames ? "b" : "s") + std::to_string(sww), sww, 80, [&](Canvas& c) { a_draw_row(c, S, v, i, 72, 18, 2, frames == 0); }), x - 72, y - 18);
+        const int sww = std::min(int(kASweepW) + 32, kAPX - 6 - (x - 72));   // the sweep stops short of the panel
+        put(sp.get(P + "sl" + fo + std::to_string(sww), [&] { return paint_sweep_a(S, sww, v.px, v.focus != 0 ? 0.6f : 1.0f); }), x - 72, y - 18);
+        if (!frames && S.menu->fire.ok())   // no moving flame: the still one
+            put(sprite(std::string("sf") + fo, 200, 96, [&](Canvas& c) { c.image(S.menu->fire, 2, 2, 120, 72, v.focus != 0 ? 0.55f : 1.0f, jpskin::GLOW); }), x - 72, y - 18);
         if (frames) {
             F.flame_at = int(F.items.size()); F.flame_x = x + 18 - 76; F.flame_y = y + 20 - kAFlameH / 2;
             const float al = v.focus != 0 ? 0.55f : 1.0f;
@@ -1037,7 +1075,13 @@ inline FrameA frame_a(const Set& S, const View& v, Sprites& sp, bool burn)
         put(sprite("rs" + v.cats[size_t(i)], int(kARowMaxW) + 80, 56, [&](Canvas& c) { a_draw_row(c, S, v, i, 0, 6, 4, false); }), x, y - 6);
     }
     // the panel: its frame, the row bands (one picture, placed for each row), the header, the scroll arrows, then each row's words
-    {
+    // (none while the game's Skill table shows in its place: feat_training_menu.cpp train_menu_skill)
+    if (v.skill == 1) {   // the table only looked at from the list (the maintainer 2026-12-10: "you can easily see when a menu is open"): darkened as
+                          // a window not in use is, by the pause panel's own glass laid over its place; in use (skill 2) nothing is over it
+        const int vy = int(float(kAPY) + (float(kAPH) - 545.0f * kASkillS) * 0.5f), vh = int(545.0f * kASkillS + 1.5f);
+        put(sprite("skv", kAPW, vh, [&](Canvas& c) { const Image& gl = S.art->pl[4]; c.image(gl, 0, 0, float(gl.w), float(gl.h), 0, 0, float(kAPW), float(vh), kASkillVeil); }), kAPX, vy);
+    }
+    if (!v.skill) {
         const jpart::Art& a = *S.art; const Extra& e = S.extra;
         const bool dim = v.focus != 1; const int n = int(v.rows.size()), nb = v.rows.empty() ? 0 : std::min(kARows, n - v.scroll);
         const std::string d = dim ? "d" : "f";
@@ -3043,7 +3087,27 @@ constexpr int kKeyH = 39, kKeyY = 720 - kKeyH - 4;   // the key line: the game's
 constexpr float kKeyGlyph = 26, kKeySc = 0.75f;
 // The position keys (feat_training_opts.cpp): SELECT + [Cross] Start spots [Circle] Close together [Triangle] CPU to me [R1] Save spot
 // [Square] Saved spot, on the game's guide strip with its own button glyphs and the words in SpFt (dark, as the game's guide text).
-inline Pic paint_keyline(const Set& S)
+// The key line and the fight HUD's size (UI_SCALE 0.5..1, jsp_game.cpp ui_scale; the maintainer 2026-12-10: at 50 % the line lay over the
+// portraits and the timer, "make it scale with the HUD size ... keep it at a size where it doesnt get too small, but also doesnt cover
+// anything like the timer"). The HUD's bottom-left block shrinks toward the bottom-left corner and the timer toward the bottom-right one;
+// at full size (measured on a 1280 x 720 picture) the block ends at x 575 and y 667, the timer's banner starts at x 853 and ends at y 673,
+// and the line (y 677..716) is under both. The line takes the HUD's size, not under kKeyMin; where it then reaches up into the HUD's
+// rows it is kept between the block and the timer (narrower if it must, and off the centre).
+constexpr float kKeyMin = 0.65f;
+struct KeyFit { float k = 1.0f, cx = 640.0f; };
+inline KeyFit keyline_fit(float hud, float w1)   // w1: the line's width at full size
+{
+    const float s = std::clamp(hud, 0.5f, 1.0f);
+    KeyFit f; f.k = std::max(s, kKeyMin);
+    const float top = 716.0f - float(kKeyH) * f.k, hud_bottom = 720.0f - 47.0f * s;
+    if (top < hud_bottom) {
+        const float L = 575.0f * s + 8.0f, R = 1280.0f - 427.0f * s - 8.0f;
+        if (w1 * f.k > R - L) f.k = (R - L) / w1;
+        f.cx = std::clamp(640.0f, L + w1 * f.k * 0.5f, R - w1 * f.k * 0.5f);
+    }
+    return f;
+}
+inline Pic paint_keyline(const Set& S, float hud = 1.0f)
 {
     const jpart::Art& a = *S.art; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
     struct K { const Image* g; std::string s; };
@@ -3053,18 +3117,21 @@ inline Pic paint_keyline(const Set& S)
     float w = 36 + sel_w + 6 + P.tw("+", kKeySc) + 18;
     for (const K& k : ks) w += kKeyGlyph + 6 + P.tw(k.s, kKeySc) + 24;
     w += 12;
-    Canvas c; c.make(int(w), kKeyH);
-    const float lw = 32, rw = 32;
-    c.image(a.guide[0], 0, 0, lw, kKeyH, 1.0f); c.image(a.guide[1], lw, 0, w - lw - rw, kKeyH, 1.0f); c.image(a.guide[2], w - rw, 0, rw, kKeyH, 1.0f);
-    const float gy = (kKeyH - kKeyGlyph) / 2, base = 28;
-    float x = 36;
-    c.image(e.btn_select, x, gy, sel_w, kKeyGlyph, 1.0f); x += sel_w + 6;
-    c.text(a.font, x, base, "+", kKeySc, 24, 24, 24, 1.0f); x += P.tw("+", kKeySc) + 18;
+    const KeyFit fit = keyline_fit(hud, w);
+    const float z = fit.k, H = float(kKeyH) * z, G = kKeyGlyph * z, sc = kKeySc * z;   // every measure by the line's size
+    const float W = w * z;
+    Canvas c; c.make(int(W + 0.999f), int(H + 0.999f));
+    const float lw = 32 * z, rw = 32 * z;
+    c.image(a.guide[0], 0, 0, lw, H, 1.0f); c.image(a.guide[1], lw, 0, W - lw - rw, H, 1.0f); c.image(a.guide[2], W - rw, 0, rw, H, 1.0f);
+    const float gy = (H - G) / 2, base = 28 * z;
+    float x = 36 * z;
+    c.image(e.btn_select, x, gy, sel_w * z, G, 1.0f); x += (sel_w + 6) * z;
+    c.text(a.font, x, base, "+", sc, 24, 24, 24, 1.0f); x += (P.tw("+", kKeySc) + 18) * z;
     for (const K& k : ks) {
-        c.image(*k.g, x, gy, kKeyGlyph, kKeyGlyph, 1.0f); x += kKeyGlyph + 6;
-        c.text(a.font, x, base, k.s, kKeySc, 24, 24, 24, 1.0f); x += P.tw(k.s, kKeySc) + 24;
+        c.image(*k.g, x, gy, G, G, 1.0f); x += (kKeyGlyph + 6) * z;
+        c.text(a.font, x, base, k.s, sc, 24, 24, 24, 1.0f); x += (P.tw(k.s, kKeySc) + 24) * z;
     }
-    return finish(c, int(640 - w / 2), kKeyY);
+    return finish(c, int(fit.cx - W / 2 + 0.5f), int(716.0f - H + 0.5f));
 }
 // A short message ("Positions saved", "No saved positions"): the game's notice window (its save / load box) with the words in SpFt, centred
 // near the top where the former one was.

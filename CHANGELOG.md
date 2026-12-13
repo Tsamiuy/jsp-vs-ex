@@ -14,6 +14,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Remaster look in one click.** The settings window's Graphics tab has a Remaster box that turns on richer colour, a soft glow and lighting, smoother edges, cel shading, softer effects and shadows; click again for the game's own look.
 - **Fullscreen (smoothest).** A new display choice plays fullscreen at a refresh rate that shows the game's 30 frames evenly (for example 120 Hz on a 144 Hz screen), so motion no longer judders.
 - **HD textures (optional).** The settings window has an HD textures box, off by default. With the HD texture pack downloaded from the release page and the box ticked, the game shows sharper textures; your own game disc unlocks the pack.
+- **The Skill table opens in the Training menu's right window.** Resting on the Skill Table row shows the game's own Skill table in the right window; Cross uses it and Circle goes back. The selected row now shines like the main menu's, and the gold titles are spaced like the game's.
 
 **Changed**
 
@@ -64,6 +65,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `jsp_hdpak.h`, `jsp_hdtex.cpp` (`HD_TEXTURES=1`, off by default), `main.cpp`, `CMakeLists.txt`, `jsp_session_registry.h`, `jsp_settings.h`; `installer/tools/hdpak_test.cpp`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#330)
 - **Releases:** `tools/hdtex/build_pack.py` (pack volumes are release assets, `.gitignore` keeps them out). Tested: Run in the build this comes from; not run again here. (#331)
 - **Settings window:** `launcher/JStarsLauncher.cs` "HD textures" box (off by default) and Download link, `installer/launcher/launcher.c` `--hdtex-status`; `installer/tools/hdpak_test.sh` (Windows). Tested: Host tests pass; built and run with the whole set on one Windows PC. (#332)
+- **Game (Training menu):** `feat_training_menu.cpp`, `jsp_train_skin.h`, `jsp_game.cpp`: the game's Skill table drawn in the right window's place, darkened by the panel's glass until it is used (`TRAIN_SKILL_BOX=0`: whole screen as before; `TRAIN_SKILL_DWELL_MS`); the selected row's sweep drawn as the main menu draws it (soft shadow, the gold as added light); `jsp_label_face.h`: gold title letters cut by their bodies where they stand close and un-slanted to the face's lean; the key line follows the fight HUD's size (`UI_SCALE`, not under 0.65). Tested (one Windows PC, scripted runs at 1x and 4x): pass; host tests pass. (#335)
 
 #### Changed
 
