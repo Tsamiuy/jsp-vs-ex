@@ -48,6 +48,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics:** toolkit patch 7939: `GPU_OVERLAP=1` waits on per-batch fences and works with `PIPE=1` (off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#297)
 - **Graphics:** toolkit patches 8001 (`DOWNSAMPLE`, on: a filtered downsample to the window, the swap chain follows the window; `=0` as before) and 8002 (`FXK_LOG=1`, diagnostic). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#302)
 - **Game (Training menu):** `feat_training_menu.cpp` paints the menu from the game's art (`jsp_train_skin.h`), the Battle Modes page's label in the game's font (`feat_menu_pages.cpp`), `feat_training_opts.cpp` / `jsp_game.cpp` wiring; returns in an online session. Tested: Built and run with the whole set on one Windows PC; host tests pass. (#315)
+- **Setup:** `installer/tools/support_bundle.py` carries the ghost recordings (line-checked, own size cap, never the ghost keys); `support_bundle_test.py`. Tested: Host test `support_bundle_test.py` passes. (#319)
 
 #### Fixed
 
