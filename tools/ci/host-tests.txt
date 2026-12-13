@@ -74,6 +74,8 @@ windows | installer/tools/launcher_settings_test.py {launcher} {fake_tool} {scra
 windows | installer/tools/script_paths_test.py {fake_tool} {scratch}
 # toolkit patch 7928 on the game's own platform (Winsock): the same test_sys_net.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
+# toolkit patch 7980 (cellFiber stale-thread guard): the patch's own test with host threads, a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh

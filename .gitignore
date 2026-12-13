@@ -178,6 +178,7 @@ __pycache__/
 !/installer/music/tracks.tsv
 !/installer/tools/*.json
 !/installer/tools/*.cmake
+!/installer/tools/fiber_stale_test.sh
 !/installer/tools/online_settings_test.cpp
 !/installer/tools/online_settings_test.sh
 !/installer/tools/port_menu_test.cpp
