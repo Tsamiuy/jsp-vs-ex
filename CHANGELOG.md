@@ -14,6 +14,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ### Technical changes
 
+#### Added
+
+- **Graphics:** toolkit patches 7940 (`PRESENT_TEAR=1`, `WAITABLE_SC=<1-3>`) and 7941 (`GPU_TIME=1` names the costliest passes), all off by default. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#298)
+
 #### Changed
 
 - **Graphics:** toolkit patch 2921 (the PIPE submit thread above normal priority, EcoQoS off; `HOST_PRIO=0` off) and 7932 re-based (`PREP_PIPE=1`, off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#295)
