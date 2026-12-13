@@ -146,3 +146,4 @@ exclude | installer/tools/ghost_drill_test.cpp | compiled and run by ghost_drill
 exclude | installer/tools/ghost_profile_test.cpp | compiled and run by ghost_profile_test.sh
 exclude | installer/tools/ghost_tune_test.cpp | compiled and run by ghost_tune_test.sh
 exclude | installer/tools/ghost_ui_test.cpp | compiled and run by ghost_ui_test.sh
+exclude | installer/tools/hdpak_test.cpp | compiled and run by hdpak_test.sh

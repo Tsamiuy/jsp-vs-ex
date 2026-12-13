@@ -110,6 +110,8 @@ struct LocalSetting { const char* name; const char* why; };
 // Everything the launcher, the in-game pages and the controls offer that is not synchronized. The test requires that every key of
 // jsp_settings.h (items, launcher-only, actions) is either a registry field or listed here.
 inline constexpr LocalSetting kLocalOnly[] = {
+    { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
+    { "HDTEX_RAM_MB", "video: presentation only (toolkit 7996, RAM cache of decrypted HD textures)" },
     { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
     { "GRADE", "video: presentation only (toolkit 8003, colour grade; GRADE_EXPOSURE/CONTRAST/SATURATION/WARMTH)" },
     { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
