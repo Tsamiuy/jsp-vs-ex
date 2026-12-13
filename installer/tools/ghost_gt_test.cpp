@@ -103,7 +103,7 @@ int main(int argc, char** argv)
         Consent c;
         CHECK(!c.on() && std::string(c.value()) == "Off");
         CHECK(!c.press(1) && c.state() == Consent::kAsked && std::string(c.help()).find("Support bundles include") != std::string::npos);
-        CHECK(std::string(c.help()).find("Never online") != std::string::npos && ascii(c.help()));
+        CHECK(std::string(c.help()).find("never uploaded") != std::string::npos && ascii(c.help()));
         CHECK(!c.press(-1) && !c.on());                         // Left: no
         c.press(2); c.forget_ask(); CHECK(!c.on());             // the menu closed: not agreed
         c.press(1); CHECK(c.press(1) && c.on());               // agreed

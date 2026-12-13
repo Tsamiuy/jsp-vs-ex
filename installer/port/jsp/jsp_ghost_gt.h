@@ -333,7 +333,7 @@ inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player, int end = -1
 
 // ---- "Record my fights": off by default; a short consent first, a second press agrees (the UX review B7: not CONSENT.md) -------------
 inline constexpr const char* kConsentHelp =
-    "Saves offline fights (any mode) on this PC. Never online. Support bundles include them. Right: agree.";
+    "Saves your offline fights (any mode) on this PC only; never uploaded. Support bundles include them. Right: agree.";
 inline constexpr const char* kRecordHelp = "On: your offline fights (any mode) are saved on this PC; support bundles include them. Off any time.";
 class Consent {
 public:
@@ -425,7 +425,9 @@ enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2
              // "Delete my recordings"; the after-match panel: G_LOST where you lost, G_GOTO their go-to punish, G_DRILL "Practice this"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // match: a ghost match is on; drill: a "Practice this" drill is on; report: a finished ghost match left its after-match panel
-inline std::vector<int> rows_for(bool match, bool drill, bool report)
+inline std::vector<int> rows_base(bool match, bool drill, bool report);
+inline std::vector<int> rows_for(bool match, bool drill, bool report) { return rows_base(match, drill, report); }
+inline std::vector<int> rows_base(bool match, bool drill, bool report)
 {
     if (match) {
         std::vector<int> v{ G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
