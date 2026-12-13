@@ -110,6 +110,17 @@ struct LocalSetting { const char* name; const char* why; };
 // Everything the launcher, the in-game pages and the controls offer that is not synchronized. The test requires that every key of
 // jsp_settings.h (items, launcher-only, actions) is either a registry field or listed here.
 inline constexpr LocalSetting kLocalOnly[] = {
+    { "JSP_GHOST_RECORD", "ghost recorder: this PC's own fights to local files (the Training menu's consented row; never synchronized)" },
+    { "JSP_GHOST_NAME_P1", "ghost recorder: the player tag in local recordings" },
+    { "JSP_GHOST_NAME_P2", "ghost recorder: the player tag in local recordings" },
+    { "JSP_GHOST_LEVEL", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_HOUSE", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_NGRAM", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_NOREPEAT", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_CPU_STARS", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_MODES", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_TRACE", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_LOG", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
     { "RES_SCALE", "video" }, { "FULLSCREEN", "window" }, { "WINDOW_SIZE", "window" }, { "TITLE_STATS", "window" },
     { "SHADOW_SCALE", "video: presentation only" }, { "UI_SCALE", "video: HUD size" }, { "AA_MODE", "video" },
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },

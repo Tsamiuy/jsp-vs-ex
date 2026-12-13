@@ -8,7 +8,7 @@
 // What is recorded: in an OFFLINE fight only (never while a rollback / online session runs: Gate below), one row per fight tick (the pad
 // read of port 0 that feeds a game frame, 30 per second at full speed), to <run>/ghost_rec/<date>-<time>_<c0>-<c1>-<c2>-<c3>.csv:
 //   # comment lines (format version, build id, stage, picks, the local slot, the column list)
-//   one header line, then rows. The first 7 columns are exactly the feed CSV (D:\jsp-own\feeds, JSP_ROLLBACK_INPUTS):
+//   one header line, then rows. The first 7 columns are exactly the feed CSV (JSP_ROLLBACK_INPUTS):
 //   tick,buttons,lx,ly,rx,ry,connected  -- so a recording also replays as a feed (load_feed reads the first 7 and skips '#' lines).
 //   then timer (fight seconds left, -1 unlimited / unknown), vg0, vg1 (the two
 //   teams' Victory gauges, full = 7500), then per fighter k = 0..3 (setup slots 0..3: 0 Player 1, 1 its partner, 2 and 3 the other team):

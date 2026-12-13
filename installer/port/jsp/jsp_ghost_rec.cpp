@@ -281,6 +281,18 @@ std::string run_dir()   // the folder of the game's run files (the exe's folder 
 #endif
 }
 
+// a path's file name (the logs reach support bundles: no folders, so no user names)
+std::string base_of(const std::string& p) { const size_t k = p.find_last_of("\\/"); return k == std::string::npos ? p : p.substr(k + 1); }
+// <name>.csv.part -> <name>.csv (replacing an old one of that name)
+bool finish_part(const std::string& part, const std::string& final_path)
+{
+#ifdef _WIN32
+    return MoveFileExA(part.c_str(), final_path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(part.c_str(), final_path.c_str()) == 0;
+#endif
+}
+
 void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,ly,rx,ry,connected), one row per recorded tick
 {
     g_feed.clear(); g_feed_i = 0; g_feed_said = false;
@@ -297,7 +309,7 @@ void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,l
         }
         std::fclose(fi);
     }
-    std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), fp); std::fflush(stdout);
+    std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), base_of(fp).c_str()); std::fflush(stdout);
 }
 
 bool g_write_err = false;   // a write, flush or close of this recording failed (a full disk): the file is deleted, never kept cut off
@@ -308,9 +320,11 @@ void close_file(const char* why)
     jgr::flush(g_f, &g_write_err);
     if (std::fclose(g_f) != 0) g_write_err = true;
     g_f = nullptr;
-    if (g_write_err) { std::remove(g_path.c_str()); std::printf("[ghost] recording INCOMPLETE (a write failed, disk full?) and deleted (%s) at tick %u: %s\n", why, g_tick, g_path.c_str()); }
-    else if (g_dropped) { std::remove(g_path.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, g_path.c_str()); }
-    else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, g_path.c_str());
+    const std::string part = g_path + ".part";   // written as <name>.csv.part, renamed to <name>.csv only once complete
+    if (g_write_err) { std::remove(part.c_str()); std::printf("[ghost] recording INCOMPLETE (a write failed, disk full?) and deleted (%s) at tick %u: %s\n", why, g_tick, base_of(g_path).c_str()); }
+    else if (g_dropped) { std::remove(part.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, base_of(g_path).c_str()); }
+    else if (!finish_part(part, g_path)) std::printf("[ghost] recording kept as %s (the rename failed)\n", base_of(part).c_str());
+    else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, base_of(g_path).c_str());
     std::fflush(stdout);
 }
 
@@ -353,14 +367,14 @@ void open_file()
     g_path = dir + "\\" + jgr::file_name(m);
     g_write_err = false;
     if (!disk_has_room(dir)) { std::printf("[ghost] under %u MB free on the recordings' drive: no recording of this fight\n", (unsigned)jgr::kMinFreeMB); std::fflush(stdout); return; }
-    g_f = std::fopen(g_path.c_str(), "wb");
-    if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", g_path.c_str()); std::fflush(stdout); return; }
+    g_f = std::fopen((g_path + ".part").c_str(), "wb");
+    if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", base_of(g_path).c_str()); std::fflush(stdout); return; }
     static char buf[1 << 16];
     std::setvbuf(g_f, buf, _IOFBF, sizeof buf);
     const std::string h = jgr::header(m);
     jgr::put(g_f, h.data(), h.size(), &g_write_err);
     g_dropped = false;
-    std::printf("[ghost] recording %s\n", g_path.c_str()); std::fflush(stdout);
+    std::printf("[ghost] recording %s\n", base_of(g_path).c_str()); std::fflush(stdout);
     load_feed();
 }
 
@@ -379,7 +393,7 @@ extern "C" void jsp_ghost_rec_install(void)
     if (!on && !ghost) return;
     g_rec_write = on;
     g_ghost_rec_on = 1;
-    if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout); }
+    if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to run\\ghost_rec\n"); std::fflush(stdout); }
 }
 
 extern "C" uint32_t jsp_ghost_mode_vt(void) { return mode_vt(); }
@@ -393,7 +407,7 @@ extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on)
     static int play = 0;
     if (play_on >= 0) play = play_on;
     if (record_on == 0 && g_rec_write) { g_rec_write = false; if (g_f) close_file("recording turned off in the Training menu"); }
-    else if (record_on == 1 && !g_rec_write) { g_rec_write = true; std::printf("[ghost] recorder on (Training menu): offline fights go to %s\\ghost_rec from the next fight\n", run_dir().c_str()); std::fflush(stdout); }
+    else if (record_on == 1 && !g_rec_write) { g_rec_write = true; std::printf("[ghost] recorder on (Training menu): offline fights go to run\\ghost_rec from the next fight\n"); std::fflush(stdout); }   // gt0 (review nit): no full path in logs
     g_ghost_rec_on = (play || g_rec_write || g_ghost_play_on) ? 1 : 0;
     return 1;
 }
