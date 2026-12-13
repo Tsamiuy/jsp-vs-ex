@@ -1,0 +1,227 @@
+Patch 8071 (applied last, after the 7xxx and 8xxx renderer patches it sits on): a frame waits for its shader builds when the scene has never been drawn on this PC (BUILD_HOLD, on by default).
+
+On a fresh install there is no shader_cache.bin and no pipelines.bin. With the background builds of 2057 (PSO_ASYNC) and 2070
+(VS_ASYNC) a draw whose program is still building is skipped, so in the first fight nearly every draw was skipped until the
+queues were empty: a black picture with parts of the HUD for about 8 to 13 s while the fight was already running.
+
+At the end of the prepare half of a frame: when BUILD_HOLD_MIN (default 8) or more vertex programs are being compiled (2070 only
+queues the ones not in shader_cache.bin) and the frame has draws waiting for a build, the frame waits until both build queues
+are empty, looks the waiting draws up again, and repeats until none is left. BUILD_HOLD_MAX_MS (default 30000) ends the wait;
+the frame then goes on with its skips as before. The first wait raises both builder pools to BUILD_HOLD_THREADS (default:
+logical processors - 2, at most 12, never fewer than they have). Only vertex programs are counted: they are the sign of a
+scene this PC has never drawn (48 to 55 in the first fight of a fresh install, 0 on a later start); fragment program variants
+come on every start and with special attacks, and counting them paused later starts.
+
+g_rsx_build_hold_veto (set by the title port) is asked when a hold would start; non-zero = no hold (J-Stars: rollback runs
+and sessions, so their frames skip draws exactly as before). cellGcmSys.c: g_rsx_build_hold_active keeps the ring's segment
+wait and recycle wait from counting a held frame as a stalled walker (their 60 s cap stays). BUILD_HOLD=0: the old behaviour.
+
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1233,6 +1233,10 @@
+  * what the drain's own overrun recycle looks for; firing that under the
+  * callback teleports get to begin and drops the tail the callback is waiting on. */
+ static volatile int s_fifo_recycle_waiting = 0;
++/* Patch 8071: non-zero while the D3D12 backend holds a frame for its shader builds (BUILD_HOLD). The walker is busy there,
++ * not stalled, so the ring's segment wait and recycle wait must not give up after 2 s and hand the title commands the RSX
++ * has not read. */
++volatile int g_rsx_build_hold_active = 0;
+ 
+ /* Bytes the walker is behind the writer. Linear while put >= get. Once the
+  * title's ring wraps, put sits BEHIND get and the backlog is the rest of the
+@@ -3433,7 +3437,7 @@
+     u32 last_get = s_fifo_getoff;
+     while (s_fifo_getoff >= io_next && s_fifo_getoff < io_next + s_seg_size && idle < 2000) {
+         Sleep(1);
+-        if (s_fifo_getoff != last_get) { last_get = s_fifo_getoff; idle = 0; }
++        if (s_fifo_getoff != last_get || g_rsx_build_hold_active) { last_get = s_fifo_getoff; idle = 0; }   /* 8071: held for builds = busy */
+         else idle++;
+     }
+     if (idle >= 2000) {
+@@ -3513,7 +3517,7 @@
+     while (io_begin != 0xFFFFFFFFu && s_fifo_back_jumps == back_jumps0 &&
+            idle < 2000 && spins < 60000) {
+         Sleep(1); spins++;
+-        if (s_fifo_getoff != last_get) { last_get = s_fifo_getoff; idle = 0; }
++        if (s_fifo_getoff != last_get || g_rsx_build_hold_active) { last_get = s_fifo_getoff; idle = 0; }   /* 8071: held for builds = busy */
+         else idle++;
+         if (s_recdbg && spins % 1000 == 0)
+             fprintf(stderr, "[REC~] %d ms: walker get=%08X put=%08X back_jumps=%u\n",
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3791,6 +3791,10 @@
+     ReleaseSRWLockExclusive(&s_sc_lock);
+     return has;
+ }
++/* Patch 8071: shader builds in flight (queued or on a worker), read by build_hold. Every vertex program job is a real
++ * compile (2070 queues only the ones that are not in shader_cache.bin). */
++static volatile LONG s_bld_vs, s_bld_fp;
++static int s_vsj_threads, s_fpa_threads;   /* workers started so far (build_hold_grow adds more) */
+ typedef struct VsJob { struct VsJob* next; int slot; u32 hash; int pull; char* hlsl; } VsJob;
+ static VsJob* s_vsj_head; static VsJob** s_vsj_tail = &s_vsj_head;
+ static CRITICAL_SECTION s_vsj_lock; static HANDLE s_vsj_sem;
+@@ -3816,6 +3820,7 @@
+         }
+         if (vb) vb->lpVtbl->Release(vb);   /* the slot was reused meanwhile */
+         free(j->hlsl); free(j);
++        InterlockedDecrement(&s_bld_vs);   /* 8071 */
+     }
+     return 0;
+ }
+@@ -3827,10 +3832,12 @@
+         InitializeCriticalSection(&s_vsj_lock);
+         s_vsj_sem = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
+         for (int i = 0; i < 2; i++) { HANDLE h = CreateThread(NULL, 0, vs_async_worker, NULL, 0, NULL); if (h) CloseHandle(h); }
++        s_vsj_threads = 2;   /* 8071 */
+     }
+     VsJob* j = (VsJob*)calloc(1, sizeof *j);
+     if (!j || !(j->hlsl = _strdup(hlsl))) { free(j); s_d3d.vp_vs[slot].pending = 0; return; }
+     j->slot = slot; j->hash = hash; j->pull = pull;
++    InterlockedIncrement(&s_bld_vs);   /* 8071 */
+     EnterCriticalSection(&s_vsj_lock);
+     *s_vsj_tail = j; s_vsj_tail = &j->next;
+     LeaveCriticalSection(&s_vsj_lock);
+@@ -5493,6 +5500,7 @@
+             a->k.vsb = NULL;
+             MemoryBarrier();
+             a->st = 3;
++            InterlockedDecrement(&s_bld_fp);   /* 8071 */
+             break;
+         }
+     }
+@@ -5505,6 +5513,7 @@
+     const char* e = getenv("PSO_ASYNC_THREADS");
+     int n = e ? atoi(e) : 4; if (n < 1) n = 1; if (n > 16) n = 16;
+     for (int i = 0; i < n; i++) { HANDLE h = CreateThread(NULL, 0, vp_fp_async_worker, NULL, 0, NULL); if (h) CloseHandle(h); }
++    s_fpa_threads = n;   /* 8071 */
+ }
+ /* 1 = queued or still building (s_fp_pending set), 0 = not known, 2 = finished: its result is in *out (slot freed). */
+ static int fp_async_take(const FPJob* key, FPJob* out)
+@@ -5548,6 +5557,7 @@
+         a->k = *key; a->k.status = 0; a->k.pso = NULL; a->hlsl = hlsl;
+         a->k.vsb = vc;   /* 2072: the job's own copy (was an AddRef on the shared blob) */
+         MemoryBarrier();
++        InterlockedIncrement(&s_bld_fp);   /* 8071 */
+         a->st = 1;
+         ReleaseSemaphore(s_fpa_sem, 1, NULL);
+         return 1;
+@@ -5578,6 +5588,7 @@
+                 a->k = *key; a->k.status = 0; a->k.pso = NULL; a->hlsl = hlsl;
+                 a->k.vsb = vc;   /* 2072 */
+                 MemoryBarrier();
++                InterlockedIncrement(&s_bld_fp);   /* 8071 */
+                 a->st = 1;
+                 ReleaseSemaphore(s_fpa_sem, 1, NULL);
+                 return 1;
+@@ -10122,6 +10133,95 @@
+ /* Two-thread drawing (patch 2912, after another title's port): render_frame is render_frame_prepare (GPU wait, shader and
+  * pipeline work, texture uploads, descriptor writes: everything that reads guest memory or live state) and
+  * render_frame_submit (the draw loop, post passes, Close/Execute, Present). RfFrame carries what both halves share. */
++/* Patch 8071: BUILD_HOLD (default on, BUILD_HOLD=0 off). With PSO_ASYNC (2057) and VS_ASYNC (2070) a draw whose program is
++ * still building is skipped. That is right for one new effect in the middle of play, but when a whole scene is new (the
++ * first fight after a fresh install: no shader_cache.bin, several hundred programs at 100-400 ms each) nearly every draw of
++ * every frame is skipped until the queues are empty: J-Stars showed a black picture for about 13 s while the fight was
++ * already running. When BUILD_HOLD_MIN vertex programs or more are being compiled (default 8; 2070 queues only the ones
++ * that are not in shader_cache.bin) and this frame has draws waiting for a build, the frame is held here until both
++ * queues are empty, the waiting draws are looked up again, and that repeats until none is left (a vertex program
++ * first, then the pipeline that needs it) or BUILD_HOLD_MAX_MS is over (default 30000; the frame then goes on with its
++ * skips, as before). The title stops at its next flip wait, like it did before 2057 when the builds ran inline, so
++ * the last picture before the scene stays up a little longer (J-Stars: the end of the loading screen's fade, about 4 s
++ * with 12 builders) and then the fight is complete from its first frame: nothing of it is missed.
++ * Fewer than the minimum stay in the background as before: no stall for a single new effect.
++ * Only vertex programs are counted, on purpose. They are the sign of a scene this PC has never drawn: J-Stars compiles
++ * 48 to 55 of them in the first fight frame of a fresh install and none on a later start (measured). Fragment programs
++ * are no such sign: every start asks for 10 to 40 variants no earlier start compiled, and a special attack brings 60 to
++ * 220 at once in the middle of a fight; holding for those froze the fight for about 1 s (tried, dropped), so they stay
++ * in the background as before. A later start therefore runs exactly as it did.
++ * The first hold also starts more builders, so the wait is short: both queues go up to BUILD_HOLD_THREADS workers
++ * (default: logical processors - 2, at most 12, never fewer than they have; 0 = leave them). They sleep on the queue
++ * semaphores when there is nothing to build.
++ * g_rsx_build_hold_veto (the port sets it; NULL = never) returning non-zero keeps the old behaviour for that frame: a
++ * port with netplay points it at its session test, so a rollback run never stalls here.
++ * g_rsx_build_hold_active tells cellGcmSys.c's ring recycle wait that the walker is busy, not stalled. */
++int (*g_rsx_build_hold_veto)(void) = NULL;
++extern volatile int g_rsx_build_hold_active;   /* cellGcmSys.c */
++static void build_hold_grow(void)
++{
++    static int done = 0;
++    if (done) return;
++    done = 1;
++    const char* e = getenv("BUILD_HOLD_THREADS");
++    SYSTEM_INFO si; GetSystemInfo(&si);
++    int want = e ? atoi(e) : (int)si.dwNumberOfProcessors - 2;
++    if (want > 12) want = 12;
++    const int v0 = s_vsj_threads, f0 = s_fpa_threads;
++    if (s_vsj_threads > 0)   /* its lock and semaphore exist */
++        for (; s_vsj_threads < want; s_vsj_threads++) { HANDLE h = CreateThread(NULL, 0, vs_async_worker, NULL, 0, NULL); if (h) CloseHandle(h); }
++    if (s_fpa_threads > 0)
++        for (; s_fpa_threads < want; s_fpa_threads++) { HANDLE h = CreateThread(NULL, 0, vp_fp_async_worker, NULL, 0, NULL); if (h) CloseHandle(h); }
++    fprintf(stderr, "[HOLD] builders: vertex programs %d -> %d, pipelines %d -> %d%c", v0, s_vsj_threads, f0, s_fpa_threads, 10);
++}
++static void build_hold(RfFrame* f)
++{
++    static int on = -1, minb = 8; static DWORD maxms = 30000;
++    if (on < 0) {
++        const char* e = getenv("BUILD_HOLD"); const char* m = getenv("BUILD_HOLD_MIN"); const char* x = getenv("BUILD_HOLD_MAX_MS");
++        if (m && atoi(m) > 0) minb = atoi(m);
++        if (x && atoi(x) > 0) maxms = (DWORD)atoi(x);
++        on = (e && *e == '0') ? 0 : 1;
++    }
++    if (!on || !vs_async_on()) return;
++    const LONG nvs = s_bld_vs, nfp = s_bld_fp;
++    if (nvs < minb) return;
++    int waiting = 0;
++    for (u32 d = 0; d < f->n && d < MAX_DRAWS; d++) waiting += f->draws[d].pso_pend ? 1 : 0;
++    if (!waiting) return;
++    if (g_rsx_build_hold_veto && g_rsx_build_hold_veto()) return;
++    build_hold_grow();
++    const ULONGLONG t0 = GetTickCount64();
++    const int waiting0 = waiting;
++    int rounds = 0;
++    g_rsx_build_hold_active = 1;
++    for (;;) {
++        while (s_bld_vs + s_bld_fp > 0 && GetTickCount64() - t0 < maxms) Sleep(1);
++        waiting = 0;
++        for (u32 d = 0; d < f->n && d < MAX_DRAWS; d++) {
++            D3D12DrawRecord* dr = &f->draws[d];
++            if (!dr->pso_pend) continue;
++            u32 unnorm_dim[16][3];
++            const u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
++            dr->pso_pre = vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key, dr_num_rts(dr),
++                                        dr->rt_off ? rsx_surface_dxgi(dr->rt_fmt) : DXGI_FORMAT_R8G8B8A8_UNORM,
++                                        dr->fp_ctrl, dr->cmask, dr->cull, dr_cube_mask(dr), unnorm_mask, unnorm_dim, dr->zs_key, dr);
++            dr->pso_pend = (!dr->pso_pre && s_fp_pending) ? 1 : 0;
++            waiting += dr->pso_pend;
++        }
++        rounds++;
++        if (!waiting || rounds >= 64 || GetTickCount64() - t0 >= maxms) break;
++    }
++    g_rsx_build_hold_active = 0;
++    {   static unsigned n = 0; static ULONGLONG total = 0;
++        const ULONGLONG ms = GetTickCount64() - t0;
++        n++; total += ms;
++        if (n <= 12 || (n & 63) == 0)
++            fprintf(stderr, "[HOLD] frame held %llu ms: %ld vertex programs and %ld pipelines in flight, %d draws waited, %d round(s), %d still waiting (hold %u, %llu ms in all)%c",
++                    (unsigned long long)ms, (long)nvs, (long)nfp, waiting0, rounds, waiting, n, (unsigned long long)total, 10);
++    }
++}
++
+ static void render_frame_prepare(RfFrame* f)
+ {
+     /* PREP_PIPE P1: prepare works on the handed-off batch (f->draws, f->n, f->parity), taken by rf_detach before it. */
+@@ -10814,6 +10914,7 @@
+           } }
+         if (perf_on()) s_perf_pso += perf_now() - _ps0;
+     }
++    build_hold(f);   /* patch 8071: a frame with many programs still building waits for them */
+ 
+     /* Transition render target to RENDER_TARGET state */
+     D3D12_RESOURCE_BARRIER barrier = {0};
+@@ -15570,6 +15671,7 @@
+ }
+ void rsx_d3d12_backend_shutdown(void) {}
+ int rsx_d3d12_pipe_effective_state(void) { return -1; }
++int (*g_rsx_build_hold_veto)(void) = 0;   /* patch 8071 */
+ int rsx_d3d12_backend_pump_messages(void) { return 0; }
+ void rsx_d3d12_backend_present(void) {}
+ 

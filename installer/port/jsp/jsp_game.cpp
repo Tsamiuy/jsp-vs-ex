@@ -80,6 +80,8 @@ extern "C" int g_cellpad_want_p2;   /* cellPad.c */
 extern "C" { int g_jstars_fb_rows = 2; }   /* rows in the Free Battle list, read by func_001E6E98 (hand edit in ppu_recomp_010.cpp) */
 extern "C" void (*g_tex_patch_hook)(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt);   /* rsx_d3d12_backend.c */
 extern "C" int (*g_rsx_tint_rects)(short (*rects)[4], float (*rgb)[3], int max);   /* rsx_d3d12_backend.c, toolkit 2920 */
+extern "C" int (*g_rsx_build_hold_veto)(void);   /* rsx_d3d12_backend.c, toolkit 8071: non-zero = this frame is not held for shader builds */
+extern "C" int jsp_session_on(void);
 extern "C" int (*g_pad_arrows_dpad)(void);   /* cellPad.c */
 extern "C" int (*g_pad_mouse_look)(void);    /* cellPad.c, INPUT_MODE=kbm */
 extern "C" int (*g_pad_mouse_menus)(void);   /* cellPad.c, INPUT_MODE=kbm */
@@ -4975,6 +4977,7 @@ extern "C" void jsp_register_game_overrides(void)
     g_rsx_copy_rects = training_copy_rects;
     g_rsx_stamp = stage_lock_stamp;
     g_rsx_tint_rects = impossible_tint_rects;   /* toolkit 2920: the Impossible CPU's stars */
+    g_rsx_build_hold_veto = jsp_session_on;     /* toolkit 8071: a rollback run or session never waits for shader builds (draws skip, as before) */
     if (kExp) g_rsx_cutout = gc_cutout;   /* see-through scenery: Group Camera */
     fps_counter_apply();   /* FPS_COUNTER=1: the counter; live, the in-game Graphics page switches it */
     g_cellpad_filter = game_pad_filter;
