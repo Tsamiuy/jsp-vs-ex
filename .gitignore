@@ -179,6 +179,8 @@ __pycache__/
 !/installer/tools/*.json
 !/installer/tools/*.cmake
 !/installer/tools/ghost_key_vectors.csv
+!/installer/tools/ghost_gt_test.sh
+!/installer/tools/ghost_gt_test.cpp
 !/installer/tools/ghost_core_test.sh
 !/installer/tools/ghost_core_test.cpp
 !/installer/tools/train_skin_test.sh

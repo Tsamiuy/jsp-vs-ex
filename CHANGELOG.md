@@ -39,6 +39,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `jsp_train_skin.h` (the Training menu's model and painter), header only; `installer/tools/train_skin_test.sh`. Tested: Host test `train_skin_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#314)
 - **Game:** `installer/tools/ghost_build.py`, `ghost_eval.py`; `installer/tools/ghost_build_test.py`. Tested: Host test `ghost_build_test.py` passes. (#316)
 - **Game:** `jsp_ghost_core.h` (ghost file, situation key, policy), header only; `installer/tools/ghost_core_test.sh`, `ghost_key_vectors.csv`. Tested: Host test `ghost_core_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#317)
+- **Game:** `jsp_ghost_gt.h` (offline gate, match rules, ghost list, consent), header only; `installer/tools/ghost_gt_test.sh`. Tested: Host test `ghost_gt_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#318)
 
 #### Changed
 
