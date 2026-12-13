@@ -17,6 +17,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 #### Added
 
 - **Graphics:** toolkit patches 7940 (`PRESENT_TEAR=1`, `WAITABLE_SC=<1-3>`) and 7941 (`GPU_TIME=1` names the costliest passes), all off by default. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#298)
+- **Graphics:** toolkit patch 7942: `VPULL_VRAM=1` mirrors the pulled vertex ring and indices in video memory (off by default). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#299)
 
 #### Changed
 

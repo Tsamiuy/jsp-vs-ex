@@ -172,6 +172,7 @@ static ULONGLONG GetTickCount64(void) { return 1; }
 static void d3d12_init(void) {}
 /* 7939 (the GPU overlap fence) and 7942 (the vertex pull ring): the fields the lifecycle bodies touch */
 static struct { Com* fence; } s_ovl;
+static struct { int on; Com *ring, *ib; } s_vv;
 static void ovl_init(void) {}
 /* 7937 (the window thread) and 7938 (the video memory adapter): names the lifecycle bodies use now */
 #define create_window_threaded create_window
