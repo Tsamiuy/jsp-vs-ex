@@ -9,6 +9,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 **New**
 
 - **Ghost Training.** In Training, a new Ghost page lets you record your own fights (off until you agree) and fight a ghost built from them, a CPU that plays like the recorded player, as a normal match. Offline only.
+- **Ghost Workshop.** In Ghost Training, My Ghost opens a Workshop to shape your ghost (style, aggression, defence, combos), see advice from your own matches and rebuild the ghost from your latest recordings.
 
 **Changed**
 
@@ -48,6 +49,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game:** `jsp_ghost_gt.h` (offline gate, match rules, ghost list, consent), header only; `installer/tools/ghost_gt_test.sh`. Tested: Host test `ghost_gt_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#318)
 - **Game (Training):** `jsp_ghost_rec.h`, `jsp_ghost_rec.cpp` (`JSP_GHOST_RECORD=1`, off by default) and `jsp_ghost.cpp` (the ghost plays a CPU slot, offline only; `JSP_GHOST_PLAY`, `JSP_GHOST_LEVEL`, `JSP_GHOST_SLOT`); `installer/tools/ghost_rec_test.sh`; `feat_ghost_training.cpp` (Ghost category, Start Ghost Match, Record my fights; offline only) with wiring in `feat_training_menu.cpp`, `feat_training_opts.cpp`, `feat_3v3.cpp`, `jsp_game.cpp`, `CMakeLists.txt`, `jsp_session_registry.h`. Tested: Built and run with the whole set on one Windows PC; host tests pass. (#320)
 - **Game:** `jsp_ghost_stats.h`, `installer/tools/ghost_stats.py`, `ghost_stats_vectors.csv`; `ghost_stats_test.py`. Large because of the test vectors. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#323)
+- **Game (Training):** `jsp_ghost_core.h`/`jsp_ghost_gt.h` additions, `jsp_unit_names.h`, `jsp_ghost_advice.h`, `jsp_ghost_tune.h`, `jsp_ghost_profile.h` (`.jgtune`), `jsp_ghost_drill.h`, `jsp_ghost_build.h/.cpp` (byte-equal to `ghost_build.py`), `jsp_ghost_ui.h`, `jsp_ghost_reclist.h`, the Workshop painter in `jsp_train_skin.h`, wired in `feat_ghost_training.cpp`, `feat_training_menu.cpp`, `jsp_ghost.cpp`, `CMakeLists.txt` (offline only); host tests `ghost_core`, `ghost_gt`, `ghost_advice`, `ghost_tune`, `ghost_profile`, `ghost_drill`, `ghost_build_parity`, `ghost_ui`, `train_skin`. One PR because these headers include each other and the game files need all of them to build. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#324)
 
 #### Changed
 
