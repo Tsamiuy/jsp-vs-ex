@@ -33,10 +33,12 @@
  *       Ultimate Attack. Logged with TRAIN_OPT_LOG=1. TRAIN_BURST=1 (test): On from the start.
  * While Select is held in a Training fight, the fighters get no buttons from that pad (Start still pauses).
  * The game itself does not read Select in a fight (it is not in the game's button word, jsp_game.cpp tb_raw).
- * No fighter intros in Training (Training Mode only): once the loading is
- * over (scene word 0xB or more) Cross + Start are pressed for Player 1, 120 ms in every 600, which is the game's own
- * intro skip, until Player 1 enters its first state (func_0004296C with +4 = 0: it can
- * move) or 20 s have passed. TRAIN_INTROS=1 keeps the intros.
+ * No fighter intros in Training (Training Mode only): the intro scene is ended at its first update, so it never plays and
+ * "Ready? Fight!" comes right after the loading (see "The start of a fight without its intros" below; TRAIN_NOINTRO=3:
+ * no "Ready? Fight!" either, TRAIN_NOINTRO=0: the older way only). Until then, and as the older way, Cross + Start are pressed for
+ * Player 1 once the loading is over (scene word 0xB or more), 120 ms in every 600: that passes the tips screen's PRESS
+ * and is the game's own intro skip; it stops when the intro scene was ended, when Player 1 enters its first state
+ * (func_0004296C with +4 = 0: it can move) or after 20 s. TRAIN_INTROS=1 keeps the intros.
  * Position keys: bring the CPU close at any place on the map (Select + Triangle), and a save state (Select + R1) that
  * saves the positions of both the player and the CPU and puts them back later, without locking the CPU in place:
  *   Select + Triangle   the other team comes to Player 1: onto the spot Player 1 walked over TRAIN_CLOSE10 / 10 (2.5)
@@ -63,6 +65,9 @@
 // leaves null: the feature is simply absent; its lift hooks are in the US lift only (firstrun.py, lift_game_hooks.json).
 #if JSP_US_CODE
 #include "jsp_overlay_api.h"
+#include "jsp_hook_chain.h"
+extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));   // the toolkit's registry of guest functions (jsp_hook_chain.h)
+extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);   // the lift's tail-call slot: a guest function called from here may leave its last call in it
 
 extern "C" __attribute__((weak)) int jsp_gt_match(void);   // feat_ghost_training.cpp: 1 = this fight is a ghost match
 extern "C" int jsp_tr_active(void);     // jsp_game.cpp: plain Training (not Turn-based)
@@ -131,6 +136,90 @@ bool g_p1_moved = false;               /* this fight: Player 1 has entered its f
 unsigned long long g_fight_scene_ms = 0;   /* when the scene word first showed the fight's scenes */
 unsigned long long g_hud_ms = 0;           /* when the fight's health bars first showed (the intros are over by then) */
 uint32_t g_sup[8]; int g_nsup = 0;     /* Support cooldown timers seen this fight (set through func_00491F98) */
+/* ---- The start of a fight without its intros (the maintainer 2026-12-12: "remove it, not hide it"; switch TRAIN_NOINTRO) ----
+ * After the loading the battle flow's first list ends with 10 (the tips screen, waits for a press), 3 (a
+ * fade) and 11, the intro scene; its second list is 14 (a one-shot set-up that fades the fight in), 15 (the start scene: "Ready?
+ * Fight!"); then 16, the fight.
+ *  - Scene 11 (vtable 0x00877E78, update func_000E566C of the demo scene base): +0x3C its state (0 start the demo at +0x40, 1 it
+ *    plays, 2 fade out, 3 wait for the fade, then the next demo or 4; 4 = finished), +0x6C the list of the fighters' intros.
+ *    Cut: at its first update (state 0) the demo entry is cleared and the state set to 4, so the scene finishes without a demo.
+ *    Scene 3 before it left the screen fader F = *(G2 + 0x58) at black (fade scene, flags 0x1A) and the intro scene's own child
+ *    fade (flags 0x14, made in its start func_000EF3E4) would have opened it again; a finished scene's child never runs, so
+ *    the cut opens the fader itself: func_00312290(F), the game's "fade from black" (TRAIN_NOINTRO_FADE=1: clear at once).
+ *  - Scene 15 (update func_000E832C): counts frames at +0x3C, starts HUD part 0x2A at frame 10 ("Ready? Fight!") and waits until
+ *    that part says it is done (func_001058D0); then it switches the fight's HUD parts on (func_00104780(HUD, i) for i in 0..0x2F
+ *    without 24..31, 36, 37, 39, 40, 42, 44..47) and marks itself finished (+0x1C |= 0x40000000).
+ *    Cut: at its first update the port does that ending itself and the scene never starts part 0x2A.
+ * TRAIN_NOINTRO: 1 = the intros only (default; the maintainer 2026-12-12: "Ready? Fight!" stays, a stage takes a moment to
+ * load), 3 = both cut, 2 = "Ready? Fight!" only, 0 = neither (the game's own skip
+ * is pressed, as before), 4 = only log the two scenes. TRAIN_INTROS=1 (the intros are kept) switches it off too.
+ * Training only, never a ghost match, an online session or world +0x18 != 0. Both updates are reached through their
+ * vtables, so they are wrapped at run time (jsp_hook_chain) and the lift stays as it is. */
+typedef void (*scene_fn_t)(ppu_context*);
+scene_fn_t g_orig_start = nullptr, g_orig_demo = nullptr;
+int g_nointro = envi("TRAIN_NOINTRO", 1);
+bool g_start_cut = false;              /* this fight: the start scene was ended at its first update */
+bool g_intro_cut = false;              /* this fight: the intro scene was ended at its first update */
+bool nointro_here() { static const bool keep = envi("TRAIN_INTROS", 0) == 1; return g_nointro && !keep && enabled() && !jsp_tr_session() && jsp_tr_active() && !(jsp_gt_match && jsp_gt_match()); }
+uint32_t gcall(ppu_context* base, scene_fn_t fn, uint32_t a3, uint32_t a4 = 0, uint32_t a5 = 0)
+{
+    static ppu_context c; c = *base; c.lr = 0; c.gpr[3] = a3; c.gpr[4] = a4; c.gpr[5] = a5;
+    fn(&c); while (g_trampoline_fn) { auto f = g_trampoline_fn; g_trampoline_fn = 0; f(&c); }
+    return (uint32_t)c.gpr[3];
+}
+void demo_scene_update(ppu_context* c)
+{
+    const uint32_t sc = (uint32_t)c->gpr[3];
+    if (ok(sc) && vm_read32(sc) == 0x00877E78u && nointro_here()) {
+        const uint32_t st = vm_read32(sc + 0x3C);
+        static uint32_t last = 0xFFFFFFFFu, lsc = 0;
+        if ((st != last || sc != lsc) && (g_nointro == 4 || logon())) { last = st; lsc = sc;
+            std::printf("[trainopt] intro scene %08X state %u (demo entry %08X, index %d, scene word %X) at %llu\n", sc, st, vm_read32(sc + 0x40), (int32_t)vm_read32(sc + 0x44), scene(), GetTickCount64()); std::fflush(stdout); }
+        const uint32_t world = (g_nointro & 1) && g_nointro != 4 && st == 0 ? gcall(c, func_00030A14, 0) : 0u;
+        if (ok(world) && vm_read32(world + 0x18) == 0) {
+            vm_write32(sc + 0x40, 0); vm_write32(sc + 0x3C, 4);
+            g_intro_cut = true;
+            const uint32_t g2 = vm_read32(0x00953584u), fd = ok(g2) ? vm_read32(g2 + 0x58) : 0u;
+            if (ok(fd)) {
+                if (logon()) std::printf("[trainopt] no intros: screen fader %08X level %08X active %u mode %u times %08X %08X\n", fd, vm_read32(fd + 4), vm_read32(fd + 0x10), vm_read32(fd + 0x14), vm_read32(fd + 8), vm_read32(fd + 0xC));
+                gcall(c, func_00312290, fd);
+                if (envi("TRAIN_NOINTRO_FADE", 0) == 1) vm_write32(fd + 4, 0);
+            }
+            std::printf("[trainopt] no intros: the intro scene is ended at its first update at %llu\n", GetTickCount64()); std::fflush(stdout);
+        }
+    }
+    g_orig_demo(c);
+}
+void start_scene_update(ppu_context* c)
+{
+    const uint32_t sc = (uint32_t)c->gpr[3];
+    if (ok(sc) && nointro_here()) {
+        const uint32_t n = vm_read32(sc + 0x3C);
+        const uint32_t world = gcall(c, func_00030A14, 0), w18 = ok(world) ? vm_read32(world + 0x18) : 1u;
+        if ((n < 2 || n % 30 == 0) && (g_nointro == 4 || logon())) { std::printf("[trainopt] start scene %08X frame %u (world +0x18 = %u, scene word %X) at %llu\n", sc, n, w18, scene(), GetTickCount64()); std::fflush(stdout); }
+        if ((g_nointro & 2) && g_nointro != 4 && n == 0 && w18 == 0) {
+            const uint32_t mgr = gcall(c, func_0014047C, 0), hud = ok(mgr) ? gcall(c, func_00140C40, mgr) : 0u;
+            if (ok(hud)) {
+                for (int i = 0; i < 0x30; i++) if (!((0x0000F5B0FF000000ull >> i) & 1ull)) gcall(c, func_00104780, hud, (uint32_t)i);
+                vm_write32(sc + 0x3C, 1);
+                vm_write32(sc + 0x1C, vm_read32(sc + 0x1C) | 0x40000000u);
+                g_start_cut = true;
+                std::printf("[trainopt] no intros: the start scene is ended at its first update (HUD %08X) at %llu\n", hud, GetTickCount64()); std::fflush(stdout);
+                return;
+            }
+        }
+    }
+    g_orig_start(c);
+}
+void start_scene_hook()
+{
+    static bool tried = false;
+    if (tried || !g_nointro) return;
+    tried = true;
+    const bool a = jsp_hook_chain::install<scene_fn_t>(0x000E566Cu, demo_scene_update, &g_orig_demo);
+    const bool b = jsp_hook_chain::install<scene_fn_t>(0x000E832Cu, start_scene_update, &g_orig_start);
+    std::printf("[trainopt] TRAIN_NOINTRO=%d: the intro scene's update is %s, the start scene's update is %s\n", g_nointro, a ? "wrapped" : "NOT wrapped", b ? "wrapped" : "NOT wrapped"); std::fflush(stdout);
+}
 void forget() { g_nspot = 0; g_ndpad = 0; g_nheld = 0; g_reset = 0; g_reset_polls = 0; g_nsup = 0; g_saved = false; g_report_at = 0; trail_clear(); }
 
 void spots_take()
@@ -402,7 +491,7 @@ void train_opt_icall(uint32_t target, uint64_t* gpr)
     if (!enabled() || jsp_tr_session() || !jsp_tr_active()) return;
     if (target == 0x0004296Cu && !g_p1_moved && g_fight_scene_ms && ok((uint32_t)gpr[3]) && vm_read32((uint32_t)gpr[3] + 4) == 0) {
         g_p1_moved = true;
-        std::printf("[trainopt] Player 1 can move %llu ms after the loading (intros %s)\n", GetTickCount64() - g_fight_scene_ms, envi("TRAIN_INTROS", 0) ? "kept" : "skipped"); std::fflush(stdout);
+        std::printf("[trainopt] Player 1 can move %llu ms after the loading (intros %s)\n", GetTickCount64() - g_fight_scene_ms, envi("TRAIN_INTROS", 0) ? "kept" : g_intro_cut ? (g_start_cut ? "and Ready? Fight! removed" : "removed") : "skipped"); std::fflush(stdout);
     }
     /* A timer (class 0x00886128: +0x04 state, +0x08 value counting up, +0x14 its end) is started through its vtable's
      * func_00491F98(timer, end). The Support cooldown is the timer at +0x1C of the object func_0007E95C works on (it
@@ -466,6 +555,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     (void)lx; (void)ly;
     if (!enabled() || port > 1) return;
+    if (port == 0) start_scene_hook();
     /* GT0 (feat_ghost_training.cpp): a ghost match is a standard match: no position keys, no key line, no dummy drivers, no intro skip;
      * feat_ghost_training.cpp sets the CPU Level the fallback plays at (the think step below still applies it) */
     if (jsp_gt_match && jsp_gt_match()) {
@@ -473,7 +563,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         return;
     }
     if (jsp_tr_session() || !jsp_tr_active() || scene() < 0xBu) {   /* also: an online session or a re-run tick (see train_opt_icall) */
-        if (port == 0) { if (g_nspot || g_ndpad) forget(); g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0;
+        if (port == 0) { if (g_nspot || g_ndpad) forget(); g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0; g_start_cut = false; g_intro_cut = false;
             if (g_hint_up || g_toast_until) { g_hint_up = false; g_toast_until = 0; layer_close(); }   /* the fight is over: the key line goes */
             }
         return;
@@ -487,7 +577,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
          * pause menu): they also stop 1.5 s after the health bars have come up, and after 20 s at the latest. */
         if (!g_hud_ms && jsp_tr_fight()) g_hud_ms = now;
         const bool bars_up = g_hud_ms && now - g_hud_ms > 1500;
-        if (!keep && !g_p1_moved && !bars_up && now - g_fight_scene_ms < 20000 && (now - g_fight_scene_ms) % 600u < 120u) { *b |= (uint16_t)(0x4000 | 0x0008); return; }
+        if (!keep && !g_p1_moved && !g_start_cut && !g_intro_cut && !bars_up && now - g_fight_scene_ms < 20000 && (now - g_fight_scene_ms) % 600u < 120u) { *b |= (uint16_t)(0x4000 | 0x0008); return; }
     }
     const bool fight = jsp_tr_fight() != 0, paused = jsp_tr_paused() != 0;
     if (port == 0) {
