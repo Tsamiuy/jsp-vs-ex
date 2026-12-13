@@ -331,14 +331,33 @@ normal Free Battle with the timer counting down. Not run on Windows.
 turn them off):
 
 - A two-window pause menu over the game's own pause list: CPU Settings (CPU Level 0 to 5 stars, live; CPU Behavior
-  Stand, Guard, Jump, Attack, Fights back), System Settings (Unlimited Stamina, Support cooldown off, Infinite Victory
+  Stand, Guard, Jump, Attack, Fights back), System Settings (Unlimited Stamina, Infinite Support, Infinite Victory
   Burst), Position Reset, Camera / HUD (Free Camera, Hide HUD), Skill Table, Re-select Characters, Return to Main Menu.
 - Position keys in the fight: Select + Triangle brings the CPU to the player, Select + Circle puts the fighters close
   together, Select + Cross goes to the start spots, Select + R1 saves the positions and Select + Square goes back to
   them. A key line along the bottom of the picture shows the keys (`TRAIN_HINTS=0`: no line).
-- No fighter intros in Training (`TRAIN_INTROS=1` keeps them).
+- No fighter intros in Training (`TRAIN_INTROS=1` keeps them). Since 2026-12 the intro scenes are left out instead of skipped
+  (`TRAIN_NOINTRO`, 1 by default; “Ready? Fight!” stays).
 - 2 Players: the two partner slots stay free (`TRAIN_2P_SLOTS=0`: locked as before), and a pause opened by Player 2's
   pad can be closed by Player 1.
 
 The Training readout above and the key line share one overlay layer; while the key line is up it draws the readout's box
 too. Not tested: a real second controller, 4K, the EU and JP discs, a rollback match.
+
+## Training menu in the game's art, Quick Select and Ghost Training (2026-12, scripted runs on one Windows PC)
+
+- The menu is painted from the game's own art, font and menu words, read from the player's disc copy at run time
+  (`jsp_pick_art.h`, `jsp_pick_skin.h`, `jsp_label_face.h`, `jsp_train_skin.h`): a colour strip and title per category, a help
+  line for the selected row, the main menu's burning flame on it, sized for the output (`RES_SCALE`, `TRAIN_MENU_SCALE`).
+- The game's rows are one category, Skill Table / Exit (`TRAIN_MENU_MERGE=0`: as before). The Skill table opens in the
+  right window (`TRAIN_SKILL_BOX=0`: whole screen), and the Yes / No box shows over the right window; after Yes the menu
+  fades to black with the game.
+- Quick Select (`feat_training_swap.cpp`, `TRAIN_SWAP=0` hides it): new fighters and Supports for all six places and a
+  stage; Apply Changes starts the new fight without Character Select, in 1 and 2 Players (`TRAIN_SWAP_SAME=0` forbids the
+  same character twice).
+- Ghost Training (`feat_ghost_training.cpp`, offline only): a Ghost category with Start Ghost Match, Record my fights (off
+  until the player agrees; writes `JSP_GHOST_RECORD=1`) and My Ghost's Workshop. The ghost is a CPU built from recorded
+  fights (`jsp_ghost*.h`, `installer/tools/ghost_build.py`).
+- Tested: 1x and 4x, English, French and Spanish; 1 Player and 2 Players with Player 2 pausing; a rollback run of the
+  Training route wrote no `[tswap]`, `[trainmenu]` or `[trainopt]` line. Not tested: a real second controller, the EU and
+  JP discs.

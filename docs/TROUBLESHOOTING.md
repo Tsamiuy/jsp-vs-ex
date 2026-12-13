@@ -2,7 +2,7 @@
 
 Find what you see, then follow the fix. Setup refusals with a code (`D1` to `S1`) are in [INSTALL.md](INSTALL.md#what-setup-refuses).
 
-Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Controller does not work](#controller-does-not-work) · [Picture is stretched](#picture-is-stretched) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
+Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Controller does not work](#controller-does-not-work) · [Picture is stretched](#picture-is-stretched) · [Resolution went down by itself](#resolution-went-down-by-itself) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
 
 ## Setup stops
 
@@ -30,6 +30,13 @@ Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Contr
 - **Cause:** the picture is 16:9. Fullscreen on a monitor of another shape (16:10, ultrawide) stretches it. There is no letterboxing in the code, and this was not tried by hand on such monitors.
 - **Fix:** use the window, or a resolution scale, in the settings window. Wide screens without stretching are planned ([Features: Wide screens](FEATURES.md#wide-screens)).
 
+## Resolution went down by itself
+
+- **You see:** the main menu says “Safe mode: the game ran under 27 FPS for 10 seconds.” and names the resolution of the next start.
+- **Cause:** the resolution was picked for your screen at the first start, and fights then ran too slow, so the game steps down one level (4K, then 1440p, then 720p) from the next start. It only does this to a resolution it picked itself.
+- **Fix:** nothing is needed. To keep a resolution, choose one in the settings window or in Options > Port Settings: a resolution you choose is never changed.
+- **Log:** the `[safemode]` lines in `game\run\play_stderr.txt`.
+
 ## Windows or antivirus warns
 
 The setup program and the game are not code-signed. See [Check your download](INSTALL.md#check-your-download).
@@ -48,7 +55,7 @@ If an antivirus removed a file of the game (for example `game\jsp.exe`, and the 
 
 Click **Make a support bundle (JSP Fan Revival)** in the Start menu. For the portable zip, double-click `support-bundle.cmd`.
 
-It writes `jsp-support-<version>-<time>.zip` on the Desktop, with the logs and settings as text, with your user profile folder replaced. Its `facts.txt` also names your CPU, graphics card and driver, each monitor with its size and refresh rate, the monitor the game is on and how the game shows its frames; that tells us whether a frame-rate drop comes from a 60 Hz monitor. It also says which online mode is chosen (Off, Delay or Rollback) and, for the last two starts, whether a rollback match started, was refused (and why), synchronized or desynced. The online server, your and other players' online names, your Windows user name and IPv4 addresses are replaced by placeholders wherever the bundle knows them (from your settings files and the game's online log lines); a name or address it cannot know, such as one given only on the command line, may still be there. It never holds the EBOOT, disc files or saves. It sends nothing anywhere. Open the zip and look before you attach it.
+It writes `jsp-support-<version>-<time>.zip` on the Desktop, with the logs and settings as text, with your user profile folder replaced. Its `facts.txt` also names your CPU, graphics card and driver, each monitor with its size and refresh rate, the monitor the game is on and how the game shows its frames; that tells us whether a frame-rate drop comes from a 60 Hz monitor. It also says which online mode is chosen (Off, Delay or Rollback) and, for the last two starts, whether a rollback match started, was refused (and why), synchronized or desynced. The online server, your and other players' online names, your Windows user name and IPv4 addresses are replaced by placeholders wherever the bundle knows them (from your settings files and the game's online log lines); a name or address it cannot know, such as one given only on the command line, may still be there. If Record my fights is on in Ghost Training, it also holds your fight recordings (button presses, positions and health per fight tick; files with any other line are left out), but never the ghost keys. It never holds the EBOOT, disc files or saves. It sends nothing anywhere. Open the zip and look before you attach it.
 
 Details: [installer/README.md, "Support bundle"](../installer/README.md#support-bundle).
 

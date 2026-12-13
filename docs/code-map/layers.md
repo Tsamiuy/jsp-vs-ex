@@ -32,7 +32,7 @@ flowchart TD
     G7["game's own online + net probe"]
     G8["rollback (opt-in, JSP_ROLLBACK=1)"]
   end
-  subgraph L4["L4 ps3recomp v0.19.0 runtime + 150 patches"]
+  subgraph L4["L4 ps3recomp v0.19.0 runtime + 188 patches"]
     RT["runtime/ppu (loader, HLE, fs, sysprx)<br/>runtime/syscalls (lv2)<br/>runtime/spu"]
     LIBS["libs/* (cellGcmSys + rsx_d3d12_backend, cellAudio, cellPad,<br/>cellSpurs, cellFs, np_psnr ...)"]
   end
@@ -125,6 +125,8 @@ Rendering
 | `mp_pic_<lang>.inc` (lang en, es, fr, de, it; packed, 0.6 MB together), `jsp_mp_pack.h` (the unpacker) | Generated pictures (row labels, title, watermark) for the two-page main menu, included by `feat_menu_pages.cpp` |
 | `exit_label_dark.inc`, `exit_label_light.inc` | Generated label art for Exit Game, included by `jsp_game.cpp` |
 | `jsp_session_startup.cpp` | Reports the two-thread drawing state (toolkit 7904) as startup evidence for the rollback session |
+| `jsp_hdtex.cpp` | HD textures (off unless `HD_TEXTURES=1`): opens the disc-locked pack in `<install>\hdtex\` on a thread at boot and hands it to the toolkit's loader (`g_hdtex_provider`, toolkit 7996); display only, local to this PC (`jsp_session_registry.h`) |
+| `jsp_hdpak.h` | Pure: the HD texture pack format, its disc key (from the disc's art archives) and the status line `jsp-launcher.exe --hdtex-status` prints; host test `hdpak_test.cpp` |
 
 Audio has no glue file of its own: defaults in `main.cpp:642-647` (`AUDIO_NBLOCK=16`, `CRI_LEAD=12`, `VDEC_ALPHA=255`),
 `cellAudioGetPortConfig` in `jsp_hle.cpp`, cellMusic in `jsp_sysutil.cpp`, the rest in toolkit patches 3001-3004 and 3900.
@@ -155,6 +157,37 @@ Menus and settings
 | `feat_menu_pages.cpp` | Two-page main menu (on by default, `MENU_PAGES=0` off) |
 | `feat_3v3.cpp` | 3v3 Free Battle (on with the menu, `SIX=0` off): 93 lift-hook bodies, the team-size window, six fighters |
 | `jsp_training.cpp` | Not built (absent from `CMakeLists.txt:221-254`; an earlier version) |
+| `jsp_menu_lang.h` | Pure: the two-page Main Menu's language and the gate that keeps it to the languages that have all its text (`menu_lang_test.sh`) |
+| `feat_arcade_coop.cpp` | Arcade for two players (on by default, `ARC_COOP=0` off): the 1 Player / 2 Players window, both players on one team; nothing in a rollback run |
+| `feat_model_preview.cpp` | The Gallery's model viewer on the 1 Player Character Select (off unless `MODEL_PREVIEW=1`) |
+| `jsp_safemode.h` | Pure: the safe mode of an automatic resolution (`RES_SCALE_AUTO=1`): the step down, its watch and the settings file edit; glue in `jsp_port_menu.cpp`, host test `safemode_test.sh` |
+
+Menus in the game's own art
+
+| File | Purpose |
+|---|---|
+| `jsp_pick_art.h` | Pure: reads the game's menu art, system font and menu words from the player's installed archives at run time (nothing of the game is stored in the repository) |
+| `jsp_pick_skin.h` | The painter the port's menus draw with: panels, row band, gold cursor, button glyphs and text in the game's art, into an RGBA picture the overlay draws |
+| `jsp_label_face.h` | The game's heavy italic menu lettering as a font, cut from the game's own menu words at run time (`label_face_test.sh`) |
+| `jsp_train_skin.h` | The Training menu's model and painter (Style A), the Ghost Workshop and Quick Select pages, and the Battle Modes page's Training Mode label (`train_skin_test.sh`) |
+
+Training, Quick Select and Ghost Training (offline only: each returns in an online or rollback session)
+
+| File | Purpose |
+|---|---|
+| `feat_training_menu.cpp` | The two-window Training pause menu (on by default, `TRAIN_MENU=0` the old pause menu): categories, rows, the Skill table and Yes / No box over the right window |
+| `feat_training_opts.cpp` | Training options (on by default, `TRAIN_OPTS=0` off): Infinite Support, Infinite Victory Burst, CPU options, position resets, no fighter intros (`TRAIN_NOINTRO`) |
+| `feat_training_swap.cpp` | Quick Select (on by default, `TRAIN_SWAP=0` hidden): new fighters, Supports and stage, and the new fight without Character Select |
+| `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, the Workshop), the match rules |
+| `jsp_ghost.cpp` | The ghost CPU: a ghost built from recordings plays one CPU slot of an offline fight (`JSP_GHOST_PLAY`, `JSP_GHOST_LEVEL`, `JSP_GHOST_SLOT`) |
+| `jsp_ghost_rec.cpp`, `jsp_ghost_rec.h` | The recorder (off unless `JSP_GHOST_RECORD=1`, written by the consent row): every offline fight to `run\ghost_rec\*.csv`; the pure part is host-tested (`ghost_rec_test`) |
+| `jsp_ghost_core.h` | Pure: the `.jghost` file, the situation key and the policy (`ghost_core_test`) |
+| `jsp_ghost_gt.h` | Pure: the offline gate, match rules, ghost list and the consent step (`ghost_gt_test`) |
+| `jsp_ghost_build.cpp`, `jsp_ghost_build.h` | The in-game ghost builder, a line-for-line port of `installer/tools/ghost_build.py` (`ghost_build_parity`) |
+| `jsp_ghost_stats.h`, `jsp_ghost_advice.h` | Pure: per-match counters (`ghost_stats.txt`) and the advice from the player's own matches |
+| `jsp_ghost_tune.h`, `jsp_ghost_profile.h`, `jsp_ghost_drill.h` | Pure: the Workshop's controls, the player's edits to a ghost (`.jgtune`) and player-made drills |
+| `jsp_ghost_ui.h`, `jsp_ghost_reclist.h` | Pure: the Workshop's model and the list of recordings it reads |
+| `jsp_unit_names.h` | The fighters' and Supports' English names for the port's own text |
 
 Mods
 
@@ -203,7 +236,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_fight_setup_rule.h` | Pure: whether the battle setup table is in the rollback checksum |
 | `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
-### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 150 patches)
+### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 188 patches)
 
 - Compiled into the exe per lift (`CMakeLists.txt:164-169`): `runtime/ppu/ppu_loader.cpp` (ELF load, `ppu_run`, function table,
   indirect calls and `g_ppu_icall_hook` from patch 0500), `ppu_hle.cpp` (`ps3_hle_register_ctx`, `ppu_hle_init`), `ppu_fs.cpp`,
