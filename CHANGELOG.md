@@ -21,6 +21,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **The Training menu uses the game's own art.** The Training pause menu is drawn with the game's own panels, cursor, stars and font, read from your game.
 - **The Training and Ghost menus use the game's lettering.** Titles and rows use the game's own heavy italic letters, as the game's menus do; the Support row is now called Infinite Support.
 - **Ghost recording asks first.** Record my fights shows what it records and only starts after you agree.
+- **Faster on laptops with performance and efficiency cores.** On such CPUs Windows could slow the game's busy threads down; they now keep full speed.
 
 **Fixed**
 
@@ -73,6 +74,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Setup:** `installer/tools/support_bundle.py` carries the ghost recordings (line-checked, own size cap, never the ghost keys); `support_bundle_test.py`. Tested: Host test `support_bundle_test.py` passes. (#319)
 - **Game (Training menu):** `jsp_label_face.h` (the game's menu lettering as a font, cut from the game's own menu words at run time) and Style A in `jsp_train_skin.h`, `feat_training_menu.cpp`, `feat_training_opts.cpp` (the Support row is "Infinite Support"), `jsp_pick_art.h`; `installer/tools/label_face_test.sh`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#321)
 - **Game (Training):** `installer/tools/ghost_build.py` sequence layer (n-gram after a hit, chosen by a `ghost_eval.py` sweep), `feat_ghost_training.cpp` and `jsp_ghost*.h/.cpp` round 2 (consent row), `jsp_unlock.cpp` hook chain; `ghost_build_test.py`, `save_hook_chain_guard_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#322)
+- **Game:** `installer/port/jsp/main.cpp`: frame clock thread above normal, process EcoQoS off (`HOST_PRIO=0` off), `[host]` and `[cpu]` log lines. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#333)
 
 #### Fixed
 
