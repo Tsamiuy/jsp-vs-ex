@@ -60,6 +60,12 @@ extern "C" void jsp_tr_pause_set_row(int row);            // puts the hidden lis
 extern "C" int jsp_tr_flag(int which, int set);           // 0 Unlimited Stamina, 1 Free Camera, 2 Hide HUD, 3 Group Camera
 extern "C" int jsp_tr_has_groupcam(void);
 extern "C" int train_opt_value(int what, int set);        // feat_training_opts.cpp: 0 CPU Level, 1 CPU Behavior, 2 Support cooldown off, 3 Infinite Victory Burst
+extern "C" __attribute__((weak)) int tswap_on(void);                    // feat_training_swap.cpp: Quick Select (1 = on)
+extern "C" __attribute__((weak)) void tswap_sync(void);                 // the picks are taken from the running fight (once)
+extern "C" __attribute__((weak)) int tswap_value(int what, int dir);    // what 0..6 (jsp_train_skin.h V_QS0), dir -1 / +1 moves the pick
+extern "C" __attribute__((weak)) int tswap_rows(void);                  // bits 0..5 the fields of this fight, bit 8 the opponent is Player 2, bits 16.. a change count
+extern "C" __attribute__((weak)) const char* tswap_text(int what);
+extern "C" __attribute__((weak)) void tswap_start(void);                // Apply Changes: the Re-select row was asked of the game
 extern "C" void train_opt_reset(int kind);                // 1 start positions, 2 close together, 3 the CPU to Player 1, 4 saved positions, 5 save now
 extern "C" int train_opt_saved(void);                     // positions are saved in this fight
 extern "C" int train_opt_on(void);                        // 0 with TRAIN_OPTS=0: the rows of that file are left out
@@ -242,7 +248,8 @@ const std::vector<Cat>& cats()
 {
     static std::vector<Cat>& c = *new std::vector<Cat>;   /* never destroyed: the pad thread may still read it while exit() runs */
     static int built = -2;
-    const int gen = jsp_ghost_menu_gen ? jsp_ghost_menu_gen() : -1;   /* GT0: built again when the ghost side changes */
+    if (tswap_sync && tswap_on && tswap_on()) tswap_sync();   /* Quick Select's rows are this fight's fighters and Supports */
+    const int gen = (jsp_ghost_menu_gen ? jsp_ghost_menu_gen() : -1) ^ (tswap_rows && tswap_on && tswap_on() ? (tswap_rows() >> 16) << 12 : 0);   /* GT0: built again when the ghost side changes; and when this fight's fields do */
     if (built == gen && !c.empty()) return c;
     built = gen;
     c = [] {
@@ -259,6 +266,8 @@ const std::vector<Cat>& cats()
         const int nc = jsp_ghost_menu_cats ? jsp_ghost_menu_cats() : 0;
         for (int k = 0; k < nc && k < 8; k++) { const char* n = jsp_ghost_menu_cat_name ? jsp_ghost_menu_cat_name(k) : nullptr; f.ghost_cat_names.push_back(n ? n : "Ghost"); }
         f.ghost_match = f.ghost_rows > 0 && jsp_ghost_menu_match && jsp_ghost_menu_match() != 0;
+        f.quick = tswap_on && tswap_on() && tswap_sync && tswap_value && tswap_text && tswap_start && tswap_rows;   /* Quick Select is in the build */
+        if (f.quick) { const int r = tswap_rows(); f.quick_rows = unsigned(r) & 0x3Fu; f.quick_p2 = (r & 0x100) != 0; }
         f.merge_game = envi("TRAIN_MENU_MERGE", 1) != 0;   /* the game's own rows as one category with its rows in the right window */
         return jptskin::build_model(f, tm_set()); }();
     return c;
@@ -378,6 +387,8 @@ unsigned long long g_yn_closing = 0; /* pad thread: when No was pressed in the b
  * the pause ends near 1.9 s). Our windows stay as they are, without the pad, and the layer's colour follows the game's fader
  * (jsp_overlay_dim), 16 steps to black. g_yn_fade: 0 not fading, else the layer's light now, 1..256 (pad thread). */
 int g_yn_fade = 0; unsigned long long g_yn_fade_at = 0, g_yn_black_at = 0;
+bool g_yn_quiet = false;             /* the pending box is Quick Select's (feat_training_swap.cpp answers it): it gets no room on the layer and is not
+                                      * drawn; the windows stay and fade to black with the game after its Yes */
 bool yn_fade_on() { static const bool v = envi("TRAIN_YESNO_FADE", 1) != 0; return v && jsp_overlay_dim; }
 /* the game's screen fader: G2 = *(0x00953584), F = *(G2 + 0x58), its level at F + 4 (0 clear .. 1 black); -1: not readable */
 float fader_level()
@@ -457,6 +468,10 @@ jptskin::View make_view(const jptskin::Set& S)
         case K_BEHAVIOR: r.locked = stars > 0; r.value = r.locked ? "Fights" : beh[value_of(o.id) & 3]; break;   /* a fighting CPU has no dummy behaviour */
         case K_ACTION: if (o.id == V_RESET_SAVED && !train_opt_saved()) { r.value = "Nothing saved"; r.dim_value = true; } break;
         case jptskin::K_GAME: r.kind = K_ACTION; break;   /* one of the game's own rows: Cross + "Confirm" */
+        case jptskin::K_QUICK: {   /* Quick Select: a pick with the value arrows, or Apply Changes (Cross) */
+            const int qi = o.id - jptskin::V_QS0;
+            if (o.id == jptskin::V_QS_APPLY) r.kind = K_ACTION; else { r.kind = K_ONOFF; r.value = tswap_text(qi); r.shrink = true; }
+            break; }
         case K_GHOST: {
             const int gi = o.id - V_GHOST0, gk = jsp_ghost_menu_kind ? jsp_ghost_menu_kind(gi) : 0;
             const char* t = jsp_ghost_menu_value ? jsp_ghost_menu_value(gi) : nullptr; r.value = t ? t : "";
@@ -499,7 +514,7 @@ jptskin::View make_view(const jptskin::Set& S)
     /* the game's guide strip: its glyphs and its words (Confirm, Back, Switch, Close menu) */
     const std::string confirm = S.word("BUT_000", "Confirm"), back = S.word("BUT_013", "Back"), sw = S.word("BUT_045", "Switch"), close = S.word("PAU_000", "Close menu");
     if (g_focus == 0) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, close } };
-    else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || cat.opts[(size_t)g_row].kind == jptskin::K_GAME || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
+    else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || cat.opts[(size_t)g_row].kind == jptskin::K_GAME || (cat.opts[(size_t)g_row].kind == jptskin::K_QUICK && cat.opts[(size_t)g_row].id == jptskin::V_QS_APPLY) || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
     if (v.skill == 2) { v.guide = { { jpart::PG_CIRCLE, -1, back } }; v.help = "Up and Down scroll the list. L1 and R1 change the page."; }   /* the Skill table in use: Circle goes back to the list */
     if (g_focus == 1 && n && cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_keys) v.extra_keys = jsp_ghost_menu_keys(cat.opts[(size_t)g_row].id - V_GHOST0);   /* creative control */
@@ -1128,7 +1143,7 @@ void yn_tick(unsigned long long now)
      * the game did not take), it is shown again. */
     static const unsigned long long back_ms = (unsigned long long)envi("TRAIN_YESNO_BACK_MS", 600);
     if (g_yn_closing && now - g_yn_closing >= back_ms) g_yn_closing = 0;
-    if (g_yn == 2 && !g_yn_closing && seen && now - seen < 150) { const float fr[4] = { g_yn_fr[0], g_yn_fr[1], g_yn_fr[2], g_yn_fr[3] }; jptskin::yn_hole(fr, h); at[0] = fr[0]; at[1] = fr[3]; }
+    if (g_yn == 2 && !g_yn_quiet && !g_yn_closing && seen && now - seen < 150) { const float fr[4] = { g_yn_fr[0], g_yn_fr[1], g_yn_fr[2], g_yn_fr[3] }; jptskin::yn_hole(fr, h); at[0] = fr[0]; at[1] = fr[3]; }
     if (h[0] == g_yn_hole[0] && h[1] == g_yn_hole[1] && h[2] == g_yn_hole[2] && h[3] == g_yn_hole[3]) return;
     for (int i = 0; i < 4; i++) g_yn_hole[i] = h[i];
     g_yn_hole_at[0] = at[0]; g_yn_hole_at[1] = at[1];
@@ -1138,7 +1153,7 @@ void yn_end(const char* why)
 {
     if (g_yn && logon()) { std::printf("[trainmenu] the Yes / No box over the window: over (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
     const bool faded = g_yn_fade != 0 && g_yn_fade < 256;
-    g_yn = 0; g_yn_mask = 0; g_yn_gone = 0; g_yn_seen = 0; g_yn_closing = 0; g_yn_fade = 0;
+    g_yn = 0; g_yn_mask = 0; g_yn_gone = 0; g_yn_seen = 0; g_yn_closing = 0; g_yn_fade = 0; g_yn_quiet = false;
     { std::lock_guard<std::mutex> yl(g_yn_mu); if (g_yn_show == 2) { g_yn_show = 3; g_yn_close_at = GetTickCount64(); } else if (g_yn_show == 1) g_yn_show = 0; }
     for (int i = 0; i < 4; i++) g_yn_hole[i] = 0;
     if (faded && g_shown) g_layer_gen = ~0u;   /* the layer is darkened: not ours as it is, so the next drawing puts it up whole again */
@@ -1188,7 +1203,7 @@ float train_menu_skill(const float* box, float* ax, float* ay)
             yin = 1; for (int i = 0; i < 4; i++) yfr[i] = box[i];
             /* shown: the layer has room for a frame with this corner (made here, with the box's first frame over it), or our windows are
              * gone (Yes was pressed) */
-            yshow = yn == 3;
+            yshow = yn == 3 && !g_yn_quiet;   /* Quick Select's box is never shown */
             if (!yshow && g_yn_show) {
                 std::lock_guard<std::mutex> yl(g_yn_mu);
                 const int sh = g_yn_show;
@@ -1260,6 +1275,14 @@ int skill_pad(unsigned long long now, uint16_t* b, uint16_t* lx, uint16_t* ly)
     return 1;
 }
 
+/* feat_training_swap.cpp: Quick Select has pressed Yes in the game's box (pad thread): the windows fade with the game from now on */
+extern "C" void train_menu_quiet_yes(void)
+{
+    if (!g_yn || !g_yn_quiet || g_yn == 3) return;
+    const unsigned long long now = GetTickCount64();
+    g_yn = 3; g_yn_fade = 256; g_yn_fade_at = now; g_yn_black_at = 0;
+    if (logon()) { std::printf("[trainmenu] Quick Select's Yes: the windows stay and fade with the game, from %llu\n", now); std::fflush(stdout); }
+}
 /* jsp_game.cpp game_pad_filter, before everything else of Training: 1 = the pad read is ours */
 int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
@@ -1325,7 +1348,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                          * now, and the box keeps its place until the pause is over. A wrong guess costs little: with the list back the
                          * windows come up again. */
                         const bool cross = (*b & B_CROSS) && !(g_yn_prev & B_CROSS), circle = (*b & B_CIRCLE) && !(g_yn_prev & B_CIRCLE);
-                        if (dy >= 1 && cross && ry != g_yn_row0) {
+                        if (dy >= 1 && cross && ry != g_yn_row0 && !g_yn_quiet) {
                             g_yn = 3;
                             if (yn_fade_on() && g_yn_show == 2) { g_yn_fade = 256; g_yn_fade_at = now; g_yn_black_at = 0;
                                 if (logon()) { std::printf("[trainmenu] Yes in the game's box: the windows stay and fade with it, from %llu\n", now); std::fflush(stdout); } }
@@ -1533,6 +1556,18 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 if (gr != 2 && yn_box_on()) { g_yn = 1; g_yn_mask = cur; g_yn_gone = 0; go(gr, o.label.c_str()); return 1; }   /* its Yes / No box comes over the right window */
                 go(gr, o.label.c_str()); return 1;   /* the menu makes way for the game's screen, as before */
             }
+        }
+        else if (o.kind == jptskin::K_QUICK) {   /* Quick Select (feat_training_swap.cpp) */
+            const int qi = o.id - jptskin::V_QS0;
+            if (o.id == jptskin::V_QS_APPLY) {   /* Apply Changes: the game's Re-select row; that file answers the Yes / No box and sends the game to the VS screen */
+                if (pressed & B_CROSS) {
+                    tswap_start();
+                    /* the windows stay; the game's box comes up unseen and is answered by that file, then everything fades to black with the game */
+                    if (yn_box_on() && yn_fade_on()) { g_yn = 1; g_yn_quiet = true; g_yn_mask = cur; g_yn_gone = 0; go(4, "Quick Select: Re-select character(s)"); return 1; }
+                    go(4, "Quick Select: Re-select character(s)"); hide_windows("Quick Select"); return 1;
+                }
+            }
+            else if (pressed & (B_LEFT | B_RIGHT | B_CROSS)) { tswap_value(qi, (pressed & B_LEFT) ? -1 : 1); redraw = true; }
         }
         else if (o.kind == K_ACTION) {
             if (pressed & B_CROSS) {   /* a position reset: the menu closes and the fighters are placed as the fight goes on */

@@ -443,6 +443,8 @@ inline void patch_rest(Face& f, const jpart::Font* font)
 }
 // A slash in the face's own stroke: none of the game's menu pictures shows one, and the font's thin slash looks foreign between the heavy
 // letters ("Camera / HUD"). The face's plain bar (I, else l) leaned over further; marked lent, not patched.
+inline constexpr float kQTail = 0.42f, kQLean = 0.9f, kQWide = 1.15f, kQTop = 0.30f, kQOut = 0.08f;   // the Q's tail, in caps: its length down
+                                                                                                    // the letter, lean, width, start above the base line, reach past the O
 inline void make_slash(Face& f)
 {
     if (!f.ok() || f.g.count('/')) return;
@@ -455,6 +457,67 @@ inline void make_slash(Face& f)
     g.img = shear(b.img, e, true, true);
     g.l = b.l + e * (float(b.img.h - 1) - b.base); g.w = b.w + e * b.cap;
     f.g['/'] = std::move(g); f.lent += '/';
+}
+// A capital Q in the face's own letters: none of the game's menu pictures shows one, and the font's round Q stands out between the narrow
+// heavy letters ("Quick Select"; the maintainer 2026-12-12). The face's O with a short tail across its lower right corner: the two ends of
+// the face's plain bar (I, else l), set close together and leaned the other way, in the fill of the height it stands at. Where the tail
+// and the O meet they are one body (the letter's fill wins over a rim). Marked lent, not patched.
+inline void make_q(Face& f)
+{
+    if (!f.ok() || f.has('Q') || !f.has('O')) return;
+    const char src = f.has('I') ? 'I' : f.has('l') ? 'l' : 0;
+    if (!src) return;
+    const Glyph& o = f.g['O']; const Glyph& b = f.g[src];
+    if (!o.img.ok() || o.cap <= 0 || !b.img.ok() || b.cap <= 0) return;
+    const Look look = f.look;
+    const float cap = o.cap, k = cap / b.cap;             // the bar's pixels per O pixel: 1 / k
+    const float T = kQTail * cap, e = kQLean, wide = kQWide;
+    const float rim = std::min(7.0f, b.base - b.cap);     // bar rows above its body (its rim or glow), as many under it
+    if (rim < 1 || T < 4) return;
+    const float half = T * 0.5f / k + rim;                // bar rows in each half of the tail
+    const float y0 = o.base - kQTop * cap - rim * k;      // the tail's first row in the O's picture
+    const float Ht = 2 * half * k;                        // its rows
+    const float xb = o.l + o.w + kQOut * cap;             // the middle of its body at its foot
+    const int add_r = int(std::ceil(std::max(0.0f, xb + b.img.w * k * wide - float(o.img.w)))) + 2;
+    const int add_b = int(std::ceil(std::max(0.0f, y0 + Ht - float(o.img.h)))) + 2;
+    Glyph g; g.cap = o.cap; g.base = o.base; g.l = o.l; g.w = o.w + std::max(0.0f, kQOut) * cap;
+    g.img.w = o.img.w + add_r; g.img.h = o.img.h + add_b; g.img.px.assign(size_t(g.img.w) * g.img.h * 4, 0);
+    for (int y = 0; y < o.img.h; y++) std::memcpy(&g.img.px[size_t(y) * g.img.w * 4], &o.img.px[size_t(y) * o.img.w * 4], size_t(o.img.w) * 4);
+    auto core = [look](const float* p) { const float l = std::max(p[0], std::max(p[1], p[2])) / 255.0f; return p[3] * (look == CHROME_ON ? 1.0f - l : l); };
+    auto fill = [](float t) { return 251.0f + (189.0f - 251.0f) * std::clamp(t, 0.0f, 1.0f); };   // the chrome fill at a height (0 top .. 1 foot)
+    const float bmid = b.l + b.w * 0.5f, btop = b.base - b.cap;
+    for (int y = std::max(0, int(std::floor(y0))); y < g.img.h; y++) {
+        const float ty = (float(y) + 0.5f - y0) / k;      // bar rows down the tail
+        if (ty < 0 || ty >= 2 * half) continue;
+        const float sy = (ty < half ? btop - rim + ty : b.base + rim - (2 * half - ty)) - 0.5f;   // the bar's row: its head, then its foot
+        const float xm = xb - e * (y0 + Ht - rim * k - (float(y) + 0.5f));                        // the tail's middle on this row
+        const int iy = int(std::floor(sy)); const float fy = sy - float(iy);
+        const float shade = look == CHROME_ON ? 1.0f : fill((float(y) - (o.base - cap)) / cap) / fill((sy - btop) / b.cap);
+        for (int x = 0; x < g.img.w; x++) {
+            const float sx = bmid + (float(x) + 0.5f - xm) / (k * wide) - 0.5f;
+            const int ix = int(std::floor(sx)); const float fx = sx - float(ix);
+            float t[4] = { 0, 0, 0, 0 };
+            for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+                const int xx = ix + i, yy = iy + j; if (xx < 0 || yy < 0 || xx >= b.img.w || yy >= b.img.h) continue;
+                const uint8_t* q = &b.img.px[(size_t(yy) * b.img.w + xx) * 4]; const float a = q[3] / 255.0f, w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+                t[0] += q[0] * a * w; t[1] += q[1] * a * w; t[2] += q[2] * a * w; t[3] += a * w;
+            }
+            if (t[3] <= 0.004f) continue;
+            for (int c = 0; c < 3; c++) t[c] = std::min(255.0f, t[c] / t[3] * shade);
+            uint8_t* d = &g.img.px[(size_t(y) * g.img.w + x) * 4];
+            const float have[4] = { float(d[0]), float(d[1]), float(d[2]), d[3] / 255.0f };
+            const float ct = core(t), ch = core(have);
+            float out[4];
+            if (ct > ch + 0.02f || (ct >= ch - 0.02f && t[3] > have[3])) {   // the tail's body, or its rim where the O has less
+                const float u = have[3] > 0 ? std::clamp(t[3], 0.0f, 1.0f) : 1.0f;   // its soft edge over what the O has there
+                for (int c = 0; c < 3; c++) out[c] = t[c] * u + have[c] * (1 - u);
+                out[3] = std::max(t[3], have[3]);
+            } else continue;
+            for (int c = 0; c < 3; c++) d[c] = uint8_t(std::clamp(out[c], 0.0f, 255.0f) + 0.5f);
+            d[3] = uint8_t(std::clamp(out[3], 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+    f.g['Q'] = std::move(g); f.lent += 'Q';
 }
 // The same letters in the titles' colours (yellow at the top to orange at the foot, a dark warm rim): a chrome face recoloured, for a
 // title that needs letters the game's gold title pictures never show (U, R, H). The letter shapes are the game's own.
@@ -577,7 +640,7 @@ inline Faces build_all(const jpart::MenuA& m, const jpart::Font* font)
     F.big_off = build(CHROME_OFF, m.big_off, font, false); F.big_on = build(CHROME_ON, m.big_on, font, false);
     const Face off0 = F.off, on0 = F.on;
     lend(F.off, F.big_off); lend(F.on, F.big_on); lend(F.big_off, off0); lend(F.big_on, on0);
-    for (Face* f : { &F.off, &F.on, &F.big_off, &F.big_on }) { make_slash(*f); patch_rest(*f, font); }
+    for (Face* f : { &F.off, &F.on, &F.big_off, &F.big_on }) { make_slash(*f); make_q(*f); patch_rest(*f, font); }
     F.gold = build(GOLD, m.gold, font);
     F.title = gilded(F.big_off.ok() ? F.big_off : F.off);
     return F;

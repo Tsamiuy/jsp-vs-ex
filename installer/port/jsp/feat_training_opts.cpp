@@ -97,6 +97,29 @@ bool ok(uint32_t a) { return a >= 0x10000u && a < 0xF0000000u && !(a & 3u); }
 float fget(uint32_t ea) { union { float f; uint32_t u; } c; c.u = vm_read32(ea); return c.f; }
 void fput(uint32_t ea, float v) { union { float f; uint32_t u; } c; c.f = v; vm_write32(ea, c.u); }
 uint32_t scene() { return vm_read32(0x0094DEC4u); }
+/* "The battle is up" (its loading is over). The scene word reaches 0xB then in a fight of different characters, but it is not a
+ * fixed number per screen: it counts with what the battle loaded. With the same character in two places it stays 2 lower
+ * (9 while the tips screen waits for its press, 0xA in the fight; a test run), so "0xB or more"
+ * never came, nothing pressed the tips screen and the Training options stayed off. The level is therefore the scene word at the
+ * moment the tips screen asks for its press, 0xB at most: the tips task is the object at loader root +0x94 (class vt 0x00885450
+ * (US 1.00), +0x20 = 1 a press is asked for, +0x24 = 1 it came). It goes back to 0xB when there is no battle object or the
+ * scene word is in the menus' range. ASSUMPTION: these fields are read from the port's own runs. */
+uint32_t g_up_level = 0xBu;
+bool battle_up()
+{
+    const uint32_t T = 0x008D3888u, s = scene();
+    const uint32_t mp = vm_read32(T - 0x3F9Cu), M = ok(mp) ? vm_read32(mp) : 0u;
+    uint32_t B = ok(M) ? vm_read32(M + 4) : 0u;
+    if (!B && ok(M)) { const uint32_t m0 = vm_read32(M); B = ok(m0) ? vm_read32(m0 + 0x54) : 0u; }
+    if (!ok(B) || s < 5u) g_up_level = 0xBu;
+    else if (s < g_up_level) {
+        const uint32_t lp = vm_read32(T + 0x54CCu), L = ok(lp) ? vm_read32(lp) : 0u, O = ok(L) ? vm_read32(L + 0x94) : 0u;
+        if (ok(O) && vm_read32(O) == 0x00885450u && vm_read32(O + 0x20) == 1u && vm_read32(O + 0x24) == 0u) {
+            g_up_level = s;
+            std::printf("[trainopt] the tips screen asks for its press at scene word %X: the battle counts as up from there\n", s); std::fflush(stdout); }
+    }
+    return s >= g_up_level;
+}
 bool layer_free() { return !(jsp_port_menu_overlay_held && jsp_port_menu_overlay_held()) && !(jsp_net_overlay_held && jsp_net_overlay_held()); }
 /* our drawing goes: the layer is closed only when nobody else holds it (a holder's begin() has replaced our drawing already) */
 void layer_close() { if (layer_free()) jsp_overlay_close(); }
@@ -176,7 +199,8 @@ void demo_scene_update(ppu_context* c)
         if ((st != last || sc != lsc) && (g_nointro == 4 || logon())) { last = st; lsc = sc;
             std::printf("[trainopt] intro scene %08X state %u (demo entry %08X, index %d, scene word %X) at %llu\n", sc, st, vm_read32(sc + 0x40), (int32_t)vm_read32(sc + 0x44), scene(), GetTickCount64()); std::fflush(stdout); }
         const uint32_t world = (g_nointro & 1) && g_nointro != 4 && st == 0 ? gcall(c, func_00030A14, 0) : 0u;
-        if (ok(world) && vm_read32(world + 0x18) == 0) {
+        static const bool two = envi("TRAIN_NOINTRO_2P", 1) != 0;   /* 2 Players too (the maintainer 2026-12-12); 0: only with world +0x18 == 0 */
+        if (ok(world) && (two || vm_read32(world + 0x18) == 0)) {
             vm_write32(sc + 0x40, 0); vm_write32(sc + 0x3C, 4);
             g_intro_cut = true;
             const uint32_t g2 = vm_read32(0x00953584u), fd = ok(g2) ? vm_read32(g2 + 0x58) : 0u;
@@ -185,7 +209,7 @@ void demo_scene_update(ppu_context* c)
                 gcall(c, func_00312290, fd);
                 if (envi("TRAIN_NOINTRO_FADE", 0) == 1) vm_write32(fd + 4, 0);
             }
-            std::printf("[trainopt] no intros: the intro scene is ended at its first update at %llu\n", GetTickCount64()); std::fflush(stdout);
+            std::printf("[trainopt] no intros: the intro scene is ended at its first update (world +0x18 = %u) at %llu\n", vm_read32(world + 0x18), GetTickCount64()); std::fflush(stdout);
         }
     }
     g_orig_demo(c);
@@ -550,19 +574,31 @@ void train_opt_icall(uint32_t target, uint64_t* gpr)
     for (uint32_t o = 0x30; o <= 0x3C; o += 4) vm_write32(pad + o, 0u);   /* both sticks still */
 }
 
+/* feat_training_swap.cpp (Quick Select): the old fight is left without this file's pad hook seeing a scene below the
+ * fight's in between, so it says so; and it asks when Player 1 can move in the new fight. */
+extern "C" void train_opt_fight_over(void)
+{
+    if (jsp_tr_session()) return;
+    if (g_nspot || g_ndpad) forget();
+    g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0; g_start_cut = false; g_intro_cut = false;
+    if (g_hint_up || g_toast_until) { g_hint_up = false; g_toast_until = 0; layer_close(); }   /* the key line goes */
+}
+extern "C" int train_opt_p1_moved(void) { return g_p1_moved ? 1 : 0; }
+extern "C" int train_opt_battle_up(void) { return (!jsp_tr_session() && jsp_tr_active() && battle_up()) ? 1 : 0; }   /* feat_training_swap.cpp */
+
 /* jsp_game.cpp game_pad_filter: every pad read */
 void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     (void)lx; (void)ly;
     if (!enabled() || port > 1) return;
-    if (port == 0) start_scene_hook();
+    if (port == 0 && !jsp_tr_session()) start_scene_hook();   /* never in a rollback run: the game's functions stay as they are there */
     /* GT0 (feat_ghost_training.cpp): a ghost match is a standard match: no position keys, no key line, no dummy drivers, no intro skip;
      * feat_ghost_training.cpp sets the CPU Level the fallback plays at (the think step below still applies it) */
     if (jsp_gt_match && jsp_gt_match()) {
         if (port == 0 && (g_hint_up || g_toast_until)) { g_hint_up = false; g_toast_until = 0; layer_close(); }
         return;
     }
-    if (jsp_tr_session() || !jsp_tr_active() || scene() < 0xBu) {   /* also: an online session or a re-run tick (see train_opt_icall) */
+    if (jsp_tr_session() || !jsp_tr_active() || !battle_up()) {   /* also: an online session or a re-run tick (see train_opt_icall) */
         if (port == 0) { if (g_nspot || g_ndpad) forget(); g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0; g_start_cut = false; g_intro_cut = false;
             if (g_hint_up || g_toast_until) { g_hint_up = false; g_toast_until = 0; layer_close(); }   /* the fight is over: the key line goes */
             }

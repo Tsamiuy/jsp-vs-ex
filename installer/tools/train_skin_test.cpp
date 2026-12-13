@@ -155,6 +155,28 @@ static void test_model()
     CHECK(m4[0].opts.size() == 2 && m4[1].opts.size() == 2 && m4[2].opts.size() == 1 && m4[2].opts[0].id == V_GHOST0 + 4);
     CHECK(m4[3].opts.size() == 1 && m4[3].opts[0].id == V_HIDEHUD && m4[5].game_row == 3);
     for (const Cat& c : m4) for (const Opt& o : c.opts) CHECK(o.id != V_STAMINA && o.id != V_BURST && o.id != V_COOLDOWN && o.id != V_FREECAM && o.id != V_STARS && o.kind != K_ACTION);
+    // Quick Select (feat_training_swap.cpp): its own category after Camera / HUD, five value rows and Apply Changes; none without the
+    // flag, none in a ghost match
+    for (const Cat& c : m) CHECK(c.name != "Quick Select");
+    Flags q = f; q.quick = true;
+    const std::vector<Cat> mq = build_model(q);
+    CHECK(mq.size() == m.size() + 1);
+    size_t qi = 0; while (qi < mq.size() && mq[qi].name != "Quick Select") qi++;
+    CHECK(qi < mq.size() && qi > 0 && mq[qi - 1].name == "Camera / HUD");
+    if (qi < mq.size()) {
+        CHECK(mq[qi].opts.size() == 6 && mq[qi].game_row == 0);   // 1 Player: no partners
+        const int want[6] = { V_QS0 + 0, V_QS0 + 2, V_QS0 + 3, V_QS0 + 5, V_QS0 + 6, jptskin::V_QS_APPLY };
+        for (size_t i = 0; i < mq[qi].opts.size() && i < 6; i++) CHECK(mq[qi].opts[i].kind == K_QUICK && mq[qi].opts[i].id == want[i]);
+        CHECK(mq[qi].opts[2].label == "CPU" && mq[qi].opts.back().label == "Apply Changes");
+        // 2 Players with partners: every fighter and Support of the fight, the opponent named Player 2
+        Flags q2 = q; q2.quick_rows = 0x3F; q2.quick_p2 = true;
+        const std::vector<Cat> m2p = build_model(q2);
+        CHECK(m2p[qi].opts.size() == 8);
+        for (size_t i = 0; i < m2p[qi].opts.size() && i < 8; i++) CHECK(m2p[qi].opts[i].id == V_QS0 + int(i));
+        CHECK(m2p[qi].opts[1].label == "Player 1 Partner" && m2p[qi].opts[3].label == "Player 2" && m2p[qi].opts[4].label == "Player 2 Partner" && m2p[qi].opts[5].label == "Player 2 Support");
+    }
+    Flags gq = gm; gq.quick = true;
+    for (const Cat& c : build_model(gq)) CHECK(c.name != "Quick Select");
     // the game's Yes / No box corner (a test run): English / Spanish, French Return (wider), not the pause panel
     { const float en[4] = { -0.398f, 0.097f, -0.298f, 0.275f }, fr[4] = { -0.402f, 0.097f, -0.302f, 0.275f }, pan[4] = { -0.414f, 0.239f, -0.314f, 0.417f };
       CHECK(jptskin::yn_corner(en)); CHECK(jptskin::yn_corner(fr)); CHECK(!jptskin::yn_corner(pan)); }

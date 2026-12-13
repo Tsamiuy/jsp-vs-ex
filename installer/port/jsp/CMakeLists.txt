@@ -239,6 +239,7 @@ add_executable(${PROJECT_NAME}
     feat_menu_pages.cpp  # ENHANCEMENT: two-page main menu, on by default (MENU_PAGES=0 off); Battle Modes page with Training Mode and Impossible Mode rows
     feat_training_opts.cpp  # ENHANCEMENT: more Training options (CPU Level / Behavior, position resets and saved positions, Support cooldown, Infinite Victory Burst, key line); TRAIN_OPTS=0 off
     feat_training_menu.cpp  # ENHANCEMENT: the two-window Training pause menu (TRAIN_MENU=0: the old Training settings row)
+    feat_training_swap.cpp  # ENHANCEMENT: Quick Select in the Training menu: new fighters, Supports and stage without Character Select (TRAIN_SWAP=0: off)
     feat_arcade_coop.cpp  # ENHANCEMENT: Arcade for 2 Players (1 Player / 2 Players window; Player 2 plays the partner in split screen); ARC_COOP=0 off
     feat_model_preview.cpp  # ENHANCEMENT: the Model Viewer in place of the grid on the 1 Player Character Select (Gallery's viewer); MODEL_PREVIEW=0 off
     feat_3v3.cpp  # ENHANCEMENT: 3v3 Free Battle, on by default with the two-page menu (SIX=0 or MENU_PAGES=0 off); the team size window, 3v3 Character Select, six fighters in the fight
