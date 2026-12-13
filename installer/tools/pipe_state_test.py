@@ -171,8 +171,8 @@ static void rsx_set_backend(rsx_backend* p) { (void)p; }
 static ULONGLONG GetTickCount64(void) { return 1; }
 static void d3d12_init(void) {}
 /* 8003-8007 (the present passes): what the settings read in init sets */
-static int s_ds_follow, s_grade_on, s_bloom_on;
-static float s_grade[8], s_bloom[8];
+static int s_ds_follow, s_grade_on, s_bloom_on, s_light_on;
+static float s_grade[8], s_bloom[8], s_light[8];
 /* 8001 (filtered downsample) */
 static int s_ds_mode;
 static void ds_shutdown(void) {}
