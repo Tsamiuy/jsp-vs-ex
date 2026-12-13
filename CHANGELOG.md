@@ -35,6 +35,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics:** toolkit patch 8051 (`REFRESH_MATCH=auto`), off by default; `installer/tools/refresh_pick_test.sh`. Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#311)
 - **Graphics:** toolkit patch 8061 (`ATMOS_HAZE`, `ATMOS_RAYS`, `ATMOS_DUST`, `ATMOS_SKY`, `ATMOS_LOG`), off by default; `jsp_game.cpp` `atmos_mode()` hook (fights only). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. Off by default: the default path ran in those runs; the switch itself was used in the build this comes from and was not tried again here. (#312)
 - **Game:** `jsp_pick_art.h` (the game's menu art, font and words from the player's disc copy) and `jsp_pick_skin.h` (the painter), header only; `installer/tools/pick_art_test.sh`. Tested: Host test `pick_art_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#313)
+- **Game:** `jsp_train_skin.h` (the Training menu's model and painter), header only; `installer/tools/train_skin_test.sh`. Tested: Host test `train_skin_test` passes; Built and run with the whole set on one Windows PC; host tests pass. (#314)
 
 #### Changed
 
