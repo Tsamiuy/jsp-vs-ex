@@ -14,6 +14,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 - **A smoother picture at higher resolutions.** With a resolution above the window's, the picture is now filtered down to the window instead of stretched, so edges no longer shimmer.
 - **The Training menu uses the game's own art.** The Training pause menu is drawn with the game's own panels, cursor, stars and font, read from your game.
+- **The Training and Ghost menus use the game's lettering.** Titles and rows use the game's own heavy italic letters, as the game's menus do; the Support row is now called Infinite Support.
 
 **Fixed**
 
@@ -54,6 +55,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics:** toolkit patches 8001 (`DOWNSAMPLE`, on: a filtered downsample to the window, the swap chain follows the window; `=0` as before) and 8002 (`FXK_LOG=1`, diagnostic). Tested: Built and run with the whole set on one Windows PC (Free Battle with four CPUs, Training, Ghost Training, the menus); host tests pass. (#302)
 - **Game (Training menu):** `feat_training_menu.cpp` paints the menu from the game's art (`jsp_train_skin.h`), the Battle Modes page's label in the game's font (`feat_menu_pages.cpp`), `feat_training_opts.cpp` / `jsp_game.cpp` wiring; returns in an online session. Tested: Built and run with the whole set on one Windows PC; host tests pass. (#315)
 - **Setup:** `installer/tools/support_bundle.py` carries the ghost recordings (line-checked, own size cap, never the ghost keys); `support_bundle_test.py`. Tested: Host test `support_bundle_test.py` passes. (#319)
+- **Game (Training menu):** `jsp_label_face.h` (the game's menu lettering as a font, cut from the game's own menu words at run time) and Style A in `jsp_train_skin.h`, `feat_training_menu.cpp`, `feat_training_opts.cpp` (the Support row is "Infinite Support"), `jsp_pick_art.h`; `installer/tools/label_face_test.sh`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#321)
 
 #### Fixed
 
