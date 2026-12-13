@@ -33,8 +33,14 @@ using jpart::Image;
 enum Look { CHROME_OFF, CHROME_ON, GOLD };
 
 // Un-slant (fwd false: italic -> upright) or slant (fwd true) a picture by `s` (tan of the lean). Output width w + pad, pad = |s| h + 2.
-// Upright -> italic moves the upper rows right; bilinear along the row on premultiplied values.
-inline Image shear(const Image& im, float s, bool fwd)
+// Upright -> italic moves the upper rows right; bilinear along the row on premultiplied values (sharp true: Catmull-Rom, four taps, which
+// keeps the letters' edges; the cutter measures on the bilinear picture, the letters are kept from the sharp one).
+inline void cr_weights(float t, float w[4])
+{
+    const float t2 = t * t, t3 = t2 * t;
+    w[0] = -0.5f * t3 + t2 - 0.5f * t; w[1] = 1.5f * t3 - 2.5f * t2 + 1.0f; w[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t; w[3] = 0.5f * t3 - 0.5f * t2;
+}
+inline Image shear(const Image& im, float s, bool fwd, bool sharp = false)
 {
     Image o;
     if (!im.ok()) return o;
@@ -46,14 +52,15 @@ inline Image shear(const Image& im, float s, bool fwd)
             const float sx = fwd ? float(x) - off : float(x) - float(pad) + off;
             const int ix = int(std::floor(sx)); const float f = sx - float(ix);
             float acc[4] = { 0, 0, 0, 0 };
-            for (int t = 0; t < 2; t++) {
-                const int xx = ix + t; const float wgt = t ? f : 1.0f - f;
-                if (xx < 0 || xx >= im.w || wgt <= 0) continue;
+            float cw[4] = { 0, 1.0f - f, f, 0 }; if (sharp) cr_weights(f, cw);
+            for (int t = (sharp ? -1 : 0); t < (sharp ? 3 : 2); t++) {
+                const int xx = ix + t; const float wgt = cw[t + 1];
+                if (xx < 0 || xx >= im.w || wgt == 0) continue;
                 const uint8_t* p = &im.px[(size_t(y) * im.w + xx) * 4]; const float a = p[3] / 255.0f;
                 acc[0] += p[0] * a * wgt; acc[1] += p[1] * a * wgt; acc[2] += p[2] * a * wgt; acc[3] += a * wgt;
             }
             uint8_t* q = &o.px[(size_t(y) * o.w + x) * 4];
-            if (acc[3] > 0) { for (int k = 0; k < 3; k++) q[k] = uint8_t(std::clamp(acc[k] / acc[3], 0.0f, 255.0f) + 0.5f); }
+            if (acc[3] > 0.002f) { for (int k = 0; k < 3; k++) q[k] = uint8_t(std::clamp(acc[k] / acc[3], 0.0f, 255.0f) + 0.5f); }
             q[3] = uint8_t(std::clamp(acc[3], 0.0f, 1.0f) * 255.0f + 0.5f);
         }
     }
@@ -70,7 +77,7 @@ inline bool core_px(const uint8_t* p, Look look, int th)
 struct Glyph { Image img; float cap = 0, base = 0, l = 0, w = 0; bool patched = false; };
 struct Cut { float slant = 0; int th = 0; std::vector<std::pair<int, int>> runs; };   // runs: [x0, x1) of each letter in the upright picture
 
-inline bool narrow_ok(char c) { return std::string("iljtfrI1-.!'").find(c) != std::string::npos; }
+inline bool narrow_ok(char c) { return std::string("iljtfrI1-.!'():").find(c) != std::string::npos; }
 inline bool wide_ok(char c) { return std::string("mwMW").find(c) != std::string::npos; }
 inline std::string letters(const std::string& t) { std::string s; for (char c : t) if (c != ' ') s += c; return s; }
 
@@ -139,6 +146,7 @@ struct Face {
     float slant = 0.3f, track = 0.08f, space = 0.45f, cap = 0;   // track / space: in caps
     std::map<char, Glyph> g;
     int sources = 0, tried = 0;
+    std::string lent;   // the letters taken from the donor face
     std::vector<std::string> log;
     bool ok() const { return sources > 0; }
     bool has(char c) const { const auto it = g.find(c); return it != g.end() && !it->second.patched; }
@@ -164,7 +172,7 @@ inline bool add_source(Face& f, const std::string& name, const Image& im, const 
         if (!got) f.log.push_back(name + ": the pinned cut no longer fits");
     }
     if (!got) got = auto_cut(im, f.look, text, c);
-    if (!got) { f.log.push_back(name + ": not cut"); return false; }
+    if (!got) { if (name.size() < 3 || name[2] != ':') f.log.push_back(name + ": not cut"); return false; }   // another language's picture ("FR:...") is an extra: a miss is not reported
     const Image up = shear(im, c.slant, false);
     const std::string ch = letters(text);
     const std::vector<std::pair<int, int>>& r = c.runs;
@@ -195,11 +203,13 @@ inline bool add_source(Face& f, const std::string& name, const Image& im, const 
     std::vector<int> bounds; bounds.push_back(std::max(0, r[0].first - 6));
     for (size_t i = 0; i + 1 < r.size(); i++) bounds.push_back((r[i].second + r[i + 1].first) / 2);
     bounds.push_back(std::min(up.w, r.back().second + 6));
+    const Image ups = shear(im, c.slant, false, true);   // the same picture, un-slanted with the sharp kernel: the letters are kept from it
     for (size_t i = 0; i < ch.size(); i++) {
+        if (static_cast<unsigned char>(ch[i]) < 32) continue;   // a letter with an accent: counted, not kept
         if (f.g.count(ch[i]) && !f.g[ch[i]].patched) continue;
         Glyph gl; gl.cap = cap; gl.base = base; gl.l = float(r[i].first - bounds[i]); gl.w = float(r[i].second - r[i].first);
-        gl.img.w = bounds[i + 1] - bounds[i]; gl.img.h = up.h; gl.img.px.resize(size_t(gl.img.w) * gl.img.h * 4);
-        for (int y = 0; y < up.h; y++) std::copy_n(&up.px[(size_t(y) * up.w + bounds[i]) * 4], size_t(gl.img.w) * 4, &gl.img.px[size_t(y) * gl.img.w * 4]);
+        gl.img.w = bounds[i + 1] - bounds[i]; gl.img.h = ups.h; gl.img.px.resize(size_t(gl.img.w) * gl.img.h * 4);
+        for (int y = 0; y < ups.h; y++) std::copy_n(&ups.px[(size_t(y) * ups.w + bounds[i]) * 4], size_t(gl.img.w) * 4, &gl.img.px[size_t(y) * gl.img.w * 4]);
         f.g[ch[i]] = std::move(gl);
     }
     for (size_t i = 0; i + 1 < r.size(); i++) tracks.push_back(float(r[i + 1].first - r[i].second) / cap);
@@ -266,27 +276,79 @@ inline Glyph patch(const jpart::Font& font, char ch, Look look, float cap)
     return gl;
 }
 
-// Builds a face from its source pictures (name, text); `font` patches the printable ASCII letters the sources do not have.
-inline Face build(Look look, const std::vector<jpart::LabelSrc>& src, const jpart::Font* font)
+// Builds a face from its source pictures (name, text). A letter the sources do not have is taken from `donor` (the same lettering cut
+// from the game's other row size: its own cap height travels with it, so it is set at the right size); only what neither has is patched
+// from `font` (the printable ASCII letters).
+inline void finish_face(Face& f, std::vector<float>& slants, std::vector<float>& tracks, std::vector<float>& spaces, std::vector<float>& caps)
 {
-    Face f; f.look = look;
-    std::vector<float> slants, tracks, spaces, caps;
-    for (const jpart::LabelSrc& s : src) add_source(f, s.name, s.img, s.text, slants, tracks, spaces, caps);
     if (!slants.empty()) f.slant = median(slants);
     if (!tracks.empty()) f.track = std::clamp(median(tracks), 0.0f, 0.3f);
     if (!spaces.empty()) f.space = std::clamp(median(spaces), 0.32f, 0.8f);
     f.cap = caps.empty() ? 28.0f : median(caps);
+}
+inline void lend(Face& f, const Face& donor)
+{
+    if (!f.ok()) return;
+    for (const auto& kv : donor.g) if (!kv.second.patched && !f.has(kv.first)) { f.g[kv.first] = kv.second; f.lent += kv.first; }
+}
+inline void patch_rest(Face& f, const jpart::Font* font);
+inline Face build(Look look, const std::vector<jpart::LabelSrc>& src, const jpart::Font* font, bool patch_now = true)
+{
+    Face f; f.look = look;
+    std::vector<float> slants, tracks, spaces, caps;
+    for (const jpart::LabelSrc& s : src) add_source(f, s.name, s.img, s.text, slants, tracks, spaces, caps);
+    finish_face(f, slants, tracks, spaces, caps);
+    if (patch_now) patch_rest(f, font);
+    return f;
+}
+inline void patch_rest(Face& f, const jpart::Font* font)
+{
+    const Look look = f.look;
     if (font && font->ok() && f.ok())
         for (int c = 33; c < 127; c++) if (!f.g.count(char(c)) && font->g[c - 32].ok) {
             Glyph p = patch(*font, char(c), look, f.cap);
             if (p.img.ok() && p.cap > 0) f.g[char(c)] = std::move(p);   // review M3: never a zero-cap glyph (render divides by it)
         }
+}
+// A slash in the face's own stroke: none of the game's menu pictures shows one, and the font's thin slash looks foreign between the heavy
+// letters ("Camera / HUD"). The face's plain bar (I, else l) leaned over further; marked lent, not patched.
+inline void make_slash(Face& f)
+{
+    if (!f.ok() || f.g.count('/')) return;
+    const char src = f.has('I') ? 'I' : f.has('l') ? 'l' : 0;
+    if (!src) return;
+    const Glyph& b = f.g[src];
+    if (!b.img.ok() || b.cap <= 0) return;
+    const float e = 0.42f;
+    Glyph g; g.cap = b.cap; g.base = b.base;
+    g.img = shear(b.img, e, true, true);
+    g.l = b.l + e * (float(b.img.h - 1) - b.base); g.w = b.w + e * b.cap;
+    f.g['/'] = std::move(g); f.lent += '/';
+}
+// The same letters in the titles' colours (yellow at the top to orange at the foot, a dark warm rim): a chrome face recoloured, for a
+// title that needs letters the game's gold title pictures never show (U, R, H). The letter shapes are the game's own.
+inline Face gilded(const Face& chrome)
+{
+    Face f = chrome; f.look = GOLD;
+    for (auto& kv : f.g) {
+        Glyph& g = kv.second; if (!g.img.ok() || g.cap <= 0) continue;
+        const float top = g.base - g.cap + 1;
+        for (int y = 0; y < g.img.h; y++) {
+            const float t = std::clamp((float(y) - top) / g.cap, 0.0f, 1.0f), cl = 251.0f + (189.0f - 251.0f) * t;   // the chrome fill at this height
+            const float gr = 255.0f + (250.0f - 255.0f) * t, gg = 222.0f + (112.0f - 222.0f) * t, gb = 30.0f + (0.0f - 30.0f) * t;
+            for (int x = 0; x < g.img.w; x++) {
+                uint8_t* p = &g.img.px[(size_t(y) * g.img.w + x) * 4];
+                const float k = std::clamp(float(std::max(p[0], std::max(p[1], p[2]))) / cl, 0.0f, 1.0f);
+                p[0] = uint8_t(gr * k + 44.0f * (1 - k) + 0.5f); p[1] = uint8_t(gg * k + 14.0f * (1 - k) + 0.5f); p[2] = uint8_t(gb * k + 0.5f);
+            }
+        }
+    }
     return f;
 }
 
 // A set line: the picture (slanted), its base line row and the x of the first letter's foot at the base line (place the picture at
 // (x - left, base_y - base)).
-struct Label { Image img; float base = 0, left = 0, width = 0; bool ok() const { return img.ok(); } };
+struct Label { Image img; float base = 0, left = 0, width = 0; int px = 1; bool ok() const { return img.ok(); } };   // px: pixels per layout unit of img
 inline float advance(const Face& f, const std::string& s, float cap)
 {
     float x = 0; bool first = true;
@@ -298,52 +360,95 @@ inline float advance(const Face& f, const std::string& s, float cap)
     }
     return x;
 }
-// `s` at capital height `cap` (layout pixels). Empty when the face is not there (the caller writes SpFt instead: never a blank row).
-inline Label render(const Face& f, const std::string& s, float cap)
+// One letter picture scaled onto a premultiplied float canvas (Catmull-Rom on premultiplied values when it grows or nearly keeps its
+// size; bilinear when it shrinks a lot). Outside the picture is clear.
+inline void put_sharp(jpskin::Canvas& c, const Image& im, float dx, float dy, float dw, float dh)
+{
+    if (!im.ok() || dw <= 0 || dh <= 0) return;
+    if (dw < im.w * 0.75f) { c.image(im, dx, dy, dw, dh, 1.0f); return; }
+    const int x0 = std::max(0, int(std::floor(dx))), x1 = std::min(c.w, int(std::ceil(dx + dw)));
+    const int y0 = std::max(0, int(std::floor(dy))), y1 = std::min(c.h, int(std::ceil(dy + dh)));
+    std::vector<float> pm(size_t(im.w) * im.h * 4);
+    for (size_t i = 0; i < size_t(im.w) * im.h; i++) { const float a = im.px[i * 4 + 3] / 255.0f; for (int k = 0; k < 3; k++) pm[i * 4 + k] = im.px[i * 4 + k] / 255.0f * a; pm[i * 4 + 3] = a; }
+    for (int y = y0; y < y1; y++) {
+        const float v = (y + 0.5f - dy) / dh * im.h - 0.5f; const int iy = int(std::floor(v)); float wy[4]; cr_weights(v - iy, wy);
+        for (int x = x0; x < x1; x++) {
+            const float u = (x + 0.5f - dx) / dw * im.w - 0.5f; const int ix = int(std::floor(u)); float wx[4]; cr_weights(u - ix, wx);
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int j = 0; j < 4; j++) {
+                const int yy = iy - 1 + j; if (yy < 0 || yy >= im.h) continue;
+                for (int i = 0; i < 4; i++) {
+                    const int xx = ix - 1 + i; if (xx < 0 || xx >= im.w) continue;
+                    const float w = wx[i] * wy[j]; const float* q = &pm[(size_t(yy) * im.w + xx) * 4];
+                    acc[0] += q[0] * w; acc[1] += q[1] * w; acc[2] += q[2] * w; acc[3] += q[3] * w;
+                }
+            }
+            const float a = std::clamp(acc[3], 0.0f, 1.0f);
+            if (a <= 0.002f) continue;
+            c.over(x, y, std::clamp(acc[0], 0.0f, a), std::clamp(acc[1], 0.0f, a), std::clamp(acc[2], 0.0f, a), a);
+        }
+    }
+}
+// `s` at capital height `cap` (layout units), set at `px` pixels per layout unit (the picture is px times as large; base, left and width
+// stay layout units: place it at (x - left, base_y - base) with its size divided by px). Each letter is scaled once, from the game's
+// picture to its final size, then the line is slanted. Empty when the face is not there (the caller writes SpFt instead: never a blank row).
+inline Label render(const Face& f, const std::string& s, float cap, int px = 1)
 {
     Label L;
     if (!f.ok() || s.empty() || cap < 2) return L;
-    const float m = cap * 0.6f, w = advance(f, s, cap);
-    const int H = int(std::ceil(cap * 2.0f)), W = int(std::ceil(w + 2 * m));
-    const float base = std::round(cap * 1.45f);
+    px = std::clamp(px, 1, 4);
+    const float pc = cap * float(px);   // the capital height in pixels
+    const float m = pc * 0.6f, w = advance(f, s, pc);
+    const int H = int(std::ceil(pc * 2.0f)), W = int(std::ceil(w + 2 * m));
+    const float base = std::round(pc * 1.45f);
     jpskin::Canvas c; c.make(W, H);
     float x = m; bool first = true;
     for (char ch : s) {
-        if (ch == ' ') { x += f.space * cap; continue; }
+        if (ch == ' ') { x += f.space * pc; continue; }
         const auto it = f.g.find(ch); if (it == f.g.end() || it->second.cap <= 0 || !it->second.img.ok()) continue;
-        const Glyph& g = it->second; const float k = cap / g.cap;
-        if (!first) x += f.track * cap;
-        c.image(g.img, x - g.l * k, base - g.base * k, g.img.w * k, g.img.h * k, 1.0f);
+        const Glyph& g = it->second; const float k = pc / g.cap;
+        if (!first) x += f.track * pc;
+        put_sharp(c, g.img, x - g.l * k, base - g.base * k, g.img.w * k, g.img.h * k);
         x += g.w * k; first = false;
     }
     Image up; up.w = c.w; up.h = c.h; c.straight(up.px);
-    L.img = shear(up, f.slant, true);
-    L.base = base; L.left = m + f.slant * float(H - 1 - base); L.width = w;
+    L.img = shear(up, f.slant, true, true);
+    L.px = px; L.base = base / px; L.left = (m + f.slant * float(H - 1 - base)) / px; L.width = w / px;
     return L;
 }
 // render() fitted into `maxw` (the cap shrinks, never below 70 %)
-inline Label render_fit(const Face& f, const std::string& s, float cap, float maxw)
+inline Label render_fit(const Face& f, const std::string& s, float cap, float maxw, int px = 1)
 {
     const float w = advance(f, s, cap);
     if (w > maxw && w > 0) cap = std::max(cap * 0.7f, cap * maxw / w);
-    return render(f, s, cap);
+    return render(f, s, cap, px);
 }
 
 struct Faces {
-    Face off, on, gold;
+    Face off, on, gold;      // the sub-list rows (plain / selected) and the screen titles
+    Face big_off, big_on;    // the Main Menu's own rows (larger, heavier letters): the rows the port adds to that menu
+    Face title;              // the row lettering in the titles' colours: a title the gold face has no letters for
     std::string summary() const
     {
         auto one = [](const char* n, const Face& f) {
-            std::string have; for (const auto& kv : f.g) if (!kv.second.patched) have += kv.first;
-            return std::string(n) + " " + std::to_string(f.sources) + "/" + std::to_string(f.tried) + " sources (" + have + ")";
+            std::string have; for (const auto& kv : f.g) if (!kv.second.patched && f.lent.find(kv.first) == std::string::npos) have += kv.first;
+            return std::string(n) + " " + std::to_string(f.sources) + "/" + std::to_string(f.tried) + " sources (" + have + (f.lent.empty() ? "" : " + lent " + f.lent) + ")";
         };
-        return one("chrome", off) + ", " + one("chrome on", on) + ", " + one("gold", gold);
+        return one("chrome", off) + ", " + one("chrome on", on) + ", " + one("rows", big_off) + ", " + one("rows on", big_on) + ", " + one("gold", gold);
     }
+    // the face a title is set in: gold when it has every letter, else the row lettering in the titles' colours
+    const Face& title_for(const std::string& s) const { return (gold.ok() && gold.patched_in(s).empty()) || !title.ok() ? gold : title; }
 };
 inline Faces build_all(const jpart::MenuA& m, const jpart::Font* font)
 {
     Faces F;
-    F.off = build(CHROME_OFF, m.chrome_off, font); F.on = build(CHROME_ON, m.chrome_on, font); F.gold = build(GOLD, m.gold, font);
+    F.off = build(CHROME_OFF, m.chrome_off, font, false); F.on = build(CHROME_ON, m.chrome_on, font, false);
+    F.big_off = build(CHROME_OFF, m.big_off, font, false); F.big_on = build(CHROME_ON, m.big_on, font, false);
+    const Face off0 = F.off, on0 = F.on;
+    lend(F.off, F.big_off); lend(F.on, F.big_on); lend(F.big_off, off0); lend(F.big_on, on0);
+    for (Face* f : { &F.off, &F.on, &F.big_off, &F.big_on }) { make_slash(*f); patch_rest(*f, font); }
+    F.gold = build(GOLD, m.gold, font);
+    F.title = gilded(F.big_off.ok() ? F.big_off : F.off);
     return F;
 }
 

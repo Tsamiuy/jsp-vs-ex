@@ -22,6 +22,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **The Training and Ghost menus use the game's lettering.** Titles and rows use the game's own heavy italic letters, as the game's menus do; the Support row is now called Infinite Support.
 - **Ghost recording asks first.** Record my fights shows what it records and only starts after you agree.
 - **Faster on laptops with performance and efficiency cores.** On such CPUs Windows could slow the game's busy threads down; they now keep full speed.
+- **The Training pause menu looks more like the game's own menus.** Each category of the Training menu has its own colour and title, a help line explains the selected row, the selected row burns with the main menu's flame and the window is larger. It stays sharp at any game resolution, and its letters come from the game itself in every language.
 
 **Fixed**
 
@@ -75,6 +76,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Game (Training menu):** `jsp_label_face.h` (the game's menu lettering as a font, cut from the game's own menu words at run time) and Style A in `jsp_train_skin.h`, `feat_training_menu.cpp`, `feat_training_opts.cpp` (the Support row is "Infinite Support"), `jsp_pick_art.h`; `installer/tools/label_face_test.sh`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#321)
 - **Game (Training):** `installer/tools/ghost_build.py` sequence layer (n-gram after a hit, chosen by a `ghost_eval.py` sweep), `feat_ghost_training.cpp` and `jsp_ghost*.h/.cpp` round 2 (consent row), `jsp_unlock.cpp` hook chain; `ghost_build_test.py`, `save_hook_chain_guard_test.py`. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#322)
 - **Game:** `installer/port/jsp/main.cpp`: frame clock thread above normal, process EcoQoS off (`HOST_PRIO=0` off), `[host]` and `[cpu]` log lines. Tested: Host tests pass; built and run with the whole set on one Windows PC. (#333)
+- **Game (Training menu):** `jsp_train_skin.h`, `feat_training_menu.cpp`, `jsp_label_face.h`, `jsp_pick_art.h`, `jsp_pick_skin.h`: the Style A menu is painted for the output's size (`RES_SCALE`, `TRAIN_MENU_SCALE`) as kept sprites, first page when the fight begins; letters from the game's other language packs; a strip colour and title per category, help lines, the main menu's burning flame on the selected row (`TRAIN_MENU_FLAME=0`: the still flame), a larger right panel; the slash in the face's own stroke; the pause panel's hide box covers the wider French panel. Tested (one Windows PC, scripted runs at 1x and 4x, English, French and Spanish): pass; `train_skin_test` passes. (#334)
 
 #### Fixed
 

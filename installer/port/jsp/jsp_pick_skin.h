@@ -24,11 +24,13 @@ namespace jpskin {
 using jpart::Image;
 enum Mode { OVER, GLOW };   // GLOW: an additive picture (black = nothing) drawn as light over the frame
 
-// Premultiplied float RGBA picture.
+// Premultiplied float RGBA picture. w x h are its pixels. `s` is how many pixels one layout unit is (1 unless the painter asked for a
+// sharper picture with make(W, H, S)): fill, hgrad, image and text take layout coordinates and draw s times as large, so a picture
+// painted for a large window is set at that size instead of being stretched afterwards. over() and c[] are pixels.
 struct Canvas {
-    int w = 0, h = 0;
+    int w = 0, h = 0, s = 1;
     std::vector<float> c;
-    void make(int W, int H) { w = std::max(W, 1); h = std::max(H, 1); c.assign(size_t(w) * size_t(h) * 4, 0.0f); }
+    void make(int W, int H, int S = 1) { s = std::clamp(S, 1, 4); w = std::max(W, 1) * s; h = std::max(H, 1) * s; c.assign(size_t(w) * size_t(h) * 4, 0.0f); }
     void over(int x, int y, float r, float g, float b, float a)   // premultiplied source
     {
         if (x < 0 || y < 0 || x >= w || y >= h || a <= 0.0f) return;
@@ -38,12 +40,14 @@ struct Canvas {
     }
     void fill(float x, float y, float W, float H, uint8_t r, uint8_t g, uint8_t b, float a)
     {
+        x *= s; y *= s; W *= s; H *= s;
         for (int yy = int(std::floor(y)); yy < int(std::ceil(y + H)); yy++)
             for (int xx = int(std::floor(x)); xx < int(std::ceil(x + W)); xx++) over(xx, yy, r / 255.0f * a, g / 255.0f * a, b / 255.0f * a, a);
     }
     // a horizontal gradient of one colour, alpha a0 at the left to a1 at the right
     void hgrad(float x, float y, float W, float H, uint8_t r, uint8_t g, uint8_t b, float a0, float a1)
     {
+        x *= s; y *= s; W *= s; H *= s;
         for (int xx = int(x); xx < int(x + W); xx++) {
             const float t = W > 1 ? (xx - x) / (W - 1) : 0.0f, a = a0 + (a1 - a0) * t;
             for (int yy = int(y); yy < int(y + H); yy++) over(xx, yy, r / 255.0f * a, g / 255.0f * a, b / 255.0f * a, a);
@@ -53,25 +57,32 @@ struct Canvas {
     void image(const Image& im, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, float alpha, Mode mode = OVER,
                float tr = 1, float tg = 1, float tb = 1)
     {
+        dx *= s; dy *= s; dw *= s; dh *= s;
         if (!im.ok() || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || alpha <= 0) return;
         const int x0 = std::max(0, int(std::floor(dx))), x1 = std::min(w, int(std::ceil(dx + dw)));
         const int y0 = std::max(0, int(std::floor(dy))), y1 = std::min(h, int(std::ceil(dy + dh)));
-        auto px = [&im](int x, int y) { return &im.px[(size_t(y) * im.w + x) * 4]; };
         const float lo_x = sx, hi_x = sx + sw - 1, lo_y = sy, hi_y = sy + sh - 1;
+        const float i255 = 1.0f / 255.0f, i255sq = i255 * i255;
         for (int y = y0; y < y1; y++) {
             const float v = std::clamp(sy + (y + 0.5f - dy) / dh * sh - 0.5f, lo_y, hi_y);
             const int iy = std::min(int(v), im.h - 1), jy = std::min(iy + 1, std::min(int(hi_y), im.h - 1)); const float fy = v - iy;
-            for (int x = x0; x < x1; x++) {
+            const uint8_t *r0 = &im.px[size_t(iy) * im.w * 4], *r1 = &im.px[size_t(jy) * im.w * 4];
+            float* d = &c[(size_t(y) * w + x0) * 4];
+            for (int x = x0; x < x1; x++, d += 4) {
                 const float u = std::clamp(sx + (x + 0.5f - dx) / dw * sw - 0.5f, lo_x, hi_x);
                 const int ix = std::min(int(u), im.w - 1), jx = std::min(ix + 1, std::min(int(hi_x), im.w - 1)); const float fx = u - ix;
-                float s[4];
-                for (int k = 0; k < 4; k++) {   // bilinear on premultiplied values
-                    auto pm = [k](const uint8_t* p) { return k == 3 ? p[3] / 255.0f : p[k] / 255.0f * (p[3] / 255.0f); };
-                    const float a = pm(px(ix, iy)) * (1 - fx) + pm(px(jx, iy)) * fx, b = pm(px(ix, jy)) * (1 - fx) + pm(px(jx, jy)) * fx;
-                    s[k] = a * (1 - fy) + b * fy;
-                }
-                if (mode == GLOW) { s[3] = std::max(s[0], std::max(s[1], s[2])); }
-                over(x, y, s[0] * tr * alpha, s[1] * tg * alpha, s[2] * tb * alpha, s[3] * alpha);
+                const uint8_t *p00 = r0 + size_t(ix) * 4, *p10 = r0 + size_t(jx) * 4, *p01 = r1 + size_t(ix) * 4, *p11 = r1 + size_t(jx) * 4;
+                // bilinear on premultiplied values: each texel's weight times its alpha
+                const float w00 = (1 - fx) * (1 - fy) * p00[3], w10 = fx * (1 - fy) * p10[3], w01 = (1 - fx) * fy * p01[3], w11 = fx * fy * p11[3];
+                float sa = (w00 + w10 + w01 + w11) * i255;
+                if (sa <= 0.0f) continue;
+                const float sr = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * i255sq, sg = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * i255sq,
+                            sb = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * i255sq;
+                if (mode == GLOW) sa = std::max(sr, std::max(sg, sb));
+                const float a = sa * alpha;
+                if (a <= 0.0f) continue;
+                const float k = 1.0f - std::min(a, 1.0f);
+                d[0] = sr * tr * alpha + d[0] * k; d[1] = sg * tg * alpha + d[1] * k; d[2] = sb * tb * alpha + d[2] * k; d[3] = std::min(a, 1.0f) + d[3] * k;
             }
         }
     }
@@ -92,10 +103,13 @@ struct Canvas {
     }
     void straight(std::vector<uint8_t>& out) const
     {
-        out.resize(size_t(w) * size_t(h) * 4);
-        for (size_t i = 0; i < size_t(w) * size_t(h); i++) {
+        const size_t n = size_t(w) * size_t(h);
+        out.assign(n * 4, 0);
+        for (size_t i = 0; i < n; i++) {
             const float a = c[i * 4 + 3];
-            for (int k = 0; k < 3; k++) out[i * 4 + k] = uint8_t(std::clamp(a > 0 ? c[i * 4 + k] / a : 0.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
+            if (a <= 0.0f) continue;   // clear: stays 0, 0, 0, 0
+            const float inv = 255.0f / a;
+            for (int k = 0; k < 3; k++) out[i * 4 + k] = uint8_t(std::clamp(c[i * 4 + k] * inv, 0.0f, 255.0f) + 0.5f);
             out[i * 4 + 3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
         }
     }
