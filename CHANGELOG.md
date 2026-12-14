@@ -4,6 +4,8 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### For players
 
 **New**
