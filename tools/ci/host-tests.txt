@@ -76,6 +76,7 @@ posix   | installer/tools/host_abort_test.sh
 posix   | installer/tools/net_debug_gate_test.sh
 posix   | installer/tools/net_team_rule_test.sh
 posix   | installer/tools/mods_overlay_test.sh {toolkit}
+posix   | installer/tools/sound_preload_test.sh {toolkit}
 windows | installer/tools/launcher_settings_test.py {launcher} {fake_tool} {scratch}
 windows | installer/tools/script_paths_test.py {fake_tool} {scratch}
 # toolkit patch 7928 on the game's own platform (Winsock): the same test_sys_net.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
@@ -140,6 +141,7 @@ exclude | installer/tools/host_abort_test.cpp | compiled and run by host_abort_t
 exclude | installer/tools/net_debug_gate_test.cpp | compiled and run by net_debug_gate_test.sh
 exclude | installer/tools/net_team_rule_test.cpp | compiled and run by net_team_rule_test.sh
 exclude | installer/tools/mods_overlay_test.cpp | compiled and run by mods_overlay_test.sh
+exclude | installer/tools/sound_preload_test.cpp | compiled and run by sound_preload_test.sh
 exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0.15 port: standalone C harnesses for patches that are not in the build, no runner
 exclude | installer/tools/present_pass_test.c | compiled and run by present_pass_test.py
 exclude | installer/tools/refresh_pick_test.c | compiled and run by refresh_pick_test.sh

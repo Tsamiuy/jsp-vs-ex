@@ -68,6 +68,8 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
 
 extern "C" {
+void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
+void jsp_sound_preload_fight_start(void);    // jsp_sound_preload.cpp: each session start, how much is still in RAM; the rest read again
 int jsp_online_repsn_identity(char* server, int sn, char* name, int nn, char* comm, int cn, int* report_rtt);   // jsp_online.cpp: repsn.ini even with enabled=0
 int jsp_online_source(void);   // jsp_online.cpp: where the game's own online came from (jpno::OnlineSource)
 extern int (*jsp_session_text_hook)(const char* key, char* out, int n);   // jsp_settings.cpp
@@ -1300,6 +1302,7 @@ void start_session(ppu_context* c)
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
     cri_lock_start();
+    jsp_sound_preload_fight_start();   // FIX (sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
 }
 
@@ -1765,6 +1768,7 @@ extern "C" void jsp_net_game_install(void)
     uint32_t net_build = 0;
     if (!jsp_mods_net_build(build_id(), &net_build)) { std::fprintf(stderr, "[net] rollback refused: %s: off\n", jmods::kModsNotAsListed); return; }
     g_net_build = net_build;
+    jsp_sound_preload_install();   // FIX (sound-barrier hitches): before the guest opens the sound archive
     {   // ENHANCEMENT (rollback bench): no socket, no handshake; armed at once, the first fight tick starts the local stress session (start_bench)
         char bb[8] = {};
         if (jsp_setting_get(jpno::kKeyBench, bb, sizeof bb) && jpno::flag_on(bb)) {
