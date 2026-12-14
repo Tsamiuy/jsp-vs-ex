@@ -203,6 +203,8 @@ __pycache__/
 !/installer/tools/train_skin_test.cpp
 !/installer/tools/pick_art_test.sh
 !/installer/tools/pick_art_test.cpp
+!/installer/tools/ui_skin_test.sh
+!/installer/tools/ui_skin_test.cpp
 !/installer/tools/refresh_pick_test.sh
 !/installer/tools/refresh_pick_test.c
 !/installer/tools/present_pass_test.c
