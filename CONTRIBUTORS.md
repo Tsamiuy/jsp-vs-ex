@@ -40,7 +40,7 @@ Keep the list to names or handles you are happy to have public.
 Updated by the contributors workflow from merged pull requests in this repository (it started on 2026-11-04; earlier work is in the lines above). Do not edit by hand.
 
 <!-- contributors:start -->
-- [Tsamiuy](https://github.com/Tsamiuy): 143 merged pull requests, most recent #339, #338, #337
+- [Tsamiuy](https://github.com/Tsamiuy): 145 merged pull requests, most recent #343, #341, #339
 - [undecuple](https://github.com/undecuple): 120 merged pull requests, most recent #282, #280, #279
 <!-- contributors:end -->
 
