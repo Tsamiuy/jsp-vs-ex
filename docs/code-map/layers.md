@@ -152,6 +152,7 @@ Menus and settings
 
 | File | Purpose |
 |---|---|
+| `jsp_port_menu_model.h` | Pure: the Port Settings page's state machine (`jpm::Menu`) and its two OS-side interfaces (`jpm::Backend`, `jpm::SettingsIO`), moved out of `jsp_port_menu.cpp` unchanged; no guest memory, drawing or OS calls; host tests `port_menu_test.sh`, `net_online_test.sh` |
 | `jsp_port_menu.cpp` | The in-game Port Settings page (US 1.00 only, checked at `0x001E71C0`); wraps `0x001E0830` (build Options) and `0x001E7238` (panel update); sets `g_port_menu_six_rows` for the instruction patch |
 | `jsp_settings.cpp`, `jsp_settings.h` | Settings file read and atomic write, live values (`jsp_setting_get`), change counter; the rollback session layer sits on top |
 | `feat_menu_pages.cpp` | Two-page main menu (on by default, `MENU_PAGES=0` off) |
@@ -290,7 +291,7 @@ the GCM default command buffer HLE (`:709`), `ppu_sysprx_register`, `ppu_fs_regi
 | 6 | `jsp_register_game_overrides` | `jsp_game.cpp:4553` | `g_spu_put_hook_img`, `g_tex_patch_hook`, `g_ppu_icall_hook`, `g_rsx_*`, `g_cellpad_*`, `g_pad_*` |
 | 7 | `jsp_register_unlock_overrides` | `jsp_unlock.cpp:155` | wraps `0x0014E898` (opt-in) |
 | 8 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
-| 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:1190` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
+| 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
 | 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
 | 11 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
 | 12 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
@@ -312,7 +313,7 @@ Lift-time hooks, baked into L5 by `step_lift`:
 | `jsp_rollback_clock_turbo` | `jsp_stepper.cpp:546`, called at `main.cpp:242` | every frame-clock pass; replay speed-up while rollback runs |
 | Guest vblank / flip callbacks | `g_ps3_guest_caller`, `main.cpp:515`, `:716` | the runtime calls the handlers the game registered |
 | Finished-frame hooks | set in `jsp_game.cpp:4569-4584` | called by the D3D12 backend before present (patches 2509-2511, 2920) |
-| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:350-367` | redrawn on change, blended at present (2517) |
+| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:366-380` | redrawn on change, blended at present (2517) |
 | Pad filters | `jsp_game.cpp` `game_pad_filter`, `jsp_port_menu.cpp`, `jsp_fight_hash.cpp` | once per pad read (6500, 6501) |
 | Indirect-call hook | `training_icall`, `jsp_game.cpp:2686` | every guest indirect call (0500) |
 | Rollback tick | `0x0014EA68` (fight hash), `0x00642C3C` BeginFrame (session) | per simulation tick, rollback only |

@@ -13,7 +13,8 @@ and the glue refuses to start on another build (it reads the instruction it need
 | Present-time overlay: a CPU-drawn RGBA layer blended onto the back buffer, closed (one flag test per frame) unless a page is open | toolkit patch 2517 |
 | Label switch as a bit mask gated on the open panel; the "Port Settings" label | toolkit patch 2518 |
 | Pad hooks the page reads and swallows input through | toolkit patch 6501 (already in the series) |
-| The page: state machine, the two hooks on the game's functions, drawing | `installer/port/jsp/jsp_port_menu.cpp`, API in `jsp_overlay_api.h` |
+| The page: state machine (pure, no OS calls) | `installer/port/jsp/jsp_port_menu_model.h` |
+| The page: the two hooks on the game's functions, drawing | `installer/port/jsp/jsp_port_menu.cpp`, API in `jsp_overlay_api.h` |
 | Online page text and the writer behind it | `jsp_online_describe`, `jsp_online_edit_*` in `installer/port/jsp/jsp_online.cpp` |
 | The game's own row count (`li r25,5` at 0x001E71C0 becomes 6 behind a switch) | the lifter's `--insn-patches` (upstream ps3recomp v0.19.0 has it), file `installer/port/jsp/lift_insn_patches.json`, passed by `firstrun.py` for the US build |
 | Label and glyph art, drawn from Fira Sans Heavy Italic (SIL OFL 1.1) when the installer is built; nothing from the game | `installer/tools/menu_label_art.py`, `menu_font_art.py`, copied next to the exe by `firstrun.py` |
