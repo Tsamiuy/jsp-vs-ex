@@ -1,6 +1,6 @@
 # Toolkit patch map
 
-Every patch in `installer/port/patches/` on `main` (189), with the toolkit files it touches, its area, the environment switches it
+Every patch in `installer/port/patches/` on `main` (190), with the toolkit files it touches, its area, the environment switches it
 reads and the glue that calls into it. What each patch does, in one line, is in
 [`installer/port/patches/INDEX.md`](../../installer/port/patches/INDEX.md); the patch file's own header has the details.
 Conventions: [README.md](README.md#how-to-read-it).
@@ -27,7 +27,7 @@ The first digit is the group, the last three digits the line: x001-x499 fix, x50
 | 2 | GCM/D3D12 | 2001-2072 renderer fixes (2071 full shader cache keeps the newest, 2072 async jobs own their shader bytes), 2500-2520 display options and port UI hooks (2519 sharpening, 2520 texture filtering), 2900-2990 performance experiments and diagnostics (2921 thread priority, 2922 pipeline counts, 2947 texture checksum) | 102 |
 | 3 | audio | 3001, 3004 cellAudio; 3002, 3003 cellVdec (video decode); 3005 tick-locked cellAudio and 3006 guest clock shift (both for rollback matches); 3900 audio diagnostic | 7 |
 | 6 | runtime/HLE/pad | 6001-6019 fixes (PPU, HLE, fs, pad scripting, GCM timing, lv2 usleep, lifter hooks, NP); 6500-6504 input and fs features (6504 port path resolver) | 20 |
-| 7 | (not declared in the index header) | 7904-7923, 7927, 7928, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 36 |
+| 7 | (not declared in the index header) | 7904-7923, 7927, 7928, 7936, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), np_psnr remapped P2P port and relay by server capability (7936), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 37 |
 | 8 | (not declared in the index header) | 8001-8061, all on the fix line by number, for the picture and its pacing: filtered downsample (8001, on), colour grade (8003), bloom (8004), lighting (8005), HDR10 (8007), glow sub-taps (8008), cel shading (8011, 8012), effect layers and shadows (8021, 8022), present pacing (8031, off unless `PACE=1`), stutter log (8041), fullscreen refresh match (8051), atmosphere (8061), a frame held for its shader builds on a scene never drawn on this PC (8071, on; applied last because it sits on the renderer patches before it); 8002 and 8006 are logs. All off by default except 8001 and 8071 | 17 |
 
 ```mermaid
@@ -42,7 +42,7 @@ flowchart LR
     P3["3001-3006 fix<br/>3900 experiment"]
     P60["6001-6019 fix"]
     P65["6500-6503 feature"]
-    P79["7904-7923, 7927, 7928 experiment"]
+    P79["7904-7923, 7927, 7928, 7936 experiment"]
   end
   PPU["PPU, HLE, lifter"] --- P0 & P60 & P79
   THR["threads, lv2 sync, fibers"] --- P0 & P60 & P79
@@ -251,6 +251,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:654 (regs_save / regs_restore) |
 | 7927 | experiment | libs/video/cellGcmSys.c | rollback: lost flip write-off | GCM_TEST_LOSE_FLIP | cellGcm_flip_write_off_lost: jsp_stepper.cpp:44, called at :523 (the rule in jsp_stall_rule.h) |
 | 7928 | experiment | libs/network/sysNet.c, libs/network/sysNet.h, libs/network/tests/test_sys_net.c | net (sys_net abort, per-thread errno) |  | none (the game's own `sys_net_abort_socket` import; tested by installer/tools/sys_net_test.sh) |
+| 7936 | experiment | libs/network/np_psnr.c, libs/network/np_psnr.h, libs/network/sceNpMatching2.c, libs/network/sysNet.c, libs/network/tests/test_np_matching2.c, libs/network/tests/test_np_nat.c | net (np_psnr remapped port, relay by GET_CAPS, room counters) | PSNR_PUNCH_LEARN, PSNR_RELAY_NEEDS_CAPS, PSNR_JOIN_AFTER_PROBE | none (the game's own Matching2/sys_net imports; tested by installer/tools/np_nat_test.sh) |
 | 7929 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | TEX_USED_ONLY | - |
 | 7930 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | UI_BOX_NT | - |
 | 7931 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | IX_AVX2 | - |
@@ -291,7 +292,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
   `tools/ci/repo_checks.py` (the SMAA files are allowed).
 - 6018: `np_dialogs_test.sh`; 6019: `np_log_test.sh`, `support_bundle_test.py`; 6502: `fs_vfile_test.sh`; 7904:
   `pipe_state_test.py`; 7906: `matching2_context_test.py`; 7907, 7908: `settings_test.cpp`; 7908, 7909: `pad_join_test.c`;
-  7918: `net_repsn_client_test.cpp`, `net_repsn_test.sh`; 7928: `sys_net_test.sh` (the toolkit's own `test_sys_net.c`, a `posix` and a
+  7918: `net_repsn_client_test.cpp`, `net_repsn_test.sh`; 7936: `np_nat_test.sh` (the toolkit's own `test_np_nat.c`, a `posix` and a `windows` row); 7928: `sys_net_test.sh` (the toolkit's own `test_sys_net.c`, a `posix` and a
   `windows` row); 7980: `fiber_stale_test.sh`; 7995, 7996: `hdtex_texpack_test.sh`; 8001, 8003-8005, 8007: `present_pass_test.py`;
   8008: `glow_subtap_test.py`; 8051: `refresh_pick_test.sh`, `refresh_match_test.py`. No test names 3005, 3006 or 7919-7927; their glue is covered by the rule headers' tests
   ([build-and-test.md](build-and-test.md#31-the-list-toolscihost-teststxt)).
