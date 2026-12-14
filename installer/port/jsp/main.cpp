@@ -752,11 +752,23 @@ int main(int argc, char** argv)
      * 12% of blocks silent -> 0%). Set in the environment to override; CRI_LEAD=0 keeps CRI's own lead. */
     if (!getenv("AUDIO_NBLOCK")) _putenv("AUDIO_NBLOCK=16");
     if (!getenv("CRI_LEAD")) _putenv("CRI_LEAD=12");
+    /* FIX (choppy fight audio): the tick-locked fight audio (patches 3007-3012) hides the game's own ~76 ms hitches only with a deeper reserve and a
+     * faster refill: a 300 ms device, a 90 ms cushion and up to 3.1% rate control (menus and offline keep PS3_AUDIO_BUF_MS; a little more audio
+     * delay in online fights, from the cushion). The bigger device leaves room for patch 3010's faster refill (up to 6.25 % while concealed time is
+     * owed) and lets AUDIO_LOCK_CUSHION_MS go up to 240 in play_settings.txt (a burst must still fit on top: buffer - 9 blocks). With
+     * AUDIO_LOCK_REFILL=0 (3010 off) the device stays 200 ms, so that A/B is the 3009 sound as it was. Set in the environment to override. */
+    { const char* rf = getenv("AUDIO_LOCK_REFILL"); const bool refill_off = rf && rf[0] == '0' && rf[1] == 0;
+      if (!getenv("AUDIO_LOCK_BUF_MS") || !*getenv("AUDIO_LOCK_BUF_MS")) _putenv(refill_off ? "AUDIO_LOCK_BUF_MS=200" : "AUDIO_LOCK_BUF_MS=300"); }
+    if (!getenv("AUDIO_LOCK_CUSHION_MS") || !*getenv("AUDIO_LOCK_CUSHION_MS")) _putenv("AUDIO_LOCK_CUSHION_MS=90");
+    if (!getenv("AUDIO_LOCK_DRC") || !*getenv("AUDIO_LOCK_DRC")) _putenv("AUDIO_LOCK_DRC=8");
     /* the opening movie: J-Stars asks the decoder for alpha 0 (cellVdec VDEC_ALPHA; =-1 keeps the game's 0) */
     if (!getenv("VDEC_ALPHA")) _putenv("VDEC_ALPHA=255");
 #else
     setenv("AUDIO_NBLOCK", "16", 0);
     setenv("CRI_LEAD", "12", 0);
+    { const char* rf = getenv("AUDIO_LOCK_REFILL"); setenv("AUDIO_LOCK_BUF_MS", rf && rf[0] == '0' && rf[1] == 0 ? "200" : "300", 0); }
+    setenv("AUDIO_LOCK_CUSHION_MS", "90", 0);
+    setenv("AUDIO_LOCK_DRC", "8", 0);
     setenv("VDEC_ALPHA", "255", 0);
 #endif
 
