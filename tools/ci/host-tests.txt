@@ -85,6 +85,8 @@ windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 windows | installer/tools/np_nat_test.sh {toolkit} {scratch}
 # toolkit patch 7980 (cellFiber stale-thread guard): the patch's own test with host threads, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
+# toolkit patches 3005/3007/3008/3009: the tick-locked audio path is the WASAPI mix thread, so its race test is a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
 # toolkit patch 7995 (HD texture dump/replacement): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
 posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
