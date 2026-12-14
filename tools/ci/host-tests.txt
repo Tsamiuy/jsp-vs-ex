@@ -44,6 +44,7 @@ posix   | installer/tools/safemode_test.sh
 posix   | installer/tools/net_badge_test.sh
 posix   | installer/tools/menu_lang_test.sh
 posix   | installer/tools/net_delay_rule_test.sh
+posix   | installer/tools/net_pick_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/train_readout_test.sh
@@ -115,6 +116,7 @@ exclude | installer/tools/safemode_test.cpp | compiled and run by safemode_test.
 exclude | installer/tools/net_badge_test.cpp | compiled and run by net_badge_test.sh
 exclude | installer/tools/menu_lang_test.cpp | compiled and run by menu_lang_test.sh
 exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_delay_rule_test.sh
+exclude | installer/tools/net_pick_test.cpp | compiled and run by net_pick_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh
 exclude | installer/tools/train_readout_test.cpp | compiled and run by train_readout_test.sh
