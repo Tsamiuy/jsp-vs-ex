@@ -1,9 +1,14 @@
-// Host test of the online menu drawing groundwork (installer/port/jsp/jsp_ui_draw.h, jsp_ui_text.h): pixel checks of every primitive on
-// small synthetic canvases (anti-aliased edges, slant angle, insets and rims, gradient endpoints, the gold edge line, blur and shadow
-// falloff, the shadow cache, halftone density and stagger, tinted / masked / mirrored blits, duotone and darken, the page tone), the
-// heavy-italic text on a synthetic .jmf (gold ramp, rim, shadow, width, "..." cuts, right alignment, ASCII), and broken inputs (NaN,
-// huge or off-canvas values, a missing font). Synthetic data only: no game files, no GPU; nothing is written.
-#include "../port/jsp/jsp_ui_text.h"
+// Host test of the online menu drawing groundwork (installer/port/jsp/jsp_ui_draw.h, jsp_ui_text.h, jsp_online_art.h, jsp_ui_backdrop.h):
+// pixel checks of every primitive on small synthetic canvases (anti-aliased edges, slant angle, insets and rims, gradient endpoints, the
+// gold edge line, blur and shadow falloff, the shadow cache, halftone density and stagger, tinted / masked / mirrored blits, duotone and
+// darken, the page tone), the heavy-italic text on a synthetic .jmf (gold ramp, rim, shadow, width, "..." cuts, right alignment, ASCII),
+// the online art loader on synthetic packages (a missing package, a corrupt texture, garbage and flipped bytes, a throwing source: always
+// exactly one log line, flat shapes instead), the backdrop composer and its cache (also on a worker thread), and a benchmark of a full
+// page (backdrop plus panels) at 1280x720 and 1920x1080 on the CPU. Synthetic data only: no game files, no GPU; nothing is written.
+//
+// Desk use (NOT in CI; needs the player's own disc folder): ui_skin_test --data <disc>/PS3_GAME/USRDIR/data/PS3
+// reads the online art the way the port would and prints only the log line, piece sizes and timings (no pixels are written anywhere).
+#include "../port/jsp/jsp_ui_backdrop.h"
 
 #include <chrono>
 #include <memory>
@@ -391,6 +396,7 @@ static void test_text()
 // ---- broken inputs never crash, hang or allocate without bound ------------------------------------------------------
 static void test_robustness()
 {
+    using clk = std::chrono::steady_clock;
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
     Canvas c = canvas(64, 48);
     // (1) a missing or refused menu_font.jmf: every text call draws nothing and returns 0 / ""
@@ -403,6 +409,15 @@ static void test_robustness()
     Jmf two; CHECK(jmf_parse(make_jmf(2), two));
     CHECK(jmf_mask(two, 0, 30, "A", 1.0f, 3).empty() && jmf_mask(two, 0, 30, "A", 1.0f, -1).empty() && !jmf_mask(two, 0, 30, "A", 1.0f, 1).empty());
     CHECK(jmf_mask(two, nan, 30, "A", 1.0f, 0).empty() && jmf_mask(two, 0, 30, "A", inf, 0).empty());
+    // (2) the comic-strip fallback with no height, or far away: returns at once
+    auto t0 = clk::now();
+    Canvas cs = canvas(64, 48);   // the strips below may legitimately draw (the last one covers the canvas)
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, 0, 0, 64, 0));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_DN, 0, 0, 64, -5));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, 3e6f, 0, 1e6f, 0.6f));
+    CHECK(!draw_piece(c, nullptr, jponl::COMIC_UP, nan, 0, 64, 20));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, -3e6f, 0, 6e6f, 20) && cs.c[(10 * 64 + 10) * 4 + 3] > 0.9f);
+    CHECKF(ms_since(t0) < 500, "strip fallbacks took %.0f ms", ms_since(t0));
     // (3) NaN, inf and huge coordinates: empty shapes, no writes out of bounds, no float-to-int overflow
     CHECK(poly_mask(Contour{ { 0, 0 }, { nan, 0 }, { 10, 10 } }).empty());
     CHECK(poly_mask(Contour{ { 0, 0 }, { inf, 0 }, { 10, 10 } }).empty());
@@ -411,7 +426,7 @@ static void test_robustness()
     CHECK(poly_mask(tri).sum() == 0.0f);
     edge_line(c, { nan, 1 }, { 10, 1 }, 2, gold_fade_ramp());
     image(c, solid(2, 2, 255, 255, 255, 255), nan, 0, 10, 10, 1.0f);
-    { Canvas cs = canvas(64, 48); image(cs, solid(2, 2, 255, 255, 255, 255), 0, 0, 1e-30f, 10, 1.0f); }   // a sliver: at most one column, no int overflow
+    image(cs, solid(2, 2, 255, 255, 255, 255), 0, 0, 1e-30f, 10, 1.0f);   // a sliver: at most one column, no int overflow
     CHECK(alpha_mask(solid(2, 2, 0, 0, 0, 255), nan, 0, 4, 4).empty() && alpha_mask(solid(2, 2, 0, 0, 0, 255), 0, 0, 1e-30f, 4).w <= 1);
     CHECK(blur(rect_mask(0, 0, 4, 4), nan).w == 4 && blur(rect_mask(0, 0, 4, 4), inf).sum() > 15.0f);
     Jmf f; CHECK(jmf_parse(make_jmf(), f));
@@ -421,6 +436,8 @@ static void test_robustness()
     // (7) sizes: a mask larger than kMaxMaskPx comes back empty instead of allocating
     CHECK(rect_mask(0, 0, 5e6f, 5e6f).empty() && para_mask(0, 0, 8192, 4096).empty() && !rect_mask(0, 0, 4096, 4096).empty());
     ShadowCache sc; CHECK(sc.para(1e6f, 1e6f, kLean, 16).empty());
+    BackdropOpts huge; huge.w = 100000; huge.h = 100000;
+    BackdropStats hs; CHECK(compose_backdrop(nullptr, huge, &hs).c.empty() && hs.why.find("out of range") != std::string::npos);
     // (8) shapes and pictures entirely left of / above the canvas: nothing drawn, no pointer formed out of range (checked by libc++ hardening)
     Canvas d = canvas(32, 32);
     fill(d, rect_mask(-100, -100, 20, 20), { 255, 0, 0 });
@@ -438,11 +455,484 @@ static void test_robustness()
     CHECK(d.c[(3 * 32 + 3) * 4 + 3] == 1.0f && d.c[(4 * 32 + 4) * 4 + 3] == 0.0f);
 }
 
+// ---- the online art loader ---------------------------------------------------------------------------------------------------------------
+static void put32(Bytes& b, uint32_t v) { b.push_back(uint8_t(v >> 24)); b.push_back(uint8_t(v >> 16)); b.push_back(uint8_t(v >> 8)); b.push_back(uint8_t(v)); }
+static void put16(Bytes& b, uint32_t v) { b.push_back(uint8_t(v >> 8)); b.push_back(uint8_t(v)); }
+static void tag(Bytes& b, const char* t) { b.insert(b.end(), t, t + 4); }
+static void pad16(Bytes& b) { while (b.size() % 16) b.push_back(0); }
+static Bytes stpk(const std::vector<std::pair<std::string, Bytes>>& es)
+{
+    Bytes b; tag(b, "STPK"); put32(b, 1); put32(b, uint32_t(es.size())); put32(b, 0x10);
+    uint32_t off = uint32_t(0x10 + es.size() * 0x30);
+    for (const auto& e : es) {
+        put32(b, off); put32(b, uint32_t(e.second.size())); put32(b, 0); put32(b, 0);
+        char n[32] = {}; std::memcpy(n, e.first.data(), std::min<size_t>(32, e.first.size())); b.insert(b.end(), n, n + 32);
+        off += uint32_t(e.second.size());
+    }
+    for (const auto& e : es) b.insert(b.end(), e.second.begin(), e.second.end());
+    return b;
+}
+static void srd_tex(Bytes& s, const char* name, int w, int h, int fmt, uint32_t off, uint32_t len)
+{
+    Bytes d; put32(d, 1); put16(d, 0x0300); put16(d, uint32_t(w)); put16(d, uint32_t(h)); put16(d, uint32_t(w)); d.push_back(uint8_t(fmt)); d.push_back(1); d.push_back(0); d.push_back(0);
+    Bytes r; r.assign(16, 0); r[0] = 7; put32(r, 0x40000000u | off); put32(r, len); put32(r, 0x80); put32(r, 0);
+    r.insert(r.end(), name, name + std::strlen(name) + 1);
+    Bytes sub; tag(sub, "$RSI"); put32(sub, uint32_t(r.size())); put32(sub, 0); put32(sub, 0); sub.insert(sub.end(), r.begin(), r.end()); pad16(sub);
+    tag(s, "$TXR"); put32(s, uint32_t(d.size())); put32(s, uint32_t(sub.size())); put32(s, 0); s.insert(s.end(), d.begin(), d.end()); pad16(s);
+    s.insert(s.end(), sub.begin(), sub.end());
+}
+// Entries by "cpk|path"; anything else is missing.
+class MapSource : public jponl::Source {
+public:
+    std::map<std::string, Bytes> e;
+    int calls = 0;
+    bool entry(const std::string& cpk, const std::string& path, Bytes& out, std::string& why) override
+    {
+        calls++;
+        const auto it = e.find(cpk + "|" + path);
+        if (it == e.end()) { why = path + ": not read"; return false; }
+        out = it->second;
+        return true;
+    }
+};
+class ThrowSource : public jponl::Source {
+public:
+    bool entry(const std::string&, const std::string&, Bytes&, std::string&) override { throw std::bad_alloc(); }
+};
+class GarbageIo : public jmods::Io {   // every archive is the same bytes
+public:
+    explicit GarbageIo(Bytes d) : d_(std::move(d)) {}
+    bool mod_size(const std::string&, uint64_t&) override { return false; }
+    size_t mod_read(const std::string&, uint64_t, void*, size_t) override { return 0; }
+    bool archive_size(const std::string&, uint64_t& n) override { n = d_.size(); return true; }
+    size_t archive_read(const std::string&, uint64_t off, void* dst, size_t n) override
+    {
+        if (off >= d_.size()) return 0;
+        const size_t k = std::min<size_t>(n, d_.size() - size_t(off));
+        std::memcpy(dst, d_.data() + off, k);
+        return k;
+    }
+private:
+    Bytes d_;
+};
+// The common_bg group of the real layout, synthetic: comic_up_002 (DXT1 4x4), comic_dn_002 (DXT1 4x4), bg_000 (ARGB8 2x3 rows, not a power
+// of two), bg_deco_000 (its pixels past the end of the .srdv: corrupt).
+static void common_bg(MapSource& src)
+{
+    Bytes srd; tag(srd, "$CFH"); put32(srd, 0); put32(srd, 0); put32(srd, 1);
+    srd_tex(srd, "comic_up_002.png", 4, 4, 0x0F, 0, 8);
+    srd_tex(srd, "comic_dn_002.png", 4, 4, 0x0F, 8, 8);
+    srd_tex(srd, "bg_000.png", 2, 3, 0x01, 16, 24);
+    srd_tex(srd, "bg_deco_000.png", 8, 8, 0x0F, 40, 4000);
+    tag(srd, "$CT0"); put32(srd, 0); put32(srd, 0); put32(srd, 0);
+    Bytes v = { 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x55, 0xAA, 0xFF, 0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0 };
+    for (int i = 0; i < 6; i++) { v.push_back(255); v.push_back(uint8_t(40 * i)); v.push_back(100); v.push_back(200); }
+    v.resize(64, 0);
+    src.e["partition_op_progress_ps3.cpk|progress/bg/progress_bg_ALL_m.pak"] = stpk({ { "common_bg_ALL_m.pak", stpk({ { "common_bg.srd", srd } }) } });
+    src.e["partition_op_progress_ps3.cpk|progress/bg/progress_bg_ALL_v.pak"] = stpk({ { "common_bg_ALL_v.pak", stpk({ { "common_bg.srdv", v } }) } });
+}
+static void test_loader()
+{
+    using namespace jponl;
+    // names: every piece has exactly one spec, the pixel twins are right
+    for (int p = 0; p < N_PIECES; p++) { int n = 0; for (const Spec& s : specs()) n += s.id == p; CHECKF(n == 1, "piece %d specs %d", p, n); }
+    CHECK(v_name("progress/bg/progress_bg_ALL_m.pak") == "progress/bg/progress_bg_ALL_v.pak" && v_name("online_title_US.srd") == "online_title_US.srdv");
+    CHECK(v_name("player_info_player_match_US_m.pa") == "player_info_player_match_US_v.pa");
+    // one good package, a corrupt texture in it, everything else missing: 3 pieces, ONE log line naming the rest
+    MapSource src;
+    common_bg(src);
+    std::vector<std::string> log;
+    const OnlineArt a = load_online_art(src, log);
+    CHECK(a.has(COMIC_UP) && a.has(COMIC_DN) && a.has(PAGE_TILE) && !a.has(BG_DECO) && a.count() == 3);
+    CHECK(a.im[PAGE_TILE].w == 2 && a.im[PAGE_TILE].h == 3 && a.im[PAGE_TILE].px[3] == 255 && a.im[PAGE_TILE].px[2] == 200 && a.im[PAGE_TILE].px[4 * 5 + 0] == 200);
+    CHECK(a.get(BG_DECO) == nullptr && a.get(-1) == nullptr && a.get(N_PIECES) == nullptr);
+    CHECKF(log.size() == 1, "%zu lines", log.size());
+    if (!log.empty()) {
+        const std::string& l = log[0];
+        CHECKF(l.find("3 of " + std::to_string(int(N_PIECES))) != std::string::npos && l.find("bg_deco_000.png (not decoded)") != std::string::npos &&
+               l.find("progress_scene_title_ALL_m.pak") != std::string::npos && l.find("flat shapes") != std::string::npos, "%s", l.c_str());
+        CHECK(l.size() < 800);
+    }
+    // a nested package missing inside a good top package: named by its package
+    MapSource s2;
+    s2.e["partition_op_progress_ps3.cpk|progress/bg/progress_bg_ALL_m.pak"] = stpk({ { "other_m.pak", stpk({}) } });
+    s2.e["partition_op_progress_ps3.cpk|progress/bg/progress_bg_ALL_v.pak"] = stpk({ { "other_v.pak", stpk({}) } });
+    log.clear();
+    CHECK(load_online_art(s2, log).count() == 0 && log.size() == 1 && log[0].find("common_bg_ALL_m.pak: not found") != std::string::npos);
+    // each top package is asked for once (m and v): no re-reads per piece
+    int tops = 0; for (size_t i = 0; i < specs().size(); i++) tops += i == 0 || std::string(specs()[i].pak) != specs()[i - 1].pak || std::string(specs()[i].cpk) != specs()[i - 1].cpk;
+    CHECKF(src.calls <= 2 * tops, "calls %d tops %d", src.calls, tops);
+    // flipped bytes in the good packages: never a crash, always one line
+    uint32_t rng = 7;
+    for (int it = 0; it < 300; it++) {
+        MapSource f; common_bg(f);
+        for (auto& kv : f.e) for (int k = 0; k < 1 + it % 7; k++) { rng = rng * 1664525u + 1013904223u; kv.second[(rng >> 8) % kv.second.size()] ^= uint8_t(1 + (rng >> 3) % 255); }
+        log.clear();
+        const OnlineArt fa = load_online_art(f, log);
+        CHECK(log.size() == 1 && fa.count() <= 3);
+        // a flipped byte can change a size field, but never past the reader's caps, and only the pieces of that one package can appear
+        for (int p = 0; p < N_PIECES; p++) if (fa.has(p)) CHECK((p == COMIC_UP || p == COMIC_DN || p == PAGE_TILE || p == BG_DECO) && fa.im[p].w <= jpart::kMaxTexDim && fa.im[p].h <= jpart::kMaxTexDim);
+    }
+    // a throwing source (out of memory): caught, one line, no pieces
+    ThrowSource ts;
+    log.clear();
+    CHECK(load_online_art(ts, log).count() == 0 && log.size() == 1 && log[0].find("out of memory") != std::string::npos);
+    // a Source that throws something that is not a std::exception: still caught, still one line
+    class IntThrowSource : public jponl::Source {
+    public:
+        bool entry(const std::string&, const std::string&, Bytes&, std::string&) override { throw 42; }
+    } its;
+    log.clear();
+    CHECK(load_online_art(its, log).count() == 0 && log.size() == 1 && log[0].find("unknown error") != std::string::npos);
+    // the total read budget: with a tiny budget the good package is refused, the line says why, nothing is kept
+    MapSource sb; common_bg(sb);
+    log.clear();
+    const OnlineArt ba = load_online_art(sb, log, 64);
+    CHECK(ba.count() == 0 && log.size() == 1 && log[0].find("read budget") != std::string::npos);
+    log.clear();
+    const OnlineArt bb = load_online_art(sb, log, 1u << 20);   // the same package fits in 1 MB
+    CHECK(bb.count() == 3 && log.size() == 1);
+    // through the CPK reader: no file, garbage, a CPK header full of 0xFF
+    Bytes cpk_ff = { 'C', 'P', 'K', ' ' }; cpk_ff.resize(4096, 0xFF);
+    for (const Bytes& d : { Bytes(), Bytes(37, 0x5A), Bytes{ 'C', 'P', 'K', ' ' }, cpk_ff }) {
+        GarbageIo io(d);
+        log.clear();
+        CHECK(load_online_art(io, log).count() == 0 && log.size() == 1 && log[0].find("0 of") != std::string::npos);
+    }
+    // the flat shapes: every piece draws without art (no crash, inside the canvas), the art when it is there
+    Canvas c = canvas(200, 120);
+    for (int p = 0; p < N_PIECES; p++) CHECK(!draw_piece(c, nullptr, p, 10, 10, 120, 60));
+    Canvas strip = canvas(300, 40);
+    draw_piece(strip, nullptr, COMIC_UP, 0, 0, 300, 40);
+    float o[4]; px(strip, 150, 20, o); CHECK(o[3] > 0.9f);
+    CHECK(draw_piece(strip, &a, COMIC_UP, 0, 0, 300, 40));
+    draw_piece(c, nullptr, COMIC_UP, -50, -30, 400, 300);   // off the canvas: clipped
+}
 
-int main()
+// ---- backdrop and cache ------------------------------------------------------------------------------------------------------------------
+static Image noise(int w, int h, uint32_t seed, bool alpha_cut = false)
+{
+    Image im; im.w = w; im.h = h; im.px.resize(size_t(w) * h * 4);
+    uint32_t r = seed;
+    for (size_t i = 0; i < im.px.size(); i += 4) {
+        r = r * 1664525u + 1013904223u;
+        im.px[i] = uint8_t(r >> 24); im.px[i + 1] = uint8_t(r >> 16); im.px[i + 2] = uint8_t(r >> 8);
+        im.px[i + 3] = alpha_cut ? uint8_t((r >> 4) & 0xFF) : 255;
+    }
+    return im;
+}
+// Synthetic art at the real pieces' sizes (for the composer and the benchmark).
+static jponl::OnlineArt fake_art()
+{
+    using namespace jponl;
+    OnlineArt a;
+    struct D { int p, w, h; };
+    static const D ds[] = { { COMIC_UP, 1280, 64 }, { COMIC_DN, 1280, 63 }, { PAGE_TILE, 320, 360 }, { BG_DECO, 826, 360 }, { EF_R_UP, 512, 278 },
+                            { EF_R_MD, 512, 278 }, { EF_R_DN, 512, 278 }, { EF_L_UP, 512, 278 }, { EF_L_MD, 512, 278 }, { EF_L_DN, 512, 278 },
+                            { SIDE_R, 512, 720 }, { BURST, 512, 256 }, { HERO_1, 1059, 354 }, { HERO_2, 1059, 354 }, { HERO_ONLINE, 1059, 354 },
+                            { HERO_5, 1059, 354 }, { HERO_7, 1059, 354 }, { HERO_8, 1059, 354 }, { CHARA, 648, 344 }, { TITLE_BAR, 671, 105 },
+                            { GHOST, 1024, 75 }, { TAB_0, 530, 92 }, { TAB_1, 530, 92 }, { TAB_2, 530, 92 }, { TAB_3, 530, 92 }, { ROOM_0, 500, 130 },
+                            { ROOM_1, 500, 130 }, { ROOM_2, 500, 130 }, { ROOM_3, 500, 130 }, { ROOM_4, 500, 130 }, { ROOM_5, 500, 130 },
+                            { HOST, 160, 55 }, { SIGNAL_PL, 64, 32 }, { SIGNAL_0, 16, 32 }, { SIGNAL_1, 16, 32 }, { SIGNAL_2, 16, 32 },
+                            { SIGNAL_3, 16, 32 }, { SIGNAL_4, 16, 32 }, { PERSON_ON, 32, 30 }, { PERSON_OFF, 32, 30 }, { PERSON_L_ON, 32, 40 },
+                            { PERSON_L_OFF, 32, 40 }, { ARROW, 32, 32 }, { PAD_L1, 64, 64 }, { PAD_R1, 64, 64 }, { LEGEND_L, 32, 42 },
+                            { LEGEND_M, 32, 42 }, { LEGEND_R, 32, 42 }, { PAD_TRIANGLE, 64, 64 }, { PAD_SQUARE, 64, 64 }, { PAD_START, 128, 64 },
+                            { HERO_6, 1059, 354 }, { PLAYER_ICON_0, 44, 44 }, { PLAYER_ICON_1, 44, 44 }, { PLAYER_ICON_2, 44, 44 }, { PLAYER_ICON_3, 44, 44 },
+                            { PAD_CROSS, 64, 64 }, { PAD_CIRCLE, 64, 64 } };
+    for (const D& d : ds) a.im[d.p] = noise(d.w, d.h, uint32_t(d.p * 977 + 13), d.p == TITLE_BAR || d.p == COMIC_UP || d.p == COMIC_DN);
+    return a;
+}
+static float lum(const Canvas& c, int x, int y) { float o[4]; px(c, x, y, o); return luma(o[0], o[1], o[2]); }
+// ---- the backdrop cache: snapshots, art key, non-blocking close, failures, threads ----------------------------------------------------------
+static void test_cache(std::shared_ptr<const jponl::OnlineArt> art)
+{
+    BackdropOpts o; o.w = 640; o.h = 360;
+    // one compose per page open; the snapshot outlives close(); the float canvas is freed unless asked for
+    {
+        BackdropCache bc;
+        bc.compose_now(art, o);
+        bc.compose_now(art, o);
+        const auto pg = bc.page();
+        CHECK(bc.composes() == 1 && bc.ready() && pg && pg->pic.size() == size_t(640) * 360 * 4 && pg->w == 640 && pg->canvas.c.empty());
+        bc.close();
+        CHECK(!bc.ready() && !bc.page() && !bc.open() && pg->pic.size() == size_t(640) * 360 * 4 && pg->pic[3] == 255);
+        BackdropOpts k = o; k.keep_canvas = true;
+        bc.compose_now(art, k);
+        CHECK(bc.page() && bc.page()->canvas.w == 640 && bc.page()->canvas.c.size() == size_t(640) * 360 * 4);
+    }
+    // on a worker: the same key starts once; a new art pointer (art loaded after the page opened) composes again
+    BackdropCache bc;
+    std::atomic<int> setups{ 0 };
+    std::atomic<bool> other_thread{ false };
+    const auto main_id = std::this_thread::get_id();
+    bc.set_worker_setup([&] { setups++; if (std::this_thread::get_id() != main_id) other_thread = true; });
+    BackdropOpts o2 = o; o2.w = 320; o2.h = 180;
+    bc.start(art, o2);
+    bc.start(art, o2);
+    CHECK(bc.composes() == 1 && bc.open());
+    CHECK(bc.wait(20000) && bc.page()->pic.size() == size_t(320) * 180 * 4 && bc.page()->st.cells_art == 12);
+    CHECK(setups == 1 && other_thread);   // the setup hook (the port lowers the priority there) ran on the worker
+    bc.start(nullptr, o2);                 // no art yet...
+    CHECK(bc.wait(20000) && bc.page()->st.cells_flat == 12 && bc.composes() == 2);
+    bc.start(art, o2);                     // ...then the art arrives: a new key
+    CHECK(bc.wait(20000) && bc.page()->st.cells_art == 12 && bc.composes() == 3);
+    // close() never waits: the worker is cancelled and reaped later; the art it reads stays alive through its own reference
+    {
+        BackdropOpts big; big.w = 1920; big.h = 1080;
+        auto mine = std::make_shared<const jponl::OnlineArt>(fake_art());
+        std::atomic<bool> began{ false };
+        bc.set_worker_setup([&] { began = true; });
+        bc.start(mine, big);
+        for (int i = 0; i < 5000 && !began; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));   // mid-compose
+        mine.reset();                                                  // the caller drops its art: the worker still holds it
+        const auto t0 = std::chrono::steady_clock::now();
+        bc.close();
+        const double ms = ms_since(t0);
+        CHECKF(ms < 20, "close took %.2f ms", ms);   // only an atomic store and a hand-over (was a join)
+        CHECK(!bc.ready() && !bc.page());
+        for (int i = 0; i < 5000 && bc.reaping(); i++) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); bc.poll(); }
+        CHECK(bc.reaping() == 0);
+        bc.set_worker_setup(nullptr);
+    }
+    // reopened and destroyed mid-compose, many times (run under ASan too: no worker may touch freed art or a freed job)
+    for (int round = 0; round < 20; round++) {
+        BackdropCache t;
+        auto mine = std::make_shared<const jponl::OnlineArt>(fake_art());
+        BackdropOpts big; big.w = 1280 + 64 * (round % 3); big.h = 720;
+        t.start(mine, big);
+        if (round % 2) { BackdropOpts other = big; other.tone = TONE_DUOTONE; t.start(mine, other); }   // reopen with new options
+        mine.reset();
+        if (round == 19) CHECK(t.wait(20000));
+    }   // destroyed here, worker possibly still running: the destructor cancels and joins
+    // a cancelled compose says so (st is written), and stops at once
+    {
+        BackdropOpts big; big.w = 1920; big.h = 1080;
+        std::atomic<bool> stop{ true };
+        BackdropStats cs; cs.cells_art = 777;
+        compose_backdrop(art.get(), big, &cs, &stop);
+        CHECK(cs.cancelled && cs.cells_art == 0 && cs.ms < 50);
+        std::atomic<bool> later{ false };
+        BackdropStats ls; ls.cells_art = 777;
+        std::thread th([&] { compose_backdrop(art.get(), big, &ls, &later); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        later = true;
+        th.join();
+        CHECKF(ls.cancelled && ls.cells_art >= 0 && ls.cells_art < 12, "cancelled %d after %d panels", int(ls.cancelled), ls.cells_art);
+    }
+    // failures: options out of range, a thread the system refused; one log line each, then a retry works
+    {
+        BackdropCache f;
+        BackdropOpts bad; bad.w = 100000; bad.h = 100000;
+        f.compose_now(art, bad);
+        CHECK(f.failed() && !f.ready() && !f.open() && f.why().find("out of range") != std::string::npos);
+        const std::string l1 = f.log_once(), l2 = f.log_once();
+        CHECK(l1.find("online page backdrop") != std::string::npos && l2.empty());
+        f.start(art, bad);   // the same on the worker
+        CHECK(!f.wait(20000) && f.failed() && !f.log_once().empty());
+        f.set_spawn([](std::function<void()>) -> std::thread { throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again)); });
+        f.start(art, o2);
+        CHECK(f.failed() && !f.open() && f.why().find("no worker thread") != std::string::npos && !f.log_once().empty());
+        f.set_spawn([](std::function<void()> fn) { return std::thread(std::move(fn)); });
+        f.start(art, o2);
+        CHECK(f.wait(20000) && f.page() && f.log_once().empty());
+        BackdropOpts zero; zero.w = 0; zero.h = 720;
+        BackdropStats zs;
+        CHECK(compose_backdrop(nullptr, zero, &zs).c.empty() && !zs.why.empty());
+    }
+}
+
+static void test_backdrop()
+{
+    const jponl::OnlineArt art = fake_art();
+    CHECK(art.count() == jponl::N_PIECES);
+    CHECK(page_cells().size() == 12);
+    // every panel's corners lean: the left and right sides of a cell follow 0.12
+    for (const Cell& c : page_cells()) CHECK(near((c.pts[0].x - c.pts[3].x) / (c.pts[3].y - c.pts[0].y), kLean, 0.002f));
+    // no art: flat panels, opaque everywhere, gutters are paper, strips drawn
+    BackdropStats st;
+    BackdropOpts o; o.w = 640; o.h = 360;
+    const Canvas flat = compose_backdrop(nullptr, o, &st);
+    CHECK(st.cells_flat == 12 && st.cells_art == 0);
+    bool opaque = true;
+    for (int i = 0; i < flat.w * flat.h; i++) opaque = opaque && flat.c[size_t(i) * 4 + 3] > 0.999f;
+    CHECK(opaque);
+    // the gutter between tier 0 and 1 crosses x = 960 at y = 250 (design): paper there; the border grey a little inside the panel
+    const float s = 360 / 1080.0f;
+    CHECKF(lum(flat, 320, int(250 * s)) > 200, "gutter lum %.0f", lum(flat, 320, int(250 * s)));
+    float o4[4]; px(flat, 320, 5, o4); CHECK(o4[3] > 0.99f);   // under the top strip
+    // with art: the panels take the page greys (ink between a2a2a8 and ececee, minus the screentone)
+    const Canvas page = compose_backdrop(&art, o, &st);
+    CHECK(st.cells_art == 12 && st.cells_flat == 0);
+    int in = 0, n = 0;
+    for (int y = int(320 * s); y < int(560 * s); y += 3)
+        for (int x = int(400 * s); x < int(760 * s); x += 3) { const float l = lum(page, x, y); n++; in += l >= 120 && l <= 240; }
+    CHECKF(in > n * 95 / 100, "%d of %d pixels in the page greys", in, n);
+    // tones of the other two treatments: much darker
+    for (int t : { TONE_DUOTONE, TONE_DIMMED }) {
+        BackdropOpts d = o; d.tone = t;
+        const Canvas dk = compose_backdrop(&art, d, &st);
+        CHECK(lum(dk, 320, 180) < 120 && st.cells_art == 12);
+    }
+    // ultrawide: the page reaches both sides
+    BackdropOpts uw; uw.w = 1280; uw.h = 270;
+    const Canvas wide = compose_backdrop(nullptr, uw, &st);
+    CHECK(lum(wide, 2, 135) > 100 && lum(wide, 1277, 135) > 100);
+    test_cache(std::make_shared<const jponl::OnlineArt>(art));
+    // plate and sweep: drawn inside their boxes (plus shadow and glow), the cache keeps one shadow per size
+    Canvas c = canvas(400, 240);
+    ShadowCache sc;
+    plate(c, sc, 40, 40, 300, 150, 0.5f);
+    plate(c, sc, 40, 40, 300, 150, 0.5f);
+    CHECK(sc.builds() == 2);   // the plate's shadow and its corner fade, built once
+    px(c, 190, 110, o4); CHECK(o4[3] > 0.9f && o4[0] < 60);    // the glass: dark
+    px(c, 190, 189, o4); CHECKF(o4[0] > 150 && o4[1] > 90 && o4[2] < 60, "foot %.0f %.0f %.0f", o4[0], o4[1], o4[2]);   // the gold foot line
+    sweep(c, sc, 60, 70, 200, 30, 0.5f);
+    px(c, 70, 85, o4); CHECK(o4[0] > 240 && o4[1] > 220);     // white-hot at the left
+}
+
+// ---- benchmark -----------------------------------------------------------------------------------------------------------------------
+struct Bench { double backdrop = 0, panels = 0, straight = 0, focus = 0, focus_cached = 0; };
+static Bench bench_once(const jponl::OnlineArt* art, const Jmf& f, int W, int H)
+{
+    using namespace jponl;
+    using clk = std::chrono::steady_clock;
+    Bench b;
+    BackdropOpts o; o.w = W; o.h = H;
+    auto t0 = clk::now();
+    Canvas page = compose_backdrop(art, o);
+    b.backdrop = ms_since(t0);
+    // the panels of the Online hub (layout A), in design px scaled by s
+    const float s = float(H) / 1080.0f;
+    ShadowCache sc;
+    t0 = clk::now();
+    Canvas c = canvas(W, H);
+    blit(c, page, 0, 0);
+    const Clip cl = clip_of(c);
+    // title slab with its shadow, gold heavy title
+    const Image* slab = art ? art->get(TITLE_BAR) : nullptr;
+    if (slab) shadow(c, blur(alpha_mask(*slab, -30 * s, 84 * s, 1060 * s, 128 * s, cl), 12 * s), 8 * s, 10 * s, { 0, 0, 0 }, 0.6f);
+    draw_piece(c, art, TITLE_BAR, -30 * s, 84 * s, 1060 * s, 128 * s);
+    heavy_text(c, f, 118 * s, 170 * s, "Online Battle", 64.0f / 21 * s, gold_title());
+    // badge
+    plate(c, sc, 1560 * s, 112 * s, 296 * s, 52 * s, s);
+    heavy_text(c, f, 1600 * s, 150 * s, "Rollback On", 30.0f / 21 * s, HeavyStyle());
+    // the list plate with 8 stair-step rows and the sweep, the detail plate with hero art and chips
+    plate(c, sc, 40 * s, 236 * s, 760 * s, 532 * s, s);
+    plate(c, sc, 840 * s, 236 * s, 1040 * s, 532 * s, s);
+    for (int i = 0; i < 8; i++) {
+        const float y = 270 * s + i * 62 * s, x = 90 * s + i * 18 * s;
+        if (i == 2) sweep(c, sc, x - 30 * s, y, 600 * s, 52 * s, s);
+        HeavyStyle hs; hs.fill = Ramp::flat(i == 2 ? kInk : Rgba{ 236, 236, 240 }); hs.rim.a = i == 2 ? 0.0f : 1.0f;
+        heavy_text(c, f, x, y + 40 * s, "Quick Play", 40.0f / 21 * s, hs);
+    }
+    Mask win = para_mask(1360 * s, 260 * s, 500 * s, 300 * s, kLean, cl);
+    for (int x = 0; x < win.w; x++) { const float k = std::clamp(float(x) / (0.5f * win.w), 0.0f, 1.0f); for (int y = 0; y < win.h; y++) win.a[size_t(y) * win.w + x] *= k; }
+    if (art && art->has(HERO_ONLINE)) image(c, art->im[HERO_ONLINE], 1360 * s, 260 * s, 500 * s, 300 * s, 0.8f, Tint(), &win);
+    for (int i = 0; i < 3; i++) {
+        const float x = 880 * s + i * 150 * s, y = 690 * s;
+        fill_vgrad(c, para_mask(x, y, 130 * s, 28 * s, kLean, cl), Ramp{ { 0.0f, { 255, 222, 90 } }, { 1.0f, { 222, 152, 22 } } }, y, y + 28 * s);
+        HeavyStyle cs; cs.fill = Ramp::flat({ 24, 16, 4 }); cs.rim.a = 0;
+        heavy_box(c, f, Box{ x + 10 * s, y, 110 * s, 28 * s }, "ROLLBACK", 17.0f / 21 * s, CENTER, cs);
+    }
+    // help band and legend
+    fill(c, rect_mask(0, 792 * s, float(W), 88 * s, cl), { 22, 22, 26, 236 / 255.0f });
+    Halftone(std::max(3, int(6 * s)), 1.0f * s).draw(c, 0, int(792 * s), W, int(88 * s), { 255, 255, 255 }, 14 / 255.0f);
+    edge_line(c, { 0, 793 * s }, { float(W), 793 * s }, 3 * s, Ramp{ { 0.0f, { kGold.r, kGold.g, kGold.b, 0 } }, { 0.15f, kGold }, { 0.85f, kGold }, { 1.0f, { kGold.r, kGold.g, kGold.b, 0 } } });
+    draw_piece(c, art, GHOST, float(W) - 1240 * s, 800 * s, 1180 * s, 86 * s, 0.3f);
+    draw_piece(c, art, LEGEND_L, 150 * s, 902 * s, 46 * s, 60 * s);
+    draw_piece(c, art, LEGEND_M, 196 * s, 902 * s, 1528 * s, 60 * s);
+    draw_piece(c, art, LEGEND_R, 1724 * s, 902 * s, 46 * s, 60 * s);
+    for (int i = 0; i < 4; i++) draw_piece(c, art, PAD_TRIANGLE + (i % 3), 220 * s + i * 260 * s, 912 * s, 40 * s, 40 * s);
+    heavy_box(c, f, Box{ 1300 * s, 902 * s, 420 * s, 60 * s }, "v0.8.0", 24.0f / 21 * s, RIGHT, HeavyStyle());
+    b.panels = ms_since(t0);
+    t0 = clk::now();
+    std::vector<uint8_t> out;
+    c.straight(out);
+    b.straight = ms_since(t0);
+    // a focus move: the list plate repainted over the cached page (its rectangle only), then the straight copy of that rectangle
+    t0 = clk::now();
+    const int fx = 0, fy = int(220 * s), fw = int(820 * s), fh = int(580 * s);
+    Canvas part = canvas(fw, fh);
+    for (int y = 0; y < fh; y++) std::copy(&page.c[(size_t(fy + y) * W + fx) * 4], &page.c[(size_t(fy + y) * W + fx + fw) * 4], &part.c[size_t(y) * fw * 4]);
+    plate(part, sc, 40 * s, 16 * s, 760 * s, 532 * s, s);
+    for (int i = 0; i < 8; i++) {
+        const float y = 50 * s + i * 62 * s, x = 90 * s + i * 18 * s;
+        if (i == 3) sweep(part, sc, x - 30 * s, y, 600 * s, 52 * s, s);
+        heavy_text(part, f, x, y + 40 * s, "Quick Play", 40.0f / 21 * s, HeavyStyle());
+    }
+    part.straight(out);
+    b.focus = ms_since(t0);
+    // the same move when the page keeps its static layer (backdrop + plates, composed at page open): copy the rectangle back, draw the
+    // sweep and the 8 labels, convert it
+    Canvas statics = canvas(W, H);
+    blit(statics, page, 0, 0);
+    plate(statics, sc, 40 * s, 236 * s, 760 * s, 532 * s, s);
+    t0 = clk::now();
+    for (int y = 0; y < fh; y++) std::copy(&statics.c[(size_t(fy + y) * W + fx) * 4], &statics.c[(size_t(fy + y) * W + fx + fw) * 4], &part.c[size_t(y) * fw * 4]);
+    for (int i = 0; i < 8; i++) {
+        const float y = 50 * s + i * 62 * s, x = 90 * s + i * 18 * s;
+        if (i == 4) sweep(part, sc, x - 30 * s, y, 600 * s, 52 * s, s);
+        heavy_text(part, f, x, y + 40 * s, "Quick Play", 40.0f / 21 * s, HeavyStyle());
+    }
+    part.straight(out);
+    b.focus_cached = ms_since(t0);
+    return b;
+}
+static void benchmark(const jponl::OnlineArt* art, const char* label)
+{
+    Jmf f;
+    jmf_parse(make_jmf(6, 40, 52, 34, 21), f);   // the real atlas's cell sizes (menu_font_art.py: cell 52 px, baseline 34, cap 21)
+    for (const auto& [W, H] : { std::pair<int, int>{ 1280, 720 }, { 1920, 1080 } }) {
+        std::vector<Bench> rs;
+        for (int i = 0; i < 3; i++) rs.push_back(bench_once(art, f, W, H));
+        auto med = [&](double Bench::*m) { std::vector<double> v; for (const Bench& b : rs) v.push_back(b.*m); std::sort(v.begin(), v.end()); return v[1]; };
+        const double bd = med(&Bench::backdrop), pn = med(&Bench::panels), sg = med(&Bench::straight), fc = med(&Bench::focus), fk = med(&Bench::focus_cached);
+        std::printf("bench %-9s %4dx%-4d backdrop %5.1f  panels %5.1f  to RGBA8 %4.1f  page open total %6.1f ms | focus move: plate redrawn %4.1f, cached plate %4.1f ms (median of 3)\n",
+                    label, W, H, bd, pn, sg, bd + pn + sg, fc, fk);
+        CHECKF(bd + pn + sg < 3000, "page total %.0f ms", bd + pn + sg);   // a regression guard only; the budget is in the report
+        Canvas full = compose_backdrop(art, BackdropOpts{ W, H, TONE_PAGE, true });
+        const auto t0 = std::chrono::steady_clock::now();
+        const Canvas dim = blur_canvas(full, 12);
+        const double fl = ms_since(t0);
+        const auto t1 = std::chrono::steady_clock::now();
+        std::vector<uint8_t> rgba;
+        blur_rgba(full, 12, rgba, 0.35f);
+        std::printf("bench %-9s %4dx%-4d dialog backdrop blur (sigma 12, worked at 1/4 size): to RGBA8, dimmed %5.1f ms; to a float canvas %5.1f ms\n", label, W, H,
+                    ms_since(t1), fl);
+        CHECK(dim.w == W && dim.h == H && rgba.size() == size_t(W) * H * 4);
+    }
+}
+
+// ---- desk ----------------------------------------------------------------------------------------------------------------------------
+static int desk(const char* data)
+{
+    jpart::DirIo io(data);
+    std::vector<std::string> log;
+    const auto t0 = std::chrono::steady_clock::now();
+    const jponl::OnlineArt a = jponl::load_online_art(io, log);
+    const double ms = ms_since(t0);
+    for (const std::string& l : log) std::printf("%s\n", l.c_str());
+    std::printf("read in %.0f ms, %zu KB of pictures in memory\n", ms, a.bytes() / 1024);
+    for (int p = 0; p < jponl::N_PIECES; p++) std::printf("  %-22s %s %dx%d\n", jponl::piece_name(p), a.has(p) ? "ok  " : "MISS", a.im[p].w, a.im[p].h);
+    BackdropStats st;
+    for (int h : { 720, 1080 }) {
+        BackdropOpts o; o.w = h * 16 / 9; o.h = h;
+        compose_backdrop(&a, o, &st);
+        std::printf("backdrop %dx%d: %.1f ms (cells %.1f, of which tone %.1f; strips %.1f), %d panels with art\n", o.w, o.h, st.ms, st.ms_cells, st.ms_tone, st.ms_strips, st.cells_art);
+    }
+    benchmark(&a, "disc art");
+    return 0;
+}
+
+int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // progress shows even if a check crashes
-    test_shapes(); test_gradients(); test_shadow(); test_halftone(); test_pictures(); test_text(); test_robustness();
+    if (argc >= 3 && !std::strcmp(argv[1], "--data")) return desk(argv[2]);
+    test_shapes(); test_gradients(); test_shadow(); test_halftone(); test_pictures(); test_text(); test_robustness(); test_loader(); test_backdrop();
+    const jponl::OnlineArt art = fake_art();
+    benchmark(&art, "synthetic");
+    benchmark(nullptr, "no art");
     if (fails) { std::printf("ui_skin_test: %d FAILED\n", fails); return 1; }
     std::printf("ui_skin_test: all passed\n");
     return 0;

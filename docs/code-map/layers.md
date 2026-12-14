@@ -172,6 +172,7 @@ Menus in the game's own art
 | `jsp_label_face.h` | The game's heavy italic menu lettering as a font, cut from the game's own menu words at run time (`label_face_test.sh`) |
 | `jsp_train_skin.h` | The Training menu's model and painter (Style A), the Ghost Workshop and Quick Select pages, and the Battle Modes page's Training Mode label (`train_skin_test.sh`) |
 | `jsp_ui_draw.h`, `jsp_ui_text.h` | Pure, not called yet: the online menu pages' drawing primitives (anti-aliased shapes, gradients, shadows, halftone, blits) and the heavy italic text, on `jpskin::Canvas` (`ui_skin_test.sh`) |
+| `jsp_online_art.h`, `jsp_ui_backdrop.h` | Pure, not called yet: reads the game's online menu art from the player's installed archives into memory with a flat-shape fallback, and composes and caches the online pages' manga-page backdrop on a worker thread (`ui_skin_test.sh`) |
 
 Training, Quick Select and Ghost Training (offline only: each returns in an online or rollback session)
 
