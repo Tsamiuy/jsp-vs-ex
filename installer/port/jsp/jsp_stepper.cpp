@@ -561,7 +561,7 @@ extern "C" int jsp_rollback_clock_turbo(int rsx_ok)
         LARGE_INTEGER a, b, qf; QueryPerformanceCounter(&a);
         cellGcm_rsx_process_fifo();
         QueryPerformanceCounter(&b); QueryPerformanceFrequency(&qf);
-        const uint32_t us = (uint32_t)((b.QuadPart - a.QuadPart) * 1000000 / qf.QuadPart);   // DIAGNOSTIC: a cold pipeline compiles inside the drain (PSO_ASYNC=0 in rollback)
+        const uint32_t us = (uint32_t)((b.QuadPart - a.QuadPart) * 1000000 / qf.QuadPart);   // DIAGNOSTIC: a cold pipeline compiles inside the drain
         if (us > g_rr_drain_max_us.load(std::memory_order_relaxed)) g_rr_drain_max_us.store(us);
     }
     if (cellGcm_flip_ready()) {
@@ -583,7 +583,7 @@ extern "C" int jsp_rollback_clock_turbo(int rsx_ok)
     // game paces every frame in func_006507DC: (1) wait until the previous flip is DONE, (2) queue this frame's flip and flush, (3) with N > 1 wait until the
     // vblank handler's counter *(*(TOC - 0x4A80)) >= N, then zero it. In a match step 3 of frame j consumes the 2 vblanks of flip j-1; a re-run's flips are
     // taken here with 2 each, so a guest in step 3 has a flip coming whenever the drain reaches one. The stalled replays of it-repsn-l66 (flips = ticks - 1,
-    // idle 1-2) coincide with the drawing thread stalling (MIDFLUSH "2.4 s since the last flush", RSXFPS 5.5: pipelines.bin full, PSO_ASYNC=0), and their
+    // idle 1-2) coincide with the drawing thread stalling (MIDFLUSH "2.4 s since the last flush", RSXFPS 5.5: pipelines.bin full), and their
     // rollback boundaries had no flip outstanding (flip=0, DONE). So the 500 ms may be a drain (a compile) or the boundary's own wait (the hold for a tick runs
     // with the replay clock still on), not a missed vblank. Delivering "the vblanks a tick is owed" early is only safe when the guest is provably in step 3
     // (an early vblank in a busy tick lands mid-simulation); the lines below say which case it is: main=, vblank_counter, the flip state, drain_max, the lr.
