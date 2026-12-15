@@ -229,6 +229,7 @@ add_executable(${PROJECT_NAME}
     jsp_net_probe.cpp  # experimental default-off socket-call discovery
     jsp_online.cpp     # ENHANCEMENT: reads repsn.ini / community.ini at startup, sets the runtime's online environment
     jsp_unlock.cpp     # ENHANCEMENT: unlock-everything cheat, JSP_UNLOCK_ALL=1 (the launcher's Cheats tab)
+    feat_skip_logos.cpp # ENHANCEMENT: Skip opening logos, SKIP_LOGOS=1 (off by default): the boot logo list without the company logos; the copyright notice stays
     jsp_port_menu.cpp  # ENHANCEMENT: in-game Port Settings page, on by default, JSP_PORT_MENU=0 turns it off (needs toolkit patches 2516-2518 and 6501; US build only)
     jsp_settings.cpp   # ENHANCEMENT: settings file, live values for the in-game settings pages (jsp_settings.h)
     jsp_session_startup.cpp # ENHANCEMENT: actual startup state; no session/ACK activation
