@@ -682,5 +682,29 @@ for bad in ("sound/JP/CV_018_00_ST_JP.acb", "sound/JP/CV_019_00_ST_US.acb", "sou
             "progress/game/loading_game/tips/loading_game_tips_chara_019_001_ALL_m.pak", "progress/game/loading_game/tips/US/loading_game_tips_title_chara_019_000_FR_m.pak"):
     check("loose name bad " + bad, not mv._loose_name_ok(bad))
 
+# ---- roster fighter with no loading-tip donor (the port fills tips from card_as, else logo_as): a warning, not a failure
+TIP19 = "progress/game/loading_game/tips/loading_game_tips_chara_019_000_ALL_m.pak"
+TIP18 = "progress/game/loading_game/tips/loading_game_tips_chara_018_000_ALL_m.pak"
+RT = lambda fighters, ifs={"roster": 2}, **kw: mf(manifest(interfaces=ifs, roster={"fighters": fighters}, **kw))
+e, i = RT([{"id": 19, "after": 3}])
+check("tips: no donor, no tip warns", not e and i.get("tips_missing") == [19], str((e, i)))
+check("tips: logo_as is a donor", not RT([{"id": 19, "logo_as": 18}])[1].get("tips_missing"))
+check("tips: card_as is a donor", not RT([{"id": 19, "card_as": 18}])[1].get("tips_missing"))
+e, i = RT([{"id": 19}, {"id": 20, "logo_as": 18}, {"id": 21}])
+check("tips: only the fighters without a donor", not e and i.get("tips_missing") == [19, 21], str(i))
+TL = lambda lo: mf({k: v for k, v in manifest(interfaces={"roster": 2, "loose-file": 1}, roster={"fighters": [{"id": 19}]}, loose=lo).items()
+                    if k != "overrides"})
+e, i = TL([{"path": TIP19, "alias": TIP18}])
+check("tips: own loose tip, no warning", not e and not i.get("tips_missing"), str((e, i)))
+e, i = TL([{"path": TIP19.replace("_019_", "_020_"), "alias": TIP18}])
+check("tips: a tip for another id still warns", not e and i.get("tips_missing") == [19], str((e, i)))
+rz = mv.check_zip(make_zip({"mod.json": json.dumps(manifest(id="tiny-logo", interfaces={"roster": 2}, roster={"fighters": [{"id": 19}]},
+                                                          overrides=[])).encode()}, prefix="tiny-logo/"))[0]
+tr = [x for x in rz if x[0] == "Loading tips"]
+check("tips: zip row passes with a warning", len(tr) == 1 and tr[0][1] is True and tr[0][2].startswith("warning:") and "19" in tr[0][2], str(rz))
+rz = mv.check_zip(make_zip({"mod.json": json.dumps(manifest(id="tiny-logo", interfaces={"roster": 2}, roster={"fighters": [{"id": 19, "card_as": 18}]},
+                                                          overrides=[])).encode()}, prefix="tiny-logo/"))[0]
+check("tips: no row with a donor", not [x for x in rz if x[0] == "Loading tips"], str(rz))
+
 print("test_mod_verify: %d failure(s)" % failed)
 sys.exit(1 if failed else 0)
