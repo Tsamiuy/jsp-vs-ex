@@ -4,8 +4,8 @@
 // line, a variable left in a shell) would desync the match without a word. DECISION: a gate, not the handshake manifest: a manifest entry changes the
 // handshake protocol for both peers (an older peer would refuse), while these are test knobs no player needs; the gate keeps them for the two-instance
 // tests that already set JSP_ROLLBACK_ALLOW_DEBUG=1 on both copies. Without it a set value is ignored and the log says so (jsp_net_game.cpp gated_get).
-// Pure (no Windows, no game): installer/tools/net_debug_gate_test.sh tests the rule and that jsp_net_game.cpp (kGated) and jsp_fight_hash.cpp (kGatedHash)
-// read these keys only through the gate.
+// Pure (no Windows, no game): installer/tools/net_debug_gate_test.sh tests the rule and that jsp_net_game.cpp (kGated), jsp_fight_hash.cpp (kGatedHash) and
+// jsp_net_native.cpp (kGatedNative) read these keys only through the gate.
 #ifndef JSP_NET_DEBUG_GATE_H
 #define JSP_NET_DEBUG_GATE_H
 #include <cstring>
@@ -35,11 +35,21 @@ constexpr const char* kGatedHash[] = {
     "JSP_FIGHT_HASH_FIGHTER",        // =1: the fighters' never-written bytes in the checksum
 };
 
+// The test tooling of the game's own online (jsp_net_native.cpp): a trace and a menu auto-pilot that writes this PC's pad. No player needs them, and
+// an AUTO_ONLINE left in play_settings.txt would drive the menus on its own; jsp_net_native.cpp reads them only through native_get, which applies this gate.
+constexpr const char* kGatedNative[] = {
+    "JSP_NATIVE_TRACE",              // =1: the [ntrace] log (sys_net calls, net-module indirect calls, share pad fields)
+    "AUTO_ONLINE",                   // =host|join: the menu auto-pilot into a Friendly Match
+    "AUTO_ONLINE_SCRIPT",            // =<steps>: replaces the auto-pilot's built-in script
+    "AUTO_ONLINE_EVERY",             // =N: the auto-pilot's repeat period in ms for B~COND steps
+};
+
 inline bool is_gated(const char* key)
 {
     if (!key) return false;
     for (const char* k : kGated) if (!std::strcmp(k, key)) return true;
     for (const char* k : kGatedHash) if (!std::strcmp(k, key)) return true;
+    for (const char* k : kGatedNative) if (!std::strcmp(k, key)) return true;
     return false;
 }
 
