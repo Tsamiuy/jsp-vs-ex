@@ -103,6 +103,7 @@ int main()
       env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1"; env["JSP_ROLLBACK_JOIN"] = "192.0.2.1:36200"; env["JSP_SNAPSHOT_QUIESCE"] = "1";
       CHECK(resolve_env(get, set, &own, &why) == Boot::Go && std::string(get("JSP_SNAPSHOT")) == "1" && std::string(get("JSP_STEP_TURBO")) == "1"
             && std::string(get("JSP_SNAPSHOT_QUIESCE")) == "1" && own.size() == sizeof kDefaults / sizeof kDefaults[0] - 1 && std::string(get("JSP_ROLLBACK")) == "1");
+      CHECK(!get("PSO_ASYNC"));   // the async pipeline builds stay on in rollback (toolkit 2072)
     }
     // ---- the rendezvous: the decision is taken once, by whichever of the two static constructors arrives last, in either order ----
     for (int first = 1; first <= 2; first++) {

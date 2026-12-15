@@ -12,7 +12,7 @@ The two ways two PCs can play together on `main`, and how each is wired. Player-
 | **Rollback** (experimental, opt-in, Free Battle) | port code `jsp/jsp_net_*`, `jsp_session_*`, `jsp_stepper.*`, `jsp_snapshot*`, `jsp_fight_hash.cpp`, and the vendored GekkoNet (`jsp/gekkonet/`, BSD-2-Clause) | one UDP socket per process, multiplexed by a one-byte tag | `JSP_ROLLBACK=1` + a role key, decided before `main()` |
 
 The start decision refuses the pair: with both on, `jpno::resolve_env` sets `JSP_ROLLBACK=0`, removes `PS3_NET_ONLINE` and sets
-`JSP_NET_REFUSED=1` (`jsp/jsp_net_online.h:309-348`, the check at `:323-324`). The main menu then shows why
+`JSP_NET_REFUSED=1` (`jsp/jsp_net_online.h:310-349`, the check at `:324-325`). The main menu then shows why
 (`jsp_net_notice`, `jsp/jsp_net_game.cpp:1799-1812`, drawn by `jsp/jsp_port_menu.cpp`).
 
 ## 2. Components
@@ -79,7 +79,7 @@ flowchart LR
 | `play_settings.txt` | `installer/launcher/launcher.c` `load_env` (`:49-72`) turns every line into an environment variable before the exe starts | rollback keys: `JSP_ROLLBACK`, `JSP_ROLLBACK_LISTEN`, `_JOIN`, `_VIA`, `_ROLE`, `_RELAY`, `_BADGE`, `_BENCH`, `_RECORD`, the adaptive delay keys `JSP_INPUT_DELAY_AUTO*` and `JSP_ROLLBACK_PREDICTION`, and the fields the host sends in the handshake |
 | the same file while running | `jsp/jsp_settings.cpp` (`jsp_setting_get`; lookup order: session layer, `jsp_session_text_hook`, live values, `getenv`; `:66-84`) | the in-game Online page writes the keys (`jsp_net_online.h:82-126`); rollback keys take effect at the next start (`jsp_net_game.cpp:8-10`) |
 | `repsn.ini`, `community.ini` | `jsp/jsp_online.cpp` `jsp_online_boot` (`:712-740`; file rules in the header, `:9-17`) | sets `PS3_NET_ONLINE`, `PSNR_SERVER`, `PS3_NP_ONLINE_ID`, `PS3_NET_P2P_PORT`; rollback over re-psn reads the identity even with `enabled=0` (`jsp_online_repsn_identity`, `:645-653`); refuses online with gameplay mods (`refuse_for_mods`, `:324-333`) |
-| defaults on Go | `jpno::kDefaults` (`jsp_net_online.h:204-236`) | `JSP_FIGHT_HASH`, `JSP_SNAPSHOT*` (with the layout generation, lwmutex cache, quick save, background audit and site wait), `JSP_STEP_TURBO`, `JSP_STEP_SKIP_DRAWS`, `JSP_ROLLBACK_SKIP_FINAL`, `PSO_ASYNC=0` (marked there as a workaround to replace), `JSP_SNAPSHOT_THREADS=registry` ... |
+| defaults on Go | `jpno::kDefaults` (`jsp_net_online.h:204-237`) | `JSP_FIGHT_HASH`, `JSP_SNAPSHOT*` (with the layout generation, lwmutex cache, quick save, background audit and site wait), `JSP_STEP_TURBO`, `JSP_STEP_SKIP_DRAWS`, `JSP_ROLLBACK_SKIP_FINAL`, `JSP_SNAPSHOT_THREADS=registry` ... |
 | test switches | `gated_get` (`jsp_net_game.cpp:117`) through `jpdg::honoured` (`jsp_net_debug_gate.h`) | the keys in `kGated` and `kGatedHash` (audio tick lock, sound-server lock, guest clock, helper thread registers, sparse saving, start point, recorded inputs, fight hash A/B parts) apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1`; none is in the handshake, so a value set on one PC alone is ignored and logged |
 | what the host proposes | `jpsm::host_proposal` (`jsp_session_registry.h:215`; the overload with a reader in `jsp_session_effective.h:49-54`), called from `pump_tick` (`jsp_net_game.cpp:934`) | the host's own values, except each Live SharedProfile field (Model detail, Object draw distance, Shadow range), which becomes `jpss::conservative()`, and each Startup SharedProfile field (`PIPE`, `JSP_RENDER60`), which becomes the value the renderer started with |
 | session layer | `GameReader::applied` / `restored` (`jsp_net_game.cpp:217-219`), `session_text` (`:189-196`) | the host's values override local reads while a match runs; startup-only fields are never layered (`:192`) |
@@ -88,7 +88,7 @@ flowchart LR
 
 Start, in order:
 
-1. Two static constructors report to `jpno::Rendezvous` (`jsp_net_online.h:352-362`): `EnvInit` (`jsp_net_game.cpp:156`) and
+1. Two static constructors report to `jpno::Rendezvous` (`jsp_net_online.h:353-363`): `EnvInit` (`jsp_net_game.cpp:156`) and
    `jsp_online_boot` (`jsp_online.cpp:738`). The second to arrive runs `decide_env` (`jsp_net_game.cpp:144-155`).
 2. `resolve_env` answers `NotRequested`, `Refused` (both on, re-psn without a role, bad listen or join value, conflicting role
    keys, a bench depth outside 1-8 or a bench with a role key, not wired) or `Go` (and applies `kDefaults`).
@@ -177,7 +177,7 @@ Every glue file is also listed in [layers.md](layers.md#l3-game-glue-installerpo
 
 | Piece | Where | What it does |
 |---|---|---|
-| Start decision | `jsp_net_online.h:309-362`, `jsp_net_game.cpp:127-156` | section 4 |
+| Start decision | `jsp_net_online.h:310-363`, `jsp_net_game.cpp:127-156` | section 4 |
 | UdpMux | `jsp_net_session.h:68-106` | one socket, one-byte tag, bounded queues per tag, 1400-byte datagrams, re-psn receive and send hooks; the thread and lock contract is in the header (`:12-23`) |
 | MessageHub / MessageChannel | `jsp_net_session.h:123-179` | reliable stop-and-wait channel on 'M', rendezvous only |
 | DirectRendezvous | `jsp_net_session.h:204-234` | HELO then PLAN |
