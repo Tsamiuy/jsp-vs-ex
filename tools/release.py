@@ -31,8 +31,9 @@ requires every X.Y.Z inside a span to equal installer/VERSION, and bump rewrites
 text outside the spans (history such as "since 0.1.0") is left alone.
 
 .recomp.json (the project's entry for recomp.fyi) carries the version in its extension field "x-version"; --check requires
-it to equal installer/VERSION and bump rewrites it. From 1.0.0 on, bump also sets "status" from "exploring" or
-"in-progress" to "released" (the schema's "public build, still maintained"); 0.x versions are pre-releases and leave it.
+it to equal installer/VERSION and bump rewrites it. bump also sets "status" from "exploring" or
+"in-progress" to "released" (the schema's "public build, still maintained"): every version it writes is a normal
+release, and a 0.x number is no reason for a pre-release (release.yml sets no pre-release flag).
 CITATION.cff carries "version:" (and "date-released:", set to the bump's date); --check requires the version to equal
 installer/VERSION and bump rewrites both. A repository without .recomp.json or CITATION.cff is not checked for it.
 """
@@ -45,7 +46,7 @@ import sys
 VERSION_FILE = "installer/VERSION"
 CMAKE_FILES = ("installer/port/jsp/CMakeLists.txt",)
 CHANGELOG = "CHANGELOG.md"
-FIRST = "0.0.1"   # the pre-release version that needs no section
+FIRST = "0.0.1"   # the first, unreleased version that needs no section
 PLAIN = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 CMAKE_VERSION = re.compile(r"(project\(\s*\w+\s+VERSION\s+)(\S+)")
 HEADING = re.compile(r"^## .*$", re.M)
@@ -235,8 +236,7 @@ def bump(root, arg, today=None):
             out[rel] = filled
     if (root / RECOMP_JSON).exists():
         text = RECOMP_VERSION.sub(lambda m: m.group(1) + new + m.group(3), read(root, RECOMP_JSON), count=1)
-        if parse(new)[0] >= 1:
-            text = RECOMP_STATUS.sub(lambda m: m.group(1) + "released" + m.group(3), text, count=1)
+        text = RECOMP_STATUS.sub(lambda m: m.group(1) + "released" + m.group(3), text, count=1)
         out[RECOMP_JSON] = text
     if (root / CITATION).exists():
         text = CITATION_VERSION.sub(lambda m: m.group(1) + new + m.group(3), read(root, CITATION), count=1)
