@@ -234,6 +234,8 @@ __pycache__/
 !/installer/tools/skip_logos_test.sh
 !/installer/tools/net_room_kind_test.cpp
 !/installer/tools/net_room_kind_test.sh
+!/installer/tools/native_fight_test.cpp
+!/installer/tools/native_fight_test.sh
 !/installer/tools/train_readout_test.cpp
 !/installer/tools/train_readout_test.sh
 !/installer/tools/settings_test.cpp
