@@ -506,7 +506,7 @@ def main(scratch=None):
     rc, out = run_main(["--prepare", "--root", str(pr), f"--disc={tmp / 'fx' / 'disc'}", f"--eboot={big}", "--until", "checks",
                         "--allow-unknown-eboot"], rlenv)
     check(rc == 0 and "WARN E3 UNSUPPORTED" in out and "RESULT: ok, inputs accepted" in out and "wrong-input" not in out
-          and f"RecompLauncher data folder: {data}" in out,
+          and firstrun.scrub(f"RecompLauncher data folder: {data}") in out,   # say() scrubs the home folder (CI's scratch is under it)
           "--prepare with the opt-in (the manifest's option): checks pass, unsupported said", out.strip().splitlines()[-2:])
     rc, out = run_main(["--prepare", "--root", str(pr), f"--disc={tmp / 'fx' / 'disc'}", f"--eboot={big}", "--until", "checks",
                         "--allow-unknown-eboot"], env)
