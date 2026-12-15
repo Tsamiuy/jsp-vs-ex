@@ -156,7 +156,7 @@ def main():
                "bump keeps the player part, notes show only it")
 
         # version spans in the docs
-        readme = ("Get the <!-- version -->[0.1.0 pre-release](https://x/releases/tag/v0.1.0)<!-- /version --> or "
+        readme = ("Get the <!-- version -->[0.1.0](https://x/releases/tag/v0.1.0)<!-- /version --> or "
                   "<!-- version -->`jsp-0.1.0-portable.zip`<!-- /version -->.\nSince 0.1.0, testers played it.\n")
         d = repo()
         (d / "README.md").write_text(readme, encoding="utf-8")
@@ -166,7 +166,7 @@ def main():
         code, out = run("--root", str(d), "bump", "0.2.0")
         expect(code == 0 and "README.md" in out and "docs/A.md" in out, "bump lists the docs it rewrote")
         got = snapshot(d)
-        expect("[0.2.0 pre-release](https://x/releases/tag/v0.2.0)" in got["README.md"], "link span rewritten, tag too")
+        expect("[0.2.0](https://x/releases/tag/v0.2.0)" in got["README.md"], "link span rewritten, tag too")
         expect("`jsp-0.2.0-portable.zip`" in got["README.md"], "file name span rewritten")
         expect("Since 0.1.0, testers" in got["README.md"], "text outside the spans left alone")
         expect("<!-- version -->0.2.0<!-- /version -->" in got["docs/A.md"], "span in docs/ rewritten")
@@ -193,8 +193,8 @@ def main():
         code, out = run("--root", str(d), "bump", "minor")
         got = snapshot(d)[release.RECOMP_JSON]
         expect(code == 0 and release.RECOMP_JSON in out, "bump lists .recomp.json")
-        expect('"x-version": "0.2.0"' in got and '"status": "in-progress"' in got, "0.x bump rewrites x-version, keeps status")
-        expect(got.replace("0.2.0", "0.1.0") == rj, "nothing else in .recomp.json changes")
+        expect('"x-version": "0.2.0"' in got and '"status": "released"' in got, "0.x bump rewrites x-version and sets status released")
+        expect(got.replace("0.2.0", "0.1.0").replace("released", "in-progress") == rj, "nothing else in .recomp.json changes")
         code, out = run("--root", str(d), "bump", "1.0.0")
         expect(code == 1, "bump refused: the Unreleased section is empty after the first bump")
         d = repo()

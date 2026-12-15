@@ -86,17 +86,17 @@ Releases. `python3 tools/release.py --check` (also run by CI) reports any versio
   into `## [X.Y.Z] - date`; commit it and open a pull request as usual.
 
 Docs that name the current release (the README's download link and status line) wrap it in a span on one line:
-`<!-- version -->[0.8.0 pre-release](https://github.com/Tsamiuy/jsp-vs-ex/releases/tag/v0.8.0)<!-- /version -->`. The bump rewrites
+`<!-- version -->[0.8.0](https://github.com/Tsamiuy/jsp-vs-ex/releases/tag/v0.8.0)<!-- /version -->`. The bump rewrites
 every X.Y.Z inside the spans, and `python3 tools/release.py --check` (CI) fails when a span names another version than
 `installer/VERSION`. Text outside the spans, such as "since 0.1.0", is history and stays as written.
 
 `.recomp.json` (the project's entry for recomp.fyi) carries the version in `"x-version"`; the bump rewrites it and the check
-fails when it differs. From 1.0.0 on, the bump also sets `"status"` from `"in-progress"` to `"released"`. Its `"notes"` text
+fails when it differs. The bump also sets `"status"` from `"in-progress"` to `"released"` (the schema's "public build, still maintained"). Its `"notes"` text
 is written by hand: read it at each release.
 `CITATION.cff` carries the same version and a `date-released` line; the bump rewrites both and `--check` fails when the version differs.
 The release's files are `jsp-setup.exe`, the portable zip and one `SHA256SUMS` (written by `installer.yml`; check with `sha256sum -c SHA256SUMS`).
 
 Merging a change to `installer/VERSION` into `main` starts the `release` workflow: it tags `vX.Y.Z`, builds the installer
 and creates a **draft** GitHub release with the files and the notes (`python3 tools/release.py notes X.Y.Z`). Look at the
-draft and publish it by hand; a 0.x version is created as a pre-release. If a build fails after tagging, rerun the release workflow: a tag at the same commit with no release resumes
+draft and publish it by hand; every version, 0.x included, is a normal release, not a pre-release. If a build fails after tagging, rerun the release workflow: a tag at the same commit with no release resumes
 the build. Existing drafts and published releases are left alone, and tags at another commit are never moved.
