@@ -15,19 +15,20 @@ on:
         type: string
         required: true
 
-permissions:
-  contents: write
-  pull-requests: write
+# No token scope at workflow level: the one job below asks for what it needs.
+permissions: {}
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write       # push the branch release/vX.Y.Z (only in the push command, see below)
+      pull-requests: write  # gh pr create for that branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The token is kept (unlike the other workflows) because this job pushes the release branch.
-          persist-credentials: true
+          persist-credentials: false  # the token goes to the one git push below, not into .git/config
 
       - name: Bump, commit, push and open the pull request
         env:
@@ -44,5 +45,10 @@ jobs:
           git switch -c "release/v$version"
           git add -u   # fresh checkout: only what bump wrote (VERSION, CMake, CHANGELOG, the docs' version spans, .recomp.json)
           git commit -m "Release $version"
-          git push origin "release/v$version"
+          # The token reaches only this git process, as environment config (not argv, so not in the process list;
+          # not in .git/config either): GIT_CONFIG_* applies to the one command it prefixes.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push origin "release/v$version"
           gh pr create --base main --head "release/v$version" --title "Release $version" --body-file "$RUNNER_TEMP/notes.md"
