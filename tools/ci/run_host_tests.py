@@ -22,6 +22,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_NAME = re.compile(r"(^|/)([^/]*_test\.[^/]*|test_[^/]*|[^/]*selftest[^/]*)$")
 
 
+FAIL_LINE = re.compile(r"^\s*FAIL\b|FAILED|Assertion|assert|not ok|Traceback")
+FAIL_LINE_CAP = 200
+
+
+def failure_lines(out, cap=FAIL_LINE_CAP):
+    """The lines of a test's output that mark a failure, in full and in order, as a short block ('' if none).
+
+    The runner prints only the last 4000 characters of a failed test; a failing case early in a long run would be cut
+    off. At most `cap` lines are listed; the block says so when more exist."""
+    hits = [ln for ln in out.splitlines() if FAIL_LINE.search(ln)]
+    if not hits:
+        return ""
+    head = f"failure lines ({len(hits)}" + (f", first {cap} shown" if len(hits) > cap else "") + "):\n"
+    return head + "\n".join(hits[:cap]) + "\n--- end of output tail ---\n"
+
+
 def read_list(path):
     rows, excludes = [], []
     for n, line in enumerate(pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1):
@@ -143,7 +159,7 @@ def main():
         skip = a.strict_skip and re.search(r"^SKIP", out, re.M)
         if gh:
             print(f"::group::{name}")
-        print(out[-4000:] if rc or skip else out[-600:])
+        print((failure_lines(out) + out[-4000:]) if rc or skip else out[-600:])
         if gh:
             print("::endgroup::")
         if rc or skip:
