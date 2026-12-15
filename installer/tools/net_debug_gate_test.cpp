@@ -34,6 +34,16 @@ int main()
         ig = true; CHECK(honoured(k, nullptr, false, &ig) == nullptr && !ig);
     }
     CHECK(!is_gated("JSP_FIGHT_HASH") && !is_gated("JSP_FIGHT_HASH_START") && !is_gated("JSP_FIGHT_HASH_SCENEX"));   // the hash itself and its window stay ungated
+    // the native online test tooling (jsp_net_native.cpp native_get): the same rule
+    const char* want_native[] = { "JSP_NATIVE_TRACE", "AUTO_ONLINE", "AUTO_ONLINE_SCRIPT", "AUTO_ONLINE_EVERY" };
+    CHECK(sizeof kGatedNative / sizeof kGatedNative[0] == sizeof want_native / sizeof want_native[0]);
+    for (const char* k : want_native) {
+        CHECK(is_gated(k));
+        ig = false; CHECK(honoured(k, "host", false, &ig) == nullptr && ig);   // a stray line without the allow switch: off, reported
+        ig = true; const char* v = honoured(k, "host", true, &ig); CHECK(v && !std::strcmp(v, "host") && !ig);
+        ig = true; CHECK(honoured(k, nullptr, false, &ig) == nullptr && !ig);
+    }
+    CHECK(!is_gated("AUTO_FIGHT") && !is_gated("AUTO_MENU") && !is_gated("AUTO_ONLINEX") && !is_gated("JSP_NATIVE"));   // the offline auto-pilot stays ungated; exact names only
     // an ungated key passes through (the gate is not a general filter)
     ig = true; CHECK(honoured("JSP_ROLLBACK_BADGE", "1", false, &ig) && !ig);
     CHECK(honoured("JSP_AUDIO_TICKLOCK", "0", false, nullptr) == nullptr);   // null out-pointer is fine

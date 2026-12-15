@@ -230,6 +230,7 @@ add_executable(${PROJECT_NAME}
     feat_ko_window.cpp  # ENHANCEMENT: KOs to win as a window of its own on Free Battle's Stage Select (title "KOs"; KO_WINDOW=0: the small L1 / R1 line); offline only
     feat_fps_probe.cpp # ENHANCEMENT: 60 FPS mode, FPS_60=1 (off by default): 60 game frames a second at normal game speed; offline only
     jsp_net_probe.cpp  # experimental default-off socket-call discovery
+    jsp_net_native.cpp # test tooling: trace of the game's own online (JSP_NATIVE_TRACE=1) and its auto-pilot (AUTO_ONLINE=host|join); both need JSP_ROLLBACK_ALLOW_DEBUG=1
     jsp_online.cpp     # ENHANCEMENT: reads repsn.ini / community.ini at startup, sets the runtime's online environment
     jsp_unlock.cpp     # ENHANCEMENT: unlock-everything cheat, JSP_UNLOCK_ALL=1 (the launcher's Cheats tab)
     feat_skip_logos.cpp # ENHANCEMENT: Skip opening logos, SKIP_LOGOS=1 (off by default): the boot logo list without the company logos; the copyright notice stays
