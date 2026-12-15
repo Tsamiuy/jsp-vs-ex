@@ -90,7 +90,7 @@ flowchart TD
 ### L2 jsp.exe startup
 
 From process start to `ppu_run`; see [section 4](#4-startup-sequence). The order is fixed by the Windows loader and `main.cpp`.
-The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:129-158` handles with a two-party rendezvous.
+The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:130-171` handles with a two-party rendezvous.
 
 ### L3 Game glue (`installer/port/jsp/`)
 
@@ -231,7 +231,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 |---|---|---|---|
 | 1 | TLS callback `jsp_tls_cb` (process attach, then every thread attach and detach) | `jsp/jsp_thread_registry.cpp:41-93` | Runs before the C runtime is set up; reads `JSP_ROLLBACK` and `JSP_SNAPSHOT_THREADS` once and registers threads only then |
 | 2 | Static constructor `JspOnlineInit` calls `jsp_online_boot()` | `jsp/jsp_online.cpp:740` | Reads `repsn.ini` / `community.ini`, parses `--psnr` / `--username` itself, sets the environment, reports with `jsp_net_env_part(2)` (`:738`) |
-| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:158` | The rollback start decision runs when both 2 and 3 have reported |
+| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:171` | The rollback start decision runs when both 2 and 3 have reported |
 | 4 | Namespace-scope initialisers | `jsp/feat_3v3.cpp:59` (puts the 15 `SIX_*` defaults), `jsp/jsp_game.cpp:695`, `:1512` | Environment read before `main()` |
 | 5 | Lifted SPU registration constructors | generated `build/spu/...` | inferred from `CMakeLists.txt:178-181` |
 
@@ -278,7 +278,7 @@ Lift-time hooks, baked into L5 by `step_lift`:
 | `jsp_rollback_clock_turbo` | `jsp_stepper.cpp:546`, called at `main.cpp:242` | every frame-clock pass; replay speed-up while rollback runs |
 | Guest vblank / flip callbacks | `g_ps3_guest_caller`, `main.cpp:515`, `:716` | the runtime calls the handlers the game registered |
 | Finished-frame hooks | set in `jsp_game.cpp:4569-4584` | called by the D3D12 backend before present (patches 2509-2511, 2920) |
-| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:352-369` | redrawn on change, blended at present (2517) |
+| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:365-383` | redrawn on change, blended at present (2517) |
 | Pad filters | `jsp_game.cpp` `game_pad_filter`, `jsp_port_menu.cpp`, `jsp_fight_hash.cpp` | once per pad read (6500, 6501) |
 | Indirect-call hook | `training_icall`, `jsp_game.cpp:2686` | every guest indirect call (0500) |
 | Rollback tick | `0x0014EA68` (fight hash), `0x00642C3C` BeginFrame (session) | per simulation tick, rollback only |
