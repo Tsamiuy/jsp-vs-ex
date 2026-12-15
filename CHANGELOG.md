@@ -10,6 +10,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 - **Game (rollback netcode, EXPERIMENTAL):** new `installer/port/jsp/jsp_net_pick.h`, the pure rules for two PCs to agree on the character pick after a rollback match: the pick message (18 bytes with a check byte), `PickAgreement` (both sides hold the same locked picks whatever the order, loss or duplication of messages; idle, silence and wait timeouts end the round as "Connection lost") and `roster_apply` (the roster write, same bytes on every PC, in the room's teams, Versus or Together). Header only, with no Windows or game calls, and nothing includes it yet, so the game behaves as before; the post-game prompt and the pick flow that use it come in later pull requests. New host test `installer/tools/net_pick_test.sh`, listed in `tools/ci/host-tests.txt`. From jamesdwise45-spec's community build. Tested: `net_pick_test.sh` passes on Linux (g++ 16.2, `-std=c++20 -Wall -Wextra`: wire format, agreement for 2 to 4 players with 1,200 random runs, roster in both team modes, 18 valid room layouts kept, 10 fixed, 243 team combinations); `net_delay_rule_test.sh` (50 checks, 0 failed) still passes; `repo_checks.py` reports 0 problems; the port syntax check passes 77/77 with MinGW GCC (the header is not part of it, as nothing includes it). Not tested: the header compiled for Windows, the CI compiler (llvm-mingw), a game run, two PCs.
 
+#### Changed
+
+- **Online (re-psn client):** toolkit patch 7918 now brings in the re-psn v0.16.0 C client (`psnr.c`, `psnr.h`, byte-identical to that tag) instead of v0.8.0. The protocol is unchanged for older clients and the additions are opt-in; every caller in the runtime and the port keeps its signatures and enum values (checked by declaration text and by evaluating the enums against both headers), so no caller changed. Tested: toolkit export and syntax check, `net_repsn_test.sh` against the fake server and the host tests that build the client; not tried against a real server or across real routers.
+
 ## [0.8.0] - 2026-12-14
 
 ### For players
