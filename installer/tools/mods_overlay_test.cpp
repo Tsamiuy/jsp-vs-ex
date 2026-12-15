@@ -763,6 +763,18 @@ extern "C" { const ps3_fs_vfile_ops* volatile g_ps3_fs_vfile_ops = nullptr; }
 extern "C" { const ps3_fs_path_ops* volatile g_ps3_fs_path_ops = nullptr; }
 static int g_online_refusals = 0;
 extern "C" void jsp_online_refuse_for_mods(void) { ++g_online_refusals; }
+// jsp_mods_cpksize.cpp writes guest memory (the image's archive size table); here a stub records the call and answers g_cpk_size_result.
+static int g_cpk_size_calls = 0, g_cpk_size_result = 0;
+static std::string g_cpk_size_archive;
+static uint64_t g_cpk_size_expect = 0, g_cpk_size_now = 0;
+extern "C" int jsp_mods_set_cpk_size(const char* archive, uint64_t expect, uint64_t now)
+{
+    ++g_cpk_size_calls;
+    g_cpk_size_archive = archive ? archive : "";
+    g_cpk_size_expect = expect;
+    g_cpk_size_now = now;
+    return g_cpk_size_result;
+}
 
 static void put_file(const std::string& path, const Bytes& b)
 {
@@ -1096,6 +1108,81 @@ static void test_glue_loose()
         CHECK(has(log, "the set no longer runs as listed") && g_kind.load() == (int)DigestKind::Refused);   // not just a log line
         g_kind.store(before); g_copy_mismatch.store(0);
     }
+    std::string rm = "rm -rf '" + root + "'";
+    CHECK(std::system(rm.c_str()) == 0);
+    unsetenv("JSP_MODS_DIR");
+    unsetenv("JSP_MODS_LIST");
+}
+
+// ENHANCEMENT (grown archives): the glue on BLUS31519 sets the image's size table for a grown archive (stubbed above); a failed write serves
+// that archive stock and refuses the set, also when the set is cosmetic only; JSP_MODS_APPEND=0 and another disc keep the slot rule.
+static void test_glue_grow()
+{
+    const char* tmp = std::getenv("TMPDIR");
+    std::string root = std::string(tmp && *tmp ? tmp : "/tmp") + "/jsp_mods_grow.XXXXXX";
+    if (!mkdtemp(root.data())) { CHECK(false); return; }
+    const std::string disc = root + "/disc", arch = disc + "/PS3_GAME/USRDIR/data/PS3/", mods = root + "/mods";
+    const SynthCpk game = make_cpk({ { "game/logo/logo_a.pak", 3001 }, { "game/logo/logo_b.pak", 384 } }, true, 1200, 441);
+    put_file(arch + GAME, game.file);
+    const Bytes big = noise(5000, 98);   // logo_b's slot is 2048 B: this one grows the archive
+    put_file(mods + "/grow/f/big.pak", big);
+    put_text(mods + "/grow/mod.json", manifest("grow", file_ovr("game/logo/logo_b.pak", "f/big.pak", big)));   // cosmetic (game/logo/)
+    put_text(root + "/mods.txt", "grow\n");
+    put_text(root + "/eboot.elf", "x");
+    setenv("JSP_MODS_DIR", mods.c_str(), 1);
+    setenv("JSP_MODS_LIST", (root + "/mods.txt").c_str(), 1);
+    unsetenv("JSP_MODS");
+    unsetenv("JSP_MODS_APPEND");
+    unsetenv("PS3_HDD0_ROOT");
+    const uint64_t orig = game.file.size(), grown = jmods::align_up(jmods::align_up(orig) + big.size());
+    const auto reset = [] {
+        g_ps3_fs_vfile_ops = nullptr;
+        g_ps3_fs_path_ops = nullptr;
+        g_cpk_size_calls = 0;
+        g_cpk_size_archive.clear();
+    };
+
+    // 1. the table is set: the archive is served grown, a stat by path of the disc copy reports the virtual size, the set stays cosmetic
+    reset();
+    g_cpk_size_result = 1;
+    int refusals0 = g_online_refusals;
+    std::string log = capture([&] { jsp_mods_init(disc.c_str(), (root + "/eboot.elf").c_str(), "BLUS31519"); });
+    CHECK(g_cpk_size_calls == 1 && g_cpk_size_archive == GAME && g_cpk_size_expect == orig && g_cpk_size_now == grown);
+    CHECK(has(log, "appended: the archive grows") && has(log, std::string("[mods] grow ") + GAME + ": " + std::to_string(orig) + " -> " + std::to_string(grown) + " B"));
+    CHECK(has(log, std::string("[mods] grow ") + GAME + ": the image's archive size table now names " + std::to_string(grown) + " B"));
+    CHECK(has(log, std::string("[mods] serving 1 archive(s): ") + GAME) && g_ps3_fs_vfile_ops == &k_ops && g_ps3_fs_path_ops == &k_path_ops);
+    CHECK(g_kind.load() == (int)DigestKind::None && g_online_refusals == refusals0);
+    if (g_ps3_fs_path_ops) {
+        char host[1100];
+        std::snprintf(host, sizeof host, "%s", (arch + GAME).c_str());
+        uint64_t vs = UINT64_MAX;
+        CHECK(g_ps3_fs_path_ops->resolve((std::string("/dev_bdvd/PS3_GAME/USRDIR/data/PS3/") + GAME).c_str(), host, sizeof host, &vs) == 0 && vs == grown);
+        CHECK(std::string(host) == arch + GAME);   // the host path is left alone
+    }
+
+    // 2. the table cannot be set: that archive is read stock and the set no longer runs as listed (refused, online off), though cosmetic
+    reset();
+    g_cpk_size_result = 0;
+    refusals0 = g_online_refusals;
+    log = capture([&] { jsp_mods_init(disc.c_str(), (root + "/eboot.elf").c_str(), "BLUS31519"); });
+    CHECK(g_cpk_size_calls == 1 && has(log, std::string("[mods] grow ") + GAME + ": the image's archive size table could not be set"));
+    CHECK(!has(log, "[mods] serving 1 archive(s)") && g_ps3_fs_vfile_ops == nullptr && g_ps3_fs_path_ops == nullptr);
+    CHECK(g_kind.load() == (int)DigestKind::Refused && g_online_refusals == refusals0 + 1);
+
+    // 3. JSP_MODS_APPEND=0: the slot rule as before, the table is not touched
+    reset();
+    setenv("JSP_MODS_APPEND", "0", 1);
+    log = capture([&] { jsp_mods_init(disc.c_str(), (root + "/eboot.elf").c_str(), "BLUS31519"); });
+    CHECK(g_cpk_size_calls == 0 && has(log, "[mods] grow: refused: entry game/logo/logo_b.pak: the replacement is 5000 B, but its slot in partition_op_game_ps3.cpk is 2048 B"));
+    CHECK(has(log, "a larger replacement is served only on BLUS31519, where the archive grows (JSP_MODS_APPEND=0 turns that off)") && g_ps3_fs_vfile_ops == nullptr);
+    unsetenv("JSP_MODS_APPEND");
+
+    // 4. another disc (the manifest lists both): the slot rule, the table is not touched
+    reset();
+    log = capture([&] { jsp_mods_init(disc.c_str(), (root + "/eboot.elf").c_str(), "BLES02136"); });
+    CHECK(g_cpk_size_calls == 0 && has(log, "[mods] grow: refused: entry game/logo/logo_b.pak: the replacement is 5000 B") && g_ps3_fs_vfile_ops == nullptr);
+
+    reset();
     std::string rm = "rm -rf '" + root + "'";
     CHECK(std::system(rm.c_str()) == 0);
     unsetenv("JSP_MODS_DIR");
@@ -1651,6 +1738,50 @@ static void test_loose()
     }
 }
 
+static void test_grown_archives()
+{
+    MemIo io;
+    const SynthCpk game = make_cpk({ { "game/logo/logo_a.pak", 3001 }, { "game/logo/logo_b.pak", 384 }, { "game/resident/res.pak", 2048 } }, true, 1000, 441);
+    io.archives[GAME] = game.file;
+    const uint64_t orig = game.file.size();
+    const Bytes big = noise(5000, 99);
+    io.mods["grow/f/big.pak"] = big;
+    add_mod(io, "grow", "{ \"schema\": 1, \"id\": \"grow\", \"version\": \"1\", \"title\": \"t\", \"game\": { \"title_ids\": [\"BLUS31519\"] }, \"interfaces\": { \"cpk-entry\": 1 },\n"
+            "\"overrides\": [ { \"entry\": \"game/logo/logo_b.pak\", \"file\": \"f/big.pak\", \"sha256\": \"" + sha_hex(big) + "\" } ] }");
+    // Without allow_append, a larger replacement is still refused.
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "grow\n", opts());
+        CHECK(mod(s, "grow") && !mod(s, "grow")->loaded && s.plans.empty());
+    }
+    // With allow_append, the replacement is appended 2048-aligned after the archive's end, TOC points there, old slot keeps original bytes.
+    {
+        jmods::Options o = opts();
+        o.allow_append = true;
+        const jmods::ModSet s = jmods::load_mod_set(io, "grow\n", o);
+        CHECK(mod(s, "grow") && mod(s, "grow")->loaded && mod(s, "grow")->applied && s.plans.count(GAME) == 1);
+        if (s.plans.count(GAME)) {
+            const jmods::Plan& p = s.plans.at(GAME);
+            const uint64_t expect_virt = jmods::align_up(orig);
+            const uint64_t expect_end = jmods::align_up(expect_virt + big.size());
+            CHECK(p.orig_size == orig && p.virt_size == expect_end && (p.virt_size % 2048) == 0);
+            CHECK(p.overrides.size() == 1 && p.overrides[0].appended && p.overrides[0].virt == expect_virt);
+            CHECK(has_log(s, "appended: the archive grows") && has_log(s, std::string("[mods] grow ") + GAME + ":"));
+            const Bytes v = read_all(io, p, 4093);
+            CHECK(v.size() == expect_end);
+            CHECK(memcmp(&v[expect_virt], big.data(), big.size()) == 0);
+            const uint64_t old_at = game.offset.at("game/logo/logo_b.pak");
+            CHECK(memcmp(&v[old_at], game.data.at("game/logo/logo_b.pak").data(), 384) == 0);
+            MemIo vio;
+            vio.under = &io;
+            vio.virt[GAME] = &p;
+            vio.archives = io.archives;
+            const jmods::Archive va = jmods::load_archive(vio, GAME);
+            const auto& row = va.rows[va.index.at("game/logo/logo_b.pak")];
+            CHECK(va.ok && row.size == big.size() && row.extract == big.size() && row.offset == expect_virt - game.toc_offset);
+        }
+    }
+}
+
 int main()
 {
     MemIo io;
@@ -1673,9 +1804,11 @@ int main()
     test_roster(io);
     test_card_as(io);
     test_loose();
+    test_grown_archives();
 #ifdef MODS_GLUE_FILES
     test_glue_files(io, game, chara);
     test_glue_loose();
+    test_glue_grow();
 #endif
 
     std::printf("%s: %d passed, %d failed\n", g_fail ? "FAIL" : "PASS", g_pass, g_fail);

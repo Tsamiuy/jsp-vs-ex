@@ -62,6 +62,7 @@
 #endif
 
 extern "C" void jsp_online_refuse_for_mods(void);   /* jsp_online.cpp: the game's own online off for this session, with the reason */
+extern "C" int jsp_mods_set_cpk_size(const char* archive, uint64_t expect, uint64_t now);   /* jsp_mods_cpksize.cpp (ENHANCEMENT, grown archives) */
 
 namespace {
 
@@ -328,6 +329,7 @@ struct State {
     std::map<std::string, Served> served;   // by archive_key (the basename; case folded on Windows)
     std::mutex mu;
     std::map<std::string, Verified> verified;   // by path_key of the host path; filled at start for every copy found, later on first open
+    bool grown = false;   // ENHANCEMENT (grown archives): a served archive is larger than its copies (stats by path report the virtual size)
 };
 State* g_st = nullptr;                                // set once by jsp_mods_init, never freed (fds may outlive any teardown)
 std::atomic<int> g_kind{ (int)DigestKind::None };   // the set's DigestKind (Refused also after a gameplay copy differs)
@@ -415,10 +417,26 @@ bool loose_log_once(const std::string& key)
     std::lock_guard<std::mutex> lk(g_st->mu);
     return g_st->loose_logged.insert(key).second;
 }
+std::string check_copy(const Served& s, const char* host_path, uint64_t* size_out);
 int p_resolve(const char* guest, char* host, size_t cap, uint64_t* vsize)
 {
     const LooseEntry* e = loose_entry(guest);
-    if (!e) return 0;
+    if (!e) {
+        // ENHANCEMENT (grown archives): a stat by path of a served archive that grew reports the virtual size, as an fd's fstat does
+        // (ps3emu/fs_vfile.h serves only fds). The host path is left alone; only the planned copy is answered with the virtual size.
+        State* st = g_st;
+        if (vsize && host && host[0] && st && st->grown) {
+            const auto it = st->served.find(archive_key(host, g_fold_case));
+            if (it != st->served.end() && it->second.plan.virt_size != it->second.plan.orig_size) {
+                std::lock_guard<std::mutex> lk(st->mu);
+                const std::string key = path_key(host, g_fold_case);
+                auto v = st->verified.find(key);
+                if (v == st->verified.end()) { Verified r; r.why = check_copy(it->second, host, &r.size); v = st->verified.emplace(key, r).first; }
+                if (v->second.why.empty()) *vsize = it->second.plan.virt_size;
+            }
+        }
+        return 0;
+    }
     if (e->host.size() + 1 > cap) {   // the game would read the game-folder path (or nothing) under a digest that says modded
         if (loose_log_once("cap " + e->s.path)) logl("[mods] loose " + e->s.path + ": the host path is too long for the open: not served, the set no longer runs as listed (online refused)");
         g_kind.store((int)DigestKind::Refused);
@@ -640,6 +658,11 @@ extern "C" void jsp_mods_init(const char* vfs_root, const char* eboot, const cha
     opt.list_name = c.list;
     opt.title_id = title_id ? title_id : "";
     opt.eboot_id = eboot_id(eboot);
+    {   // ENHANCEMENT (grown archives): replacements larger than their slot, US 1.00 only (the size table's address); JSP_MODS_APPEND=0 turns it off
+        std::string k4;
+        const char* ap = env_utf8("JSP_MODS_APPEND", k4);
+        opt.allow_append = opt.title_id == "BLUS31519" && !(ap && std::string(ap) == "0");
+    }
     std::string disc = vfs_root && *vfs_root ? vfs_root : ".";
     while (!disc.empty() && (disc.back() == '/' || disc.back() == '\\')) disc.pop_back();
     const std::string disc_dir = disc + "/PS3_GAME/USRDIR/data/PS3/";
@@ -660,6 +683,23 @@ extern "C" void jsp_mods_init(const char* vfs_root, const char* eboot, const cha
         s.check = copy_check(st->set, kv.second);
         s.gameplay = gameplay_archive(st->set, kv.first);
         s.logged.reset(new std::atomic<bool>[kv.second.overrides.size() + 1]());
+    }
+    // ENHANCEMENT (grown archives): the image checks each archive's size against its table (ASSUMPTION, see jsp_mods_cpksize.cpp); a grown
+    // archive's row is set to the virtual size before the guest starts. If the table is not the expected one, that archive is read stock (a
+    // grown size the game rejects would leave the boot black) and the set no longer runs as listed (Refused, also for a cosmetic-only set).
+    for (auto it = st->served.begin(); it != st->served.end();) {
+        const Plan& pl = it->second.plan;
+        if (pl.virt_size == pl.orig_size) { ++it; continue; }
+        if (jsp_mods_set_cpk_size(pl.archive.c_str(), pl.orig_size, pl.virt_size)) {
+            logl(fmt("[mods] grow %s: the image's archive size table now names %llu B", pl.archive.c_str(), (unsigned long long)pl.virt_size));
+            st->grown = true;
+            ++it;
+        } else {
+            logl(fmt("[mods] grow %s: the image's archive size table could not be set (another disc or an unexpected table): the archive is read "
+                     "stock and the set does not run as listed", pl.archive.c_str()));
+            st->set.digest_kind = DigestKind::Refused;
+            it = st->served.erase(it);
+        }
     }
     // Every copy the game can open, checked now, before the digest is published: hdd0 is PS3_HDD0_ROOT, else the disc root (ppu_fs host_path).
     bool gameplay_differs = false;
@@ -708,10 +748,11 @@ extern "C" void jsp_mods_init(const char* vfs_root, const char* eboot, const cha
     g_kind.store((int)st->set.digest_kind);
     g_roster = st->set.roster;
     g_st = st;
-    if (!st->loose.empty()) {
+    if (!st->loose.empty() || st->grown) {   // ENHANCEMENT (grown archives): the resolver also answers stats of a grown archive
         __atomic_store_n(&g_ps3_fs_vfile_ops, &k_ops, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ps3_fs_path_ops, &k_path_ops, __ATOMIC_RELEASE);
-        logl(fmt("[mods] serving %llu loose file(s) through the path resolver", (unsigned long long)st->loose.size()));
+        if (!st->loose.empty())
+            logl(fmt("[mods] serving %llu loose file(s) through the path resolver", (unsigned long long)st->loose.size()));
     }
     if (!st->served.empty()) {
         __atomic_store_n(&g_ps3_fs_vfile_ops, &k_ops, __ATOMIC_RELEASE);
