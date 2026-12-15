@@ -178,9 +178,9 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2513 | feature | libs/video/rsx_fp_decompiler.c | rsx (d3d12) | SHADOW_RPDB, SHADOW_SOFT, SHADOW_SCALE | - |
 | 2514 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_DEPTH_DIRECT | - |
 | 2515 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_TAP_SCALE | - |
-| 2516 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_TRAINING_LABEL, JSP_MENU_LABEL_DIR, JSP_MENU_LABEL_DUMP | jsp_menu_label_set: jsp_overlay_api.h:41, jsp_port_menu.cpp:1212; art from installer/tools/menu_label_art.py |
-| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:924-1022, jsp_net_game.cpp:350-367, 1539 |
-| 2518 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_MASK, JSP_MENU_TRAINING_LABEL | jsp_menu_label_panel: jsp_overlay_api.h:39, jsp_port_menu.cpp:700 |
+| 2516 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_TRAINING_LABEL, JSP_MENU_LABEL_DIR, JSP_MENU_LABEL_DUMP | jsp_menu_label_set: jsp_overlay_api.h:41, jsp_port_menu.cpp:780; art from installer/tools/menu_label_art.py |
+| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:252-557, jsp_net_game.cpp:366-380, 1552 |
+| 2518 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_MASK, JSP_MENU_TRAINING_LABEL | jsp_menu_label_panel: jsp_overlay_api.h:39, jsp_port_menu.cpp:192 |
 | 2519 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHARPEN | - |
 | 2520 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | ANISO | - |
 | 2900 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) |  | - |
@@ -225,7 +225,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 6018 | fix | libs/network/sceNpBasic.c, libs/network/sceNpBasic.h, libs/network/tests/test_np_basic_dialogs.c | net (np) dialogs |  | - (host test installer/tools/np_dialogs_test.sh) |
 | 6019 | fix | libs/network/np_psnr.c, libs/network/sceNp.c, libs/network/sceNpBasic.c, libs/network/sceNpMatching2.c, libs/network/sceNpSignaling.c, libs/network/tests/test_np_identity_log.c, runtime/syscalls/evt_full_log.h, runtime/syscalls/sys_event.c, runtime/syscalls/tests/test_evt_full_log.c | net (np) log |  | none (tested by installer/tools/np_log_test.sh) |
 | 6500 | feature | libs/input/cellPad.c | input | INPUT_MODE, MOUSE_SENS, PAD_NO_KEYBOARD, PAD_KEYS_SPLIT ... | g_pad_arrows_dpad, g_pad_mouse_look, g_pad_mouse_menus, g_pad_menu_jump, g_pad_menu_layout: jsp_game.cpp:82-88; INPUT_MODE in jsp_settings.h:107 |
-| 6501 | feature | libs/input/cellPad.c, runtime/spu/spu_channels.c, runtime/spu/spu_dma.h | input + spu hook |  | g_cellpad_filter, g_cellpad_rstick_filter, g_cellpad_want_p2, g_spu_put_hook_img: jsp_game.cpp:75-78, jsp_autopilot.cpp:25, jsp_fight_hash.cpp:136, jsp_port_menu.cpp:80 |
+| 6501 | feature | libs/input/cellPad.c, runtime/spu/spu_channels.c, runtime/spu/spu_dma.h | input + spu hook |  | g_cellpad_filter, g_cellpad_rstick_filter, g_cellpad_want_p2, g_spu_put_hook_img: jsp_game.cpp:75-78, jsp_autopilot.cpp:25, jsp_fight_hash.cpp:136, jsp_port_menu.cpp:83 |
 | 6502 | feature | include/ps3emu/fs_vfile.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_vfile.cpp, tools/test_ppu_fs_vfile.py | fs |  | g_ps3_fs_vfile_ops: jsp_mods.cpp:593 |
 | 6503 | feature | CMakeLists.txt, libs/input/cellPad.c | input (DualSense HID) + build | PAD_NO_DUALSENSE | - |
 | 6504 | feature | include/ps3emu/fs_path_ops.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_path_ops.cpp, tools/test_ppu_fs_path_ops.py | fs |  | g_ps3_fs_path_ops: jsp_mods.cpp:713 |
@@ -233,7 +233,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 7905 | experiment | libs/network/sysNet_probe.h, libs/network/sysNet_probe.inc, libs/network/sysNet.c, libs/input/cellPad.c | net (sys_net probe) + input | PS3_NET_PROBE_ARM_SCRIPT, PS3_NET_PROBE_DURATION_MS, PS3_NET_PROBE_BUDGET | ps3_net_probe_init/_poll/_index/_output_failed/_script_report, g_cellpad_script_report_index/_observer: jsp_net_probe.cpp:44-104 |
 | 7906 | experiment | libs/network/np_psnr.h, libs/network/np_psnr.c, libs/network/sceNpMatching2.c, libs/network/tests/test_np_matching2.c | net (np matching2) |  | none (tested by installer/tools/matching2_context_test.py) |
 | 7907 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) default | PIPE (2912's two-thread drawing, now on unless `PIPE=0`) | setting default (settings_test.cpp) |
-| 7908 | experiment | libs/input/cellPad.c, libs/input/pad_join.h | input (multi-pad join) | PAD_JOIN, PAD_PAD_P2 | g_pad_join_notify, pad_join_request: jsp_port_menu.cpp:77-78, set at :1193 |
+| 7908 | experiment | libs/input/cellPad.c, libs/input/pad_join.h | input (multi-pad join) | PAD_JOIN, PAD_PAD_P2 | g_pad_join_notify, pad_join_request: jsp_port_menu.cpp:80-81, set at :757 |
 | 7909 | experiment | libs/input/cellPad.c, libs/input/pad_hid.h, libs/input/pad_join.h | input (PlayStation HID) | PAD_NO_PLAYSTATION, PAD_NO_DUALSENSE | none (tested by installer/tools/pad_join_test.c) |
 | 7910 | experiment | libs/video/cellGcmSys.c | rollback: gcm view |  | cellGcm_io_mapping: jsp_snapshot.cpp:79 |
 | 7911 | experiment | libs/spurs/cellFiber.c, runtime/ppu/ppu_hle.cpp, runtime/ppu/ppu_loader.cpp, runtime/ppu/ppu_sysprx.cpp, runtime/syscalls/sys_event.c, runtime/syscalls/sys_ppu_thread.c, runtime/syscalls/sys_semaphore.c, runtime/syscalls/sys_snapshot_census.c | rollback: sync census (threads/hle) |  | ps3_lwmutex_census, ps3_hle_thread_census, g_ps3_hle_mark_on, ps3_syscall_census: jsp_snapshot.cpp:83-90 |
