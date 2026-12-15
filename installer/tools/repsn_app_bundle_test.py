@@ -8,7 +8,7 @@ No network, no Windows: fetch_toolchain.fetch_one runs through its injected open
     and the manifest passes fetch_toolchain's strict check;
   * fetch: a matching hash is accepted and unpacked; a mismatch is refused and the download deleted; a SHA256SUMS that disagrees
     is refused; a '..' or absolute zip member is refused;
-  * stage_repsn_app.py: the six-file zip folder is checked whole, and its five files (not re-psn-window.exe) are copied byte for byte; a missing exe, another folder name, an extra
+  * stage_repsn_app.py: the eight-file zip folder is checked whole, and its six files (not re-psn-window.exe nor THIRD-PARTY-WINDOW.txt) are copied byte for byte; a missing exe, another folder name, an extra
     file or a cache entry without the manifest's hash is refused, and nothing is written into the payload folder;
   * jsp.iss, installer.yml, assemble_payload.py, assemble_portable.py and NOTICE.md: the task is unchecked and only exists with
     /DRepsnApp, nothing starts the app or adds a firewall rule, the caveats are there, the payload and the portable zip never
@@ -36,10 +36,10 @@ import stage_repsn_app as sra  # noqa: E402
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parents[1]).resolve()
 fails = []
 
-PIN_URL = "https://github.com/undecuple/re-psn/releases/download/v0.9.0/re-psn-app-v0.9.0-windows-amd64.zip"
-PIN_LIST = "https://github.com/undecuple/re-psn/releases/download/v0.9.0/SHA256SUMS"
-PIN_SHA = "6849472d54a7c5489625c0bfcf0a3bef63a47b702209dacae52588325aeb50c8"
-FOLDER = "re-psn-app-v0.9.0-windows-amd64"
+PIN_URL = "https://github.com/undecuple/re-psn/releases/download/v0.16.0/re-psn-app-v0.16.0-windows-amd64.zip"
+PIN_LIST = "https://github.com/undecuple/re-psn/releases/download/v0.16.0/SHA256SUMS"
+PIN_SHA = "143470495887a89254e763baab92c7342d70da606f092363f4dc928f036da3a0"
+FOLDER = "re-psn-app-v0.16.0-windows-amd64"
 ZIPNAME = FOLDER + ".zip"
 
 
@@ -59,10 +59,10 @@ check("pinned url", e.get("url") == PIN_URL)
 check("pinned sha256", e.get("sha256") == PIN_SHA)
 check("SHA256SUMS list is cross-checked", e.get("sha256_list") == PIN_LIST)
 check("stage_only zip, folder kept (no strip_top)", e.get("stage_only") is True and e.get("archive") == "zip" and not e.get("strip_top"))
-check("pin confirmed, version 0.9.0", e.get("pin") == "confirmed" and e.get("version") == "0.9.0")
+check("pin confirmed, version 0.16.0", e.get("pin") == "confirmed" and e.get("version") == "0.16.0")
 check("licence and notice name MIT and both copyright holders",
       "MIT" in e.get("license", "") and "sp00nz" in e.get("notice", "") and "undecuple" in e.get("notice", ""))
-check("release page is the v0.9.0 tag", e.get("release_page") == "https://github.com/undecuple/re-psn/releases/tag/v0.9.0")
+check("release page is the v0.16.0 tag", e.get("release_page") == "https://github.com/undecuple/re-psn/releases/tag/v0.16.0")
 check("manifest passes the strict check", ft.validate(manifest, ("https",), strict=True) == [])
 check("stage script's folder name follows the manifest version", sra.folder_name(e.get("version", "")) == FOLDER)
 
@@ -97,7 +97,7 @@ def opener_for(zip_bytes, sums_text):
 
 
 def sums(digest):
-    return "%s  re-psn-v0.9.0-windows-amd64.zip\n%s  %s\n" % ("1" * 64, digest, ZIPNAME)
+    return "%s  re-psn-v0.16.0-windows-amd64.zip\n%s  %s\n" % ("1" * 64, digest, ZIPNAME)
 
 
 def fetch(zip_bytes, manifest_sha, list_sha):
@@ -143,35 +143,7 @@ for what, name in (("'..' member", FOLDER + "/../evil.exe"), ("absolute member",
 
 
 # ---------------------------------------------------------------------------------------------------- staging
-LIC_TEXTS = {"https://example.invalid/%d/LICENSE" % i: ("licence text %d\nCopyright (c) 200%d Someone\n" % (i, i)).encode() for i in range(3)}
-
-
-def fixture_table(base, bad_hash=False):
-    rows = []
-    for i, (url, data) in enumerate(LIC_TEXTS.items()):
-        h = hashlib.sha256(data).hexdigest()
-        if bad_hash and i == 1:
-            h = "5" * 64
-        rows.append(dict(zip(("module", "version", "licence", "copyright", "file", "sha256", "url"),
-                             ("example.invalid/mod%d" % i, "v1.%d.0" % i, "MIT", "Copyright (c) 200%d Someone" % i, "mod%d-LICENSE.txt" % i, h, url))))
-    t = base / "table.json"
-    t.write_text(json.dumps({"modules": rows}), encoding="utf-8")
-    return str(t)
-
-
-class Opener:
-    """Serves the fixture texts; counts the requests; a URL not in the dict is a 404."""
-    def __init__(self, texts=LIC_TEXTS):
-        self.texts, self.calls = texts, []
-
-    def __call__(self, url):
-        self.calls.append(url)
-        if url not in self.texts:
-            raise OSError("404 " + url)
-        return io.BytesIO(self.texts[url])
-
-
-def stage_case(mutate=None, fetched=True, sha=PIN_SHA, out_in_payload=False, bad_hash=False, opener=None):
+def stage_case(mutate=None, fetched=True, sha=PIN_SHA, out_in_payload=False):
     """A fake cache (fetched.json + tree) for the real manifest entry; -> (exit code, out dir, payload dir, log)."""
     base = pathlib.Path(tempfile.mkdtemp(prefix="repsnstage"))
     cache, payload = base / "cache", base / "payload"
@@ -184,38 +156,35 @@ def stage_case(mutate=None, fetched=True, sha=PIN_SHA, out_in_payload=False, bad
     if mutate:
         mutate(cache / "trees" / "re-psn-app")
     if fetched:
-        ft.write_fetched(str(cache), {"re-psn-app": {"sha256": sha, "version": "0.9.0", "url": PIN_URL, "files": 6}})
+        ft.write_fetched(str(cache), {"re-psn-app": {"sha256": sha, "version": "0.16.0", "url": PIN_URL, "files": 8}})
     out = (payload / "re-psn-app") if out_in_payload else (base / "out")
     before = sorted(str(p.relative_to(payload)) for p in payload.rglob("*"))
     log = io.StringIO()
-    opener = opener or Opener()
-    rc = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache), str(out), str(payload), log, fixture_table(base, bad_hash), opener)
-    stage_case.last_opener = opener
+    rc = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache), str(out), str(payload), log)
     after = sorted(str(p.relative_to(payload)) for p in payload.rglob("*"))
     check("stage: payload folder unchanged", before == after)
     return rc, out, base, log.getvalue()
 
 
 rc, out, base, log = stage_case()
-check("stage: the six-file zip is staged (exit 0)", rc == 0)
-STAGED = ["LICENSE", "NOTICE.md", "README.md", "re-psn-app.exe", "re-psn-host.exe"]
-check("stage: exactly the folder with the five release files and the generated licence file",
-      sorted(os.listdir(out)) == sorted([FOLDER, sra.MARKER]) and sorted(os.listdir(out / FOLDER)) == sorted(STAGED + ["THIRD-PARTY-LICENSES.txt"])
-      and sorted(sra.FILES) == STAGED and len(os.listdir(out / FOLDER)) == 6)
+check("stage: the eight-file zip is staged (exit 0)", rc == 0)
+STAGED = ["LICENSE", "NOTICE.md", "README.md", "THIRD-PARTY-GO.txt", "re-psn-app.exe", "re-psn-host.exe"]
+check("stage: exactly the folder with the six release files (the Go licence texts included)",
+      sorted(os.listdir(out)) == sorted([FOLDER, sra.MARKER]) and sorted(os.listdir(out / FOLDER)) == sorted(STAGED)
+      and sorted(sra.FILES) == sorted(STAGED) and len(os.listdir(out / FOLDER)) == 6)
 STAGED_OUT = out
-check("stage: re-psn-window.exe is not staged (it is in the archive, and left out)",
-      "re-psn-window.exe" in FIXTURE and not (out / FOLDER / "re-psn-window.exe").exists() and "re-psn-window.exe" not in sra.FILES)
-check("stage: the five are copied byte for byte", all((out / FOLDER / n).read_bytes() == FIXTURE[n] for n in STAGED))
+check("stage: re-psn-window.exe and THIRD-PARTY-WINDOW.txt are not staged (they are in the archive, and left out)",
+      "re-psn-window.exe" in FIXTURE and "THIRD-PARTY-WINDOW.txt" in FIXTURE and not (out / FOLDER / "re-psn-window.exe").exists()
+      and not (out / FOLDER / "THIRD-PARTY-WINDOW.txt").exists() and "re-psn-window.exe" not in sra.FILES and "THIRD-PARTY-WINDOW.txt" not in sra.FILES)
+check("stage: the six are copied byte for byte", all((out / FOLDER / n).read_bytes() == FIXTURE[n] for n in STAGED))
 check("stage: no .partial left", not os.path.exists(str(out) + ".partial"))
-tp = (out / FOLDER / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
-check("licences: THIRD-PARTY-LICENSES.txt holds every module's name, version, copyright line and full text",
-      all(("example.invalid/mod%d v1.%d.0" % (k, k)) in tp and d.decode().rstrip("\n") in tp for k, d in enumerate(LIC_TEXTS.values())))
-check("licences: each text was fetched once from its pinned URL", sorted(stage_case.last_opener.calls) == sorted(LIC_TEXTS))
 shutil.rmtree(base, ignore_errors=True)
 
 for what, mutate in (
         ("re-psn-host.exe missing", lambda t: (t / FOLDER / "re-psn-host.exe").unlink()),
         ("re-psn-window.exe missing (the archive must still hold it)", lambda t: (t / FOLDER / "re-psn-window.exe").unlink()),
+        ("THIRD-PARTY-GO.txt missing", lambda t: (t / FOLDER / "THIRD-PARTY-GO.txt").unlink()),
+        ("THIRD-PARTY-WINDOW.txt missing (the archive must still hold it)", lambda t: (t / FOLDER / "THIRD-PARTY-WINDOW.txt").unlink()),
         ("LICENSE missing", lambda t: (t / FOLDER / "LICENSE").unlink()),
         ("wrong folder name", lambda t: (t / FOLDER).rename(t / "re-psn-app-v0.8.0-windows-amd64")),
         ("renamed file", lambda t: (t / FOLDER / "README.md").rename(t / FOLDER / "README.txt")),
@@ -228,13 +197,6 @@ for what, mutate in (
     check("stage: %s leaves no output" % what, not os.path.exists(out))
     shutil.rmtree(base, ignore_errors=True)
 
-rc, out, base, log = stage_case(bad_hash=True)
-check("stage: a licence text with another SHA-256 is refused, nothing staged", rc == 1 and "pinned" in log and not os.path.exists(out))
-shutil.rmtree(base, ignore_errors=True)
-rc, out, base, log = stage_case(opener=Opener({}))
-check("stage: a licence text that cannot be fetched is refused, nothing staged", rc == 1 and "licence text" in log and not os.path.exists(out))
-shutil.rmtree(base, ignore_errors=True)
-
 # an older --out from a previous run does not survive a refused one
 base = pathlib.Path(tempfile.mkdtemp(prefix="repsnold"))
 rc0, out0, base0, _ = stage_case()
@@ -242,8 +204,8 @@ shutil.rmtree(base, ignore_errors=True)
 check("stage: (setup) a first run stages", rc0 == 0 and os.path.isdir(out0))
 cache0, payload0 = base0 / "cache", base0 / "payload"
 (base0 / "out.partial").mkdir()
-rc1 = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache0), str(out0), str(payload0), io.StringIO(),
-                fixture_table(base0, bad_hash=True), Opener())
+shutil.rmtree(str(cache0 / "trees"))   # the cache no longer holds the app: the second run is refused
+rc1 = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache0), str(out0), str(payload0), io.StringIO())
 check("stage: a refused run removes the older --out and a stale .partial", rc1 == 1 and not os.path.exists(out0) and not os.path.exists(str(out0) + ".partial"))
 shutil.rmtree(base0, ignore_errors=True)
 
@@ -254,8 +216,8 @@ def refused_keeps(what, make_out, **kw):
     make_out(out_)
     cache_, payload_ = base_ / "cache", base_ / "payload"
     tgt = kw.get("target") or out_
-    rc_ = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache_), str(tgt), str(payload_), io.StringIO(),
-                    fixture_table(base_, bad_hash=True), Opener())
+    shutil.rmtree(str(cache_ / "trees"))   # a run that would be refused
+    rc_ = sra.stage(str(root / "installer/tools/toolchain.json"), str(cache_), str(tgt), str(payload_), io.StringIO())
     return rc_, tgt, base_
 
 
@@ -267,7 +229,7 @@ def precious(o):
 rc_, tgt, base_ = refused_keeps("unrelated", precious)
 check("stage: an unrelated existing --out survives a refused run", rc_ == 1 and (tgt / "keep.txt").read_text() == "mine\n")
 shutil.rmtree(base_, ignore_errors=True)
-rc_, tgt, base_ = refused_keeps("unrelated, bad hash and a good first run", precious)
+rc_, tgt, base_ = refused_keeps("unrelated, a refused run", precious)
 check("stage: an unrelated existing --out is refused even when a run would succeed",
       rc_ == 1 and sorted(os.listdir(tgt)) == ["keep.txt"])
 shutil.rmtree(base_, ignore_errors=True)
@@ -290,14 +252,14 @@ check("stage: a folder with other content or a plain file is not ours",
 shutil.rmtree(base_, ignore_errors=True)
 # a symlinked --out given with a trailing slash is still seen as a link: refused, and the link target keeps its contents
 base2 = pathlib.Path(tempfile.mkdtemp(prefix="repsnlnk"))
-(base2 / "tgt" / "re-psn-app-v0.9.0-windows-amd64").mkdir(parents=True)
-(base2 / "tgt" / "re-psn-app-v0.9.0-windows-amd64" / "x").write_text("keep\n")
+(base2 / "tgt" / "re-psn-app-v0.16.0-windows-amd64").mkdir(parents=True)
+(base2 / "tgt" / "re-psn-app-v0.16.0-windows-amd64" / "x").write_text("keep\n")
 (base2 / "emptycache").mkdir()
 os.symlink(str(base2 / "tgt"), str(base2 / "lnk"))
 rc_ = sra.stage(str(root / "installer/tools/toolchain.json"), str(base2 / "emptycache"), str(base2 / "lnk") + os.sep,
                 str(base2 / "payload"), io.StringIO())
 check("stage: a symlinked --out with a trailing slash is refused and its target survives",
-      rc_ == 1 and (base2 / "tgt" / "re-psn-app-v0.9.0-windows-amd64" / "x").exists() and os.path.islink(str(base2 / "lnk")))
+      rc_ == 1 and (base2 / "tgt" / "re-psn-app-v0.16.0-windows-amd64" / "x").exists() and os.path.islink(str(base2 / "lnk")))
 shutil.rmtree(base2, ignore_errors=True)
 
 
@@ -372,7 +334,7 @@ check("jsp.iss: no Exec of the app", not any(re.search(r"repsn|re-psn", x, re.I)
 note = iss[iss.index("RepsnNote.Caption :="):]
 note = note[:note.index(";\n")]
 for w in ("pre-release", "partial", "in progress", "play first, host if it works for you", "unsigned", "SmartScreen",
-          "native Windows is not verified", "Wine", "no public server", "no accounts", "private server for friends",
+          "native Windows is not verified", "Wine", "public server", "play.undecuple.com", "private server for friends",
           "The game connects without the app", "opens in your web browser", "nothing is started", "no firewall rule"):
     check("jsp.iss: caveat %r on the tasks page" % w, w.lower() in note.lower())
 check("jsp.iss: the caveat label sits on the tasks page", "RepsnNote.Parent := WizardForm.SelectTasksPage;" in iss)
@@ -428,11 +390,13 @@ notice = (root / "NOTICE.md").read_text(encoding="utf-8")
 sec = notice[notice.index("## re-psn desktop app"):]
 sec = sec[:sec.index("\n## ", 3)]
 for w in ("Copyright (c) 2026 sp00nz", "Copyright (c) 2026 undecuple", "MIT", "Bubble Tea", "Lip Gloss", "charmbracelet/x/term",
-          "golang.org/x/sync", "golang.org/x/sys", "BSD-3-Clause", "Go standard library", FOLDER, "LICENSE", "NOTICE.md"):
+          "golang.org/x/sync", "golang.org/x/sys", "BSD-3-Clause", "Go standard library", FOLDER, "LICENSE", "NOTICE.md", "THIRD-PARTY-GO.txt"):
     check("NOTICE.md: re-psn section names %r" % w, w in sec)
 # re-psn-window.exe (Rust/Tauri) is not shipped, so no text may still disclose or name it as shipped
-for w in ("re-psn-window", "Tauri", "Rust", "Cargo.lock", "crates.io", "MPL-2.0"):
-    check("NOTICE.md: re-psn section no longer mentions %r" % w, w not in sec)
+for w in ("Tauri", "Cargo.lock", "crates.io", "MPL-2.0"):
+    check("NOTICE.md: re-psn section does not mention %r" % w, w not in sec)
+check("NOTICE.md: the window program and its licence texts are named as left out",
+      "re-psn-window.exe" in sec and "THIRD-PARTY-WINDOW.txt" in sec and "not shipped" in sec)
 lic = e.get("license", "")
 check("toolchain.json: licence names the Go programs only",
       "re-psn-app.exe, re-psn-host.exe" in lic and not any(w in lic for w in ("re-psn-window", "Rust", "Tauri", "Cargo.lock", "MPL-2.0")))
@@ -441,32 +405,13 @@ check("assemble_payload.py: NOTICE.txt names no window program, Rust, Tauri or C
 check("jsp.iss and the installer README say the window is left out", "without its window program" in iss and "deliberately left out" in
       (root / "installer/README.md").read_text(encoding="utf-8"))
 
-# ---- the Go modules' licence texts (re-psn v0.9.0: app/go.mod and go.sum, modules built into the two Go programs)
-rows, bad = sra.load_table()
-check("licences: the real table loads", rows and not bad)
-EXPECT = {
-    "Go standard library": "go1.27.4", "golang.org/x/sync": "v0.22.0", "golang.org/x/sys": "v0.47.0",
-    "charm.land/bubbletea/v2": "v2.1.1", "charm.land/lipgloss/v2": "v2.0.6", "github.com/charmbracelet/x/term": "v0.2.2",
-    "github.com/charmbracelet/x/ansi": "v0.11.9",
-    "github.com/charmbracelet/x/windows": "v0.2.2", "github.com/charmbracelet/colorprofile": "v0.4.3",
-    "github.com/charmbracelet/ultraviolet": "v0.0.0-20261008173134-6b8d4baf91b4", "github.com/clipperhouse/displaywidth": "v0.11.0",
-    "github.com/clipperhouse/uax29/v2": "v2.7.0", "github.com/lucasb-eyer/go-colorful": "v1.4.1", "github.com/mattn/go-runewidth": "v0.0.30",
-    "github.com/muesli/cancelreader": "v0.2.2", "github.com/rivo/uniseg": "v0.4.7", "github.com/xo/terminfo": "v1.0.0"}
-check("licences: the table has exactly the pinned modules at their versions", {x["module"]: x["version"] for x in rows} == EXPECT and len(rows) == len(EXPECT))
-check("licences: every module has a licence id, a copyright line, an https URL naming its tag or commit and a plain file name",
-      all(x["licence"] in ("MIT", "BSD-3-Clause") and "Copyright" in x["copyright"] and x["url"].startswith("https://raw.githubusercontent.com/")
-          and x["file"].endswith("-LICENSE.txt") and "/" not in x["file"] for x in rows))
-check("licences: names of the cached texts are unique", len({x["file"] for x in rows}) == len(rows))
-
-notice_all = (root / "NOTICE.md").read_text(encoding="utf-8")
-secn = notice_all[notice_all.index("## re-psn desktop app"):]
-secn = secn[:secn.index("\n## ", 3)]
-check("NOTICE.md: re-psn section points to THIRD-PARTY-LICENSES.txt and the table",
-      "THIRD-PARTY-LICENSES.txt" in secn and "repsn_app_licenses.json" in secn)
-check("NOTICE.md: every module, version and copyright line is listed",
-      all(x["module"] in secn and x["version"] in secn and x["copyright"] in secn for x in rows))
-check("toolchain.json: the notice no longer says the folder is copied unchanged", "unchanged" not in e.get("notice", "")
-      and "THIRD-PARTY-LICENSES.txt" in e.get("notice", ""))
+# ---- the Go modules' licence texts come from the release itself (THIRD-PARTY-GO.txt), nothing is generated or fetched here
+check("repsn_app_licenses.json and the generated THIRD-PARTY-LICENSES.txt are gone",
+      not (root / "installer/tools/repsn_app_licenses.json").exists()
+      and not any("THIRD-PARTY-LICENSES" in (root / f).read_text(encoding="utf-8") for f in
+                  ("installer/tools/stage_repsn_app.py", "installer/jsp.iss", "installer/tools/assemble_payload.py", "NOTICE.md", "installer/tools/toolchain.json")))
+check("toolchain.json: the notice names THIRD-PARTY-GO.txt and says the folder is copied unchanged",
+      "THIRD-PARTY-GO.txt" in e.get("notice", "") and "unchanged" in e.get("notice", ""))
 
 # the release zip and its files are never in git
 try:

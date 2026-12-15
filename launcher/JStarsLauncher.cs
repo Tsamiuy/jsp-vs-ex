@@ -126,6 +126,10 @@ namespace JStarsLauncher
     class OnlineIni
     {
         public const int MaxFileBytes = 64 * 1024, MaxLineBytes = 512, MaxPresets = 64;
+        // ENHANCEMENT (zero-config online): the re-psn server used when repsn.ini has no server line (the public re-psn server; its player
+        // website re-psn.undecuple.com has the Join page). The port repeats it as kDefaultServer in jsp_online.cpp; online_option_test.py compares
+        // the three. Only the server has a default: the method stays Off until it is picked, and a server line a player wrote is never replaced.
+        public const string DefaultServer = "play.undecuple.com:36100";
 
         class Sec { public string Name; public List<string> Lines = new List<string>(); }   // Name == null: lines before the first header
         readonly List<Sec> secs = new List<Sec>();
@@ -436,7 +440,7 @@ namespace JStarsLauncher
     class Preset { public string Label, Address, Name; }
 
     // ENHANCEMENT: the optional re-psn desktop app (the installer's unticked task "repsnapp"; installer/tools/stage_repsn_app.py): the
-    // release's folder beside the launcher, kept as it is. The Online tab of an installed launcher opens re-psn-app.exe with the arguments "ui --browser": v0.9.0's run() (cmd/re-psn-app/main.go) takes flags only after the ui
+    // release's folder beside the launcher, kept as it is. The Online tab of an installed launcher opens re-psn-app.exe with the arguments "ui --browser": v0.16.0's run() (cmd/re-psn-app/main.go) takes flags only after the ui
     // subcommand (ui.go), a bare --browser is an unknown command (exit 2), and without --browser it hands the start to a re-psn-window.exe beside
     // it (window.go findWindowProgram), so with it the app always opens the player's web browser. The launcher does not wait for it and adds no
     // firewall rule. re-psn-app.exe needs re-psn-host.exe beside it; re-psn-window.exe is not shipped (the app opens the browser) and is ignored if present. Host test: launcher_repsn_app_test.py.
@@ -444,7 +448,7 @@ namespace JStarsLauncher
 
     static class RepsnApp
     {
-        public const string Folder = "re-psn-app-v0.9.0-windows-amd64";   // the re-psn-app entry of installer/tools/toolchain.json
+        public const string Folder = "re-psn-app-v0.16.0-windows-amd64";   // the re-psn-app entry of installer/tools/toolchain.json
         public const string AppExe = "re-psn-app.exe";
         static readonly string[] Exes = { AppExe, "re-psn-host.exe" };
 
@@ -1524,6 +1528,7 @@ namespace JStarsLauncher
         // set by hand still wins there). Keys that belong to the game itself are never shown or written here.
         // =====================================================================
         RadioButton rbOnOff, rbOnRepsn, rbOnComm;
+        bool serverIsDefault;   // the box shows OnlineIni.DefaultServer because the file has no server line (cleared once the player edits the box)
         TextBox repsnServerBox, repsnNameBox, presetLabelBox, presetAddrBox, presetNameBox;
         ListBox presetList;
         Button lanBtn, presetAddBtn, presetUpdBtn, presetDelBtn, presetActiveBtn, onlineSaveBtn;
@@ -1559,9 +1564,9 @@ namespace JStarsLauncher
             repsnPanel.Controls.Add(new Label { Text = "re-psn server", Location = P(16, 0), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
             repsnPanel.Controls.Add(new Label { Text = "Server", Location = P(16, 28), Size = Z(110, 20) });
             repsnServerBox = new TextBox { Location = P(130, 25), Width = S(260), MaxLength = 260 };
-            repsnServerBox.TextChanged += delegate { OnlineChanged(); };
+            repsnServerBox.TextChanged += delegate { if (repsnServerBox.Text != OnlineIni.DefaultServer) serverIsDefault = false; OnlineChanged(); };
             repsnPanel.Controls.Add(repsnServerBox);
-            repsnPanel.Controls.Add(new Label { Text = "host or host:port, port 36100 when left out", Location = P(400, 28), AutoSize = true, ForeColor = SystemColors.GrayText });
+            repsnPanel.Controls.Add(new Label { Text = "host or host:port, port 36100 when left out; empty file: " + OnlineIni.DefaultServer + " (default)", Location = P(400, 28), AutoSize = true, ForeColor = SystemColors.GrayText });
             repsnPanel.Controls.Add(new Label { Text = "Online name", Location = P(16, 60), Size = Z(110, 20) });
             repsnNameBox = new TextBox { Location = P(130, 57), Width = S(160), MaxLength = 16 };
             repsnNameBox.TextChanged += delegate { OnlineChanged(); };
@@ -1636,7 +1641,7 @@ namespace JStarsLauncher
         // ENHANCEMENT: the re-psn desktop app's caveats, the same words as the installer's tasks page (installer/jsp.iss).
         const string RepsnAppNote = "re-psn desktop app: pre-release, and the app is partial / in progress. Play first, host if it works for you. " +
             "It is unsigned, so Windows SmartScreen may warn. Hosting from it on native Windows is not verified (tested only under Wine). " +
-            "There is no public server and no accounts: each host is a private server for friends. The game connects without the app. It opens in your web browser.";
+            "There is a public server (play.undecuple.com) and each host can run a private server for friends. The game connects without the app. It opens in your web browser.";
 
         // Opens re-psn-app.exe with "ui --browser" (the web browser start; see RepsnApp) and does not wait for it; it runs on its own and the launcher sends it nothing else.
         void OpenRepsnApp()
@@ -1841,7 +1846,9 @@ namespace JStarsLauncher
                 note = note == null ? rn : note + " " + rn;
             }
             rbOnRepsn.Checked = on1; rbOnComm.Checked = on2; rbOnOff.Checked = !on1 && !on2;
-            repsnServerBox.Text = ri.Get("repsn", "server") ?? "";
+            string savedServer = ri.Get("repsn", "server");
+            serverIsDefault = string.IsNullOrEmpty(savedServer);
+            repsnServerBox.Text = serverIsDefault ? OnlineIni.DefaultServer : savedServer;
             repsnNameBox.Text = ri.Get("repsn", "name") ?? "";
             presets.Clear(); loadedLabels.Clear();
             foreach (string l in ci.PresetLabels())
@@ -1886,13 +1893,16 @@ namespace JStarsLauncher
             e = OnlineIni.Load(CommunityPath(), out ci);
             if (e != null) return e;
 
-            bool writeR = ri.Exists || m == 1 || (OnlineIni.ValidAddress(server) && OnlineIni.ValidName(rname)), writeC = ci.Exists || m == 2 || presets.Count > 0;
+            // an unchanged default is shown, not saved: with the method Off the file keeps no server line
+            bool both = OnlineIni.ValidAddress(server) && OnlineIni.ValidName(rname), writeSrv = m == 1 || (OnlineIni.ValidAddress(server) && !serverIsDefault);
+            bool nameOk = OnlineIni.ValidName(rname);
+            bool writeR = ri.Exists || m == 1 || writeSrv || nameOk, writeC = ci.Exists || m == 2 || presets.Count > 0;
             if (writeR)
             {
                 ri.SetPreamble("; re-psn server settings. Written by the launcher; the game reads it.");
                 ri.Set("repsn", "enabled", m == 1 ? "1" : "0");
-                if (m == 1 || (OnlineIni.ValidAddress(server) && OnlineIni.ValidName(rname)))
-                { ri.Set("repsn", "server", server); ri.Set("repsn", "name", rname); }
+                if (writeSrv) ri.Set("repsn", "server", server);
+                if (m == 1 || nameOk) ri.Set("repsn", "name", rname);
             }
             if (writeC)
             {

@@ -4,11 +4,24 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ## [Unreleased]
 
+### For players
+
+**Changed**
+
+- **Online play has a default server.** With re-psn chosen and no server written, the game now uses the public re-psn server, `play.undecuple.com:36100`; the settings window's Online tab and the in-game Port Settings Online page show it as the default and you can still type another. A server you saved is never replaced, and online stays off until you choose re-psn: only the server value has a default. The player website is re-psn.undecuple.com, and its Join page shows the same server line.
+- **A `repsn.ini` with `enabled=1` and no `server=` line now connects to the public server.** Before, it stayed offline; a `server=` line you wrote is still used as it is. With no `repsn.ini` and the method Off, saving a valid online name now creates the file (with `enabled=0`, the name and no server line).
+- **The optional re-psn desktop app is version 0.16.0.** The installer's unticked re-psn desktop app box now copies the app from re-psn's v0.16.0 release (it was v0.9.0), which includes the member-ID wrap fix. The app still opens in your web browser; its own window program is not copied, because re-psn did not hand-check Play inside the app's window.
+
 ### Technical changes
 
 #### Added
 
 - **Game (rollback netcode, EXPERIMENTAL):** new `installer/port/jsp/jsp_net_pick.h`, the pure rules for two PCs to agree on the character pick after a rollback match: the pick message (18 bytes with a check byte), `PickAgreement` (both sides hold the same locked picks whatever the order, loss or duplication of messages; idle, silence and wait timeouts end the round as "Connection lost") and `roster_apply` (the roster write, same bytes on every PC, in the room's teams, Versus or Together). Header only, with no Windows or game calls, and nothing includes it yet, so the game behaves as before; the post-game prompt and the pick flow that use it come in later pull requests. New host test `installer/tools/net_pick_test.sh`, listed in `tools/ci/host-tests.txt`. From jamesdwise45-spec's community build. Tested: `net_pick_test.sh` passes on Linux (g++ 16.2, `-std=c++20 -Wall -Wextra`: wire format, agreement for 2 to 4 players with 1,200 random runs, roster in both team modes, 18 valid room layouts kept, 10 fixed, 243 team combinations); `net_delay_rule_test.sh` (50 checks, 0 failed) still passes; `repo_checks.py` reports 0 problems; the port syntax check passes 77/77 with MinGW GCC (the header is not part of it, as nothing includes it). Not tested: the header compiled for Windows, the CI compiler (llvm-mingw), a game run, two PCs.
+
+#### Changed
+
+- **Online:** default re-psn server: `kDefaultServer` (`play.undecuple.com:36100`) in `installer/port/jsp/jsp_online.cpp` and `OnlineIni.DefaultServer` in `launcher/JStarsLauncher.cs` and `launcher/JStarsLauncher19.cs`, one constant per language. The port uses it when no `repsn.ini` has a non-empty `server=` line (a bad `server=` line is rejected and logged as before, and the game stays offline: the default never replaces what a player wrote); `--psnr` and `PSNR_SERVER` still win. The method is not defaulted. The Online tab and Port Settings > Online show it as the default and keep it editable; an unchanged default is not written to `repsn.ini` while the method is Off, and is written when re-psn is saved. Tests: `online_settings_test.cpp` (the port, with a default-server block) and `online_option_test.py` (one constant per language, same value, editable box, nothing written for Off).
+- **Installer:** re-psn desktop app pinned at v0.16.0 (`installer/tools/toolchain.json`: `re-psn-app-v0.16.0-windows-amd64.zip`, 9450382 bytes, SHA-256 `143470495887a89254e763baab92c7342d70da606f092363f4dc928f036da3a0`, checked against the release's `SHA256SUMS`; `installer/jsp.iss`, `NOTICE.md`, `docs/ONLINE.md`, the launchers' `RepsnApp.Folder`). The release zip now holds eight files; `stage_repsn_app.py` copies six unchanged, including the release's own `THIRD-PARTY-GO.txt`, and leaves out `re-psn-window.exe` and `THIRD-PARTY-WINDOW.txt`. The generated `THIRD-PARTY-LICENSES.txt`, `installer/tools/repsn_app_licenses.json` and the stager's licence downloads are removed (the stager uses no network now). The known limit "no member-ID wrap fix" is dropped from `docs/ONLINE.md` and `installer/README.md`. The installer caveat no longer says there is no public server. The rollback client in toolkit patch 7918 stays at re-psn v0.8.0.
 
 ## [0.8.0] - 2026-12-14
 

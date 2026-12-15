@@ -41,9 +41,18 @@ struct Env {
     std::function<void(const std::string&)> log;
 };
 
+/* ENHANCEMENT (zero-config online): the re-psn server used when no repsn.ini has a server= line (the public re-psn server; its player
+ * website is re-psn.undecuple.com, the Join page there gives this line). The ONE place of the value in this port: the launcher's
+ * OnlineIni.DefaultServer (JStarsLauncher.cs and JStarsLauncher19.cs) repeats it and installer/tools/online_option_test.py compares the
+ * three. Only the server gets a default: the method stays Off until a player turns re-psn on, and a server= line a player wrote (even a
+ * bad one) always wins. */
+static const char* const kDefaultServer = "play.undecuple.com:36100";
+
 struct Settings {
     int rep_enabled = 0;               /* repsn enabled */
     std::string server, name, comm_id, p2p_port, report_rtt;
+    bool server_seen = false;          /* a non-empty server= line was in a repsn.ini (valid or rejected): then the default is not used */
+    bool server_default = false;       /* server is kDefaultServer because no file had a server= line */
     int com_enabled = 0;
     std::string active;
     std::map<std::string, std::map<std::string, std::string>> presets;   /* name -> {address,name} */
@@ -189,7 +198,7 @@ static void parse(const std::string& path, Kind kind, bool game, Settings& st, c
         if (sec_kind == 0) { reject("key outside a known section"); continue; }
         if (sec_kind == 1) {
             if (k == "enabled") { if (valid_bool(v)) st.rep_enabled = v == "1"; else reject("enabled must be 0 or 1"); }
-            else if (k == "server") { if (valid_hostport(v)) st.server = with_port(v); else reject("bad server, want host[:port]"); }
+            else if (k == "server") { if (!v.empty()) st.server_seen = true; if (valid_hostport(v)) st.server = with_port(v); else reject("bad server, want host[:port]"); }
             else if (k == "name") { if (valid_name(v)) st.name = v; else reject("bad name, want 3-16 of A-Za-z0-9_- starting with a letter"); }
             else if (game && k == "comm_id") { if (valid_comm_id(v)) st.comm_id = v; else reject("bad comm_id"); }
             else if (game && k == "p2p_port") { if (valid_port(v)) st.p2p_port = v; else reject("bad p2p_port"); }
@@ -221,6 +230,7 @@ static std::string join(const std::string& d, const char* f)
 /* What the page in the game shows (jsp_port_menu.cpp): a snapshot of what apply() read and decided at start.
  * Read only (editing works on its own working copy, EditState, below). method: 0 off, 1 re-psn, 2 community (not supported yet), 3 both enabled (refused). */
 struct View {
+    int server_default = 0;   /* the effective server is kDefaultServer: no repsn.ini has a server= line */
     int files = 0, rejected = 0, rep_enabled = 0, com_enabled = 0, online = 0, presets = 0, method = 0, valid = 0;
     char comm[24] = "";   /* repsn.ini comm_id (empty: the caller uses the title default) */
     int report_rtt = 0;   /* repsn.ini report_rtt=1 */
@@ -240,6 +250,7 @@ static int apply(const Env& env, const std::string& shared_dir, const std::strin
     }
     if (!game_dir.empty()) parse(join(game_dir, "repsn.ini"), REPSN, true, st, env);
     if (!st.files) env.log("[online] no settings files found (shared \"" + shared_dir + "\", game \"" + game_dir + "\")");
+    if (st.server.empty() && !st.server_seen) { st.server = kDefaultServer; st.server_default = true; }
 
     bool env_online = has(env, "PSNR_SERVER");
     bool flag_online = !psnr_flag.empty();
@@ -267,7 +278,7 @@ static int apply(const Env& env, const std::string& shared_dir, const std::strin
         if (st.server.empty()) env.log("[online] repsn enabled but no valid server= given: staying offline");
         else {
             env.set("PS3_NET_ONLINE", "1"); env.set("PSNR_SERVER", st.server.c_str());
-            env.log("[online] re-psn enabled: server " + st.server);
+            env.log("[online] re-psn enabled: server " + st.server + (st.server_default ? " (default, no server= line)" : ""));
             online = 1;
         }
     }
@@ -299,8 +310,9 @@ static int apply(const Env& env, const std::string& shared_dir, const std::strin
         /* effective values: what apply() exported, with where each came from */
         v.method = via[0] != 'f' ? 1 : (st.rep_enabled && st.com_enabled) ? 3 : st.com_enabled ? 2 : st.rep_enabled ? 1 : 0;
         std::string eff_server = st.server;
-        if (!strcmp(via, "--psnr flag")) eff_server = with_port(psnr_flag);
-        else if (!strcmp(via, "environment")) { const char* e = env.get("PSNR_SERVER"); eff_server = e ? e : ""; }
+        v.server_default = st.server_default;
+        if (!strcmp(via, "--psnr flag")) { eff_server = with_port(psnr_flag); v.server_default = 0; }
+        else if (!strcmp(via, "environment")) { const char* e = env.get("PSNR_SERVER"); eff_server = e ? e : ""; v.server_default = 0; }
         std::string eff_name = st.name;
         if (nvia[0] == '-') eff_name = user_flag;
         else if (nvia[0] == 'e') { const char* e = env.get("PS3_NP_ONLINE_ID"); eff_name = e ? e : ""; }
@@ -488,6 +500,7 @@ struct IniDoc {
 struct EditState {
     int rep_enabled = 0, com_enabled = 0;
     std::string server, name, active, note;
+    bool server_default = false;   /* server is kDefaultServer shown because the file has no server= line and the player has not typed one */
     std::vector<std::string> presets;   /* labels in file order */
     bool loaded = false;
 };
@@ -509,6 +522,7 @@ static std::string edit_load(const std::string& dir, EditState& s)
     v.clear(); ci.get("community", "enabled", v); s.com_enabled = v == "1";
     if (s.rep_enabled && s.com_enabled) { s.note = "Both were switched on; saving turns one off."; s.rep_enabled = s.com_enabled = 0; }
     ri.get("repsn", "server", s.server); ri.get("repsn", "name", s.name);
+    if (s.server.empty()) { s.server = kDefaultServer; s.server_default = true; }
     for (auto& l : ci.preset_labels()) if (valid_label(l) && s.presets.size() < kMaxPresets) s.presets.push_back(l);
     ci.get("community", "active", s.active);
     s.loaded = true;
@@ -541,11 +555,15 @@ static std::string edit_save(const std::string& dir, const EditState& s)
     std::string e = ri.load(repsn_path(dir)); if (!e.empty()) return e;
     e = ci.load(community_path(dir)); if (!e.empty()) return e;
     const int m = s.rep_enabled ? 1 : s.com_enabled ? 2 : 0;
-    const bool writeR = ri.exists || m == 1, writeC = ci.exists || m == 2;
+    /* an unchanged default is shown, not saved: with the method Off it stays implicit (the file keeps no server= line) */
+    const bool both = valid_hostport(s.server) && valid_name(s.name), writeSrv = m == 1 || (both && !s.server_default);
+    const bool nameOk = valid_name(s.name);
+    const bool writeR = ri.exists || m == 1 || writeSrv || nameOk, writeC = ci.exists || m == 2;
     if (writeR) {
         ri.preamble("; re-psn server settings. Written by the launcher; the game reads it.");
         ri.set("repsn", "enabled", m == 1 ? "1" : "0");
-        if (m == 1 || (valid_hostport(s.server) && valid_name(s.name))) { ri.set("repsn", "server", s.server); ri.set("repsn", "name", s.name); }
+        if (writeSrv) ri.set("repsn", "server", s.server);
+        if (m == 1 || nameOk) ri.set("repsn", "name", s.name);
     }
     if (writeC) {
         ci.preamble("; Community server settings. Features that exist only in this port do not work on a community server.");
@@ -574,7 +592,7 @@ extern "C" int jsp_online_describe(int line, char* out, int n)
     static const char* const methods[] = {"Off", "re-psn", "Community (not supported yet)", "REFUSED: both enabled"};
     switch (line) {
     case 0: snprintf(out, n, "Method: %s (%s)", methods[v.method], v.via); break;
-    case 1: snprintf(out, n, "Server: %s (%s)", v.server[0] ? v.server : "(none)", v.via); break;
+    case 1: snprintf(out, n, "Server: %s (%s)", v.server[0] ? v.server : "(none)", v.server_default ? "default" : v.via); break;
     case 2: snprintf(out, n, "Online name: %s (%s)", v.name[0] ? v.name : "(none)", v.name_via); break;
     case 3: snprintf(out, n, "Community preset: %s (%d saved)", v.active[0] ? v.active : "(none)", v.presets); break;
     case 4: snprintf(out, n, "Settings files: %d read, %d rejected", v.files, v.rejected); break;
@@ -600,7 +618,7 @@ extern "C" int jsp_online_edit_row(int field, char* out, int n)   /* display tex
     const EditState& s = g_es;
     switch (field) {
     case 0: put(out, n, std::string("Method: ") + (s.rep_enabled ? "re-psn" : s.com_enabled ? "Community server" : "Off")); return 0;
-    case 1: put(out, n, "Server: " + (s.server.empty() ? std::string("(not set)") : s.server)); return 0;
+    case 1: put(out, n, "Server: " + (s.server.empty() ? std::string("(not set)") : s.server + (s.server_default ? " (default)" : ""))); return 0;
     case 2: put(out, n, "Online name: " + (s.name.empty() ? std::string("(not set)") : s.name)); return 0;
     case 3: put(out, n, "Community preset: " + (s.presets.empty() ? std::string("(none saved)") : s.active.empty() ? std::string("(none picked)") : s.active)); return 0;
     }
@@ -618,7 +636,7 @@ extern "C" int jsp_online_edit_set(int field, const char* v, char* hint, int n) 
 {
     using namespace jsp_online;
     std::string t = v ? v : "";
-    if (field == 1) { g_es.server = t; if (!t.empty() && !valid_hostport(t)) { put(hint, n, "Not a valid server: host or host:port, port 1 to 65535."); return 1; } }
+    if (field == 1) { g_es.server = t; g_es.server_default = false; if (!t.empty() && !valid_hostport(t)) { put(hint, n, "Not a valid server: host or host:port, port 1 to 65535."); return 1; } }
     else if (field == 2) { g_es.name = t; if (!t.empty() && !valid_name(t)) { put(hint, n, "Not a valid name: 3 to 16 of A-Z a-z 0-9 _ -, starting with a letter."); return 1; } }
     put(hint, n, "");
     return 0;

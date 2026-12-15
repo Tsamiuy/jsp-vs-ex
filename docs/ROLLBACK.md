@@ -419,8 +419,12 @@ the game's own online in that file must stay **off** (`enabled = 0`): `enabled =
    It is in `<install folder>\shared\repsn.ini` for a portable install, else in `%APPDATA%\PS3Recomp\repsn.ini`
    (`PS3RECOMP_SHARED_DIR` picks another folder). A second `repsn.ini` in the game folder (`<install folder>` for a
    portable install, else `%APPDATA%\JSP Fan Revival\`) can override these keys, so it must not say `enabled = 1` either.
-   The easy way: in the launcher's **Online** tab leave the method on **Off**, fill in Server and Online name and save;
-   Off writes `enabled = 0` and keeps a valid server and name. Do not choose re-psn or Community there while rollback
+   If `repsn.ini` has no `server` line, the public server `play.undecuple.com:36100` is used (shown as the default in the
+   launcher's Online tab and in Port Settings > Online; the player website is [re-psn.undecuple.com](https://re-psn.undecuple.com),
+   its Join page shows the same line). Only the online name has to be set. The public server runs with the relay off, so
+   rollback over it needs a direct link between the players (Allow relay has no effect there).
+   The easy way: in the launcher's **Online** tab leave the method on **Off**, fill in Online name (and Server for a server of your own) and save;
+   Off writes `enabled = 0` and keeps a valid name and a server you typed; an unchanged default server is shown, not written. Do not choose re-psn or Community there while rollback
    is on: the launcher refuses to save it ("Rollback is on ... only one online method can be active"), and Start Game
    stops with the same message. To use the game's own online again, turn rollback off in Port Settings > Online first.
 2. `play_settings.txt` (in the install folder, or `%APPDATA%\JSP Fan Revival\`) gets these lines:

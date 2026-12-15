@@ -246,7 +246,7 @@ enum class Refusal : int {
     RoleKeys,         // direct IP: not exactly one of JSP_ROLLBACK_LISTEN / JSP_ROLLBACK_JOIN
     BadJoin,          // JSP_ROLLBACK_JOIN is not IP:PORT
     NotWired,         // a build without the re-psn transport
-    RepsnNoIdentity,  // over re-psn: repsn.ini has no valid server= or name=
+    RepsnNoIdentity,  // over re-psn: repsn.ini has no valid name=, or a server= line that is not valid (no server= line: the default server)
     RepsnLongName,    // over re-psn: the online name is longer than 16 characters
     NoSocket,         // the UDP socket could not be opened
     Count

@@ -24,6 +24,15 @@ def check(name, ok):
 
 
 
+_port = (root / "installer/port/jsp/jsp_online.cpp").read_text(encoding="utf-8")
+_m = re.findall(r'static const char\* const kDefaultServer = "([^"]*)";', _port)
+check("jsp_online.cpp has exactly one kDefaultServer", len(_m) == 1)
+PORT_DEFAULT = _m[0] if _m else ""
+check("the port uses the default only when no server= key was seen, and for no other key",
+      "if (st.server.empty() && !st.server_seen) { st.server = kDefaultServer; st.server_default = true; }" in _port
+      and "st.rep_enabled = st.server_default" not in _port and "rep_enabled = 1" not in _port.replace("s.rep_enabled = 1", ""))
+
+
 def run_checks(rel):
     global cs
     print("== " + rel)
@@ -83,7 +92,20 @@ def run_checks(rel):
           "RollbackOn()" in load and "Both files were switched on" in load and "note + \" \" + rn" in load)
     check("Server and Name can be saved while Off is chosen (panel stays enabled, valid values are written)",
           "repsnPanel.Enabled = rbOnRepsn.Checked" not in cs
-          and "bool writeR = ri.Exists || m == 1 || (OnlineIni.ValidAddress(server) && OnlineIni.ValidName(rname))" in save)
+          and "bool writeR = ri.Exists || m == 1 || writeSrv || nameOk" in save
+          and "bool nameOk = OnlineIni.ValidName(rname);" in save and 'if (m == 1 || nameOk) ri.Set("repsn", "name", rname);' in save
+          and "writeSrv = m == 1 || (OnlineIni.ValidAddress(server) && !serverIsDefault)" in save)
+    # the default server (ENHANCEMENT, zero-config online): ONE constant per language, the same text in both; only the server value gets a default
+    dflt = re.findall(r'public const string DefaultServer = "([^"]*)";', cs)
+    check("one DefaultServer constant in OnlineIni, the same as the port's kDefaultServer", dflt == [PORT_DEFAULT] and PORT_DEFAULT == "play.undecuple.com:36100")
+    check("the default is a valid address the tab accepts and not a raw IP", re.fullmatch(r"[a-z0-9.-]+:\d{1,5}", PORT_DEFAULT) and not re.search(r"\d+\.\d+\.\d+\.\d+", PORT_DEFAULT))
+    check("the load shows the default when the file has no server line, and keeps the box editable",
+          "serverIsDefault = string.IsNullOrEmpty(savedServer);" in load and "repsnServerBox.Text = serverIsDefault ? OnlineIni.DefaultServer : savedServer;" in load
+          and "repsnServerBox.Enabled = false" not in cs and "repsnServerBox.ReadOnly" not in cs
+          and "if (repsnServerBox.Text != OnlineIni.DefaultServer) serverIsDefault = false;" in tab)
+    check("the default is used only for the server: method Off stays the default and the default is not written for method Off",
+          re.search(r'rbOnOff = new RadioButton \{ Text = "Off"[^}]*Checked = true', cs) is not None and "m == 1 ? \"1\" : \"0\"" in save and "if (writeSrv) ri.Set(\"repsn\", \"server\", server);" in save)
+    check("the tab names the default next to the server box", "OnlineIni.DefaultServer + \" (default)\"" in tab)
     check("launcher sets no online environment variable",
           not any(k in cs for k in ("PSNR_SERVER", "PS3_NET_ONLINE", "PS3_NP_ONLINE_ID")))
     # JStarsLauncher.cs saves through SaveOnlineIfDirty() on both start paths (installed and from source), v19 inline
