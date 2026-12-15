@@ -2,7 +2,7 @@
 
 This page takes you from nothing to a running game on Windows. The short version is in the [README](../README.md#download-and-play).
 
-Contents: [What you need](#what-you-need) · [Steps](#steps) · [What setup refuses](#what-setup-refuses) · [Saves](#saves) · [Update](#update) · [Uninstall](#uninstall) · [Check your download](#check-your-download)
+Contents: [What you need](#what-you-need) · [Steps](#steps) · [With RecompLauncher](#with-recomplauncher) · [What setup refuses](#what-setup-refuses) · [Saves](#saves) · [Update](#update) · [Uninstall](#uninstall) · [Check your download](#check-your-download)
 
 ## What you need
 
@@ -32,6 +32,21 @@ You can use the ready-made download or build the setup program yourself. Both bu
 
 If the build stops, click **Build again** in the Start menu. It resumes where it stopped. More in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
+## With RecompLauncher
+
+The portable zip carries a `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can set the game up instead of
+the setup program. **This has not been tried in RecompLauncher yet.**
+
+1. Install the game in RecompLauncher. Its setup screen asks for two files: your disc folder (the one with `PS3_GAME`, US
+   BLUS31519 or EU BLES02136) and your decrypted `EBOOT.elf`, from your own copy, see RPCS3 and its documentation.
+2. The setup step builds the game in the game's folder, the same build as above. It takes a long time. If a file is wrong, the
+   setup screen says why and asks for that file again. If the build stops, press Set Up again: finished steps are kept.
+3. Press Play. Resolution, display mode, edge smoothing, shadows and the FPS counter are on the game's page. Online settings are
+   in the port's own settings window (`jsp-settings.exe` in the game's folder) and in Port Settings in the game.
+
+Keep the disc folder where it is: the game reads it while it runs. Saves and settings are in the `recompdata` folder inside the
+game's folder. Details: [RECOMPLAUNCHER.md](notes/RECOMPLAUNCHER.md).
+
 ## What setup refuses
 
 Setup checks your inputs before the long build. It says why in plain words, with a code. The full list is in [installer/README.md, "Checks before the build"](../installer/README.md#checks-before-the-build).
@@ -46,7 +61,7 @@ Setup checks your inputs before the long build. It says why in plain words, with
 
 ## Saves
 
-- Saves are in `%APPDATA%\JSP Fan Revival\hdd0` (user `00000001`). A portable install keeps them in `hdd0` in the install folder.
+- Saves are in `%APPDATA%\JSP Fan Revival\hdd0` (user `00000001`). A portable install keeps them in `hdd0` in the install folder, and RecompLauncher in `recompdata\hdd0_gamedata` in the game's folder.
 - The Cheats tab in the settings window makes a checked, dated `BACKUP-<folder>-<date>-<time>` copy of the save folder before an unlock ([UNLOCK_ALL.md](notes/UNLOCK_ALL.md)). Copy the folder yourself for any other backup.
 - Ghost Training's recordings (only with Record my fights on) are in `game\run\ghost_rec` in the install folder. They stay on your PC; Delete my recordings on the Ghost page removes them all.
 - Setup can import an RPCS3 save of the game. It lists what would be copied and replaced first, and never writes to RPCS3. See [SAVE_IMPORT_SAFETY.md](notes/SAVE_IMPORT_SAFETY.md). Close the game and RPCS3 first.

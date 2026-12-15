@@ -76,7 +76,7 @@ flowchart TD
 ### L1 Launchers
 
 - `installer/launcher/launcher.c` (`jsp-launcher.exe`, `WinMain` `:280`): reads `paths.txt`, picks one settings file
-  (`--settings`, `settings_here.txt`, install folder, `%APPDATA%`; rules in the header and in
+  (`--settings`, the data folder of `paths.txt` `JSP_DATA_DIR` (RecompLauncher), `settings_here.txt`, install folder, `%APPDATA%`; rules in the header and in
   [installer/README.md](../../installer/README.md#settings-which-file-wins)), turns every `KEY=VALUE` into an environment variable,
   sets `JSP_SETTINGS_FILE`, `JSP_MODS_DIR` and `JSP_MODS_LIST`, optionally boosts the CPU, then starts `game\<EXE> game\<ELF>` in
   `game\run` with stdout and stderr in `play_stdout.txt` and `play_stderr.txt` (`:352`).
