@@ -127,6 +127,7 @@ struct Anchor {
 }  // namespace jft
 
 #ifndef JSP_FIGHT_TICK_TEST
+#include <atomic>
 #include <mutex>
 #include "ps3emu/ps3types.h"
 #include "ppu_recomp.h"
@@ -183,6 +184,7 @@ std::vector<uint32_t> g_cams, g_fighters, g_pads;
 uint32_t g_rngc[k_nrng];
 FILE* g_dump = nullptr;
 bool g_snap_on = false;   // JSP_SNAPSHOT=1 accepted by jsp_snapshot_init()
+std::atomic<int> g_setup_out{0};   // 1 = a native online fight: the battle setup table is not in `all` (jsp_fight_hash_native_online)
 
 struct Fnv {
     uint64_t h = 0xCBF29CE484222325ull;
@@ -265,10 +267,11 @@ void hash_tick(uint32_t n, uint32_t flip)
     if (P) { if (rng_ptrs) H.bytes(rng, P, 0x28); else H.bytes(rng, P + 0x14, 0x14); }
     H.bytes(glob, A_GLOB, 0x10);
     if (S) { H.bytes(seed, S + 0x1C, 4); H.bytes(seed, S + 0x48140, 4); }
-    // FIX (second cause of the tick-1 desync; review of PR 248): the battle setup table (jsp_fight_setup_rule.h). Every rollback fight of this build is a
-    // Free Battle, which is built from the table, so it is in `all`, the rollback checksum (jfs::in_checksum's native online case, where it is left out,
-    // has no caller in this build: the native online path is not part of it).
-    jfs::hash([](uint32_t a) { return (uint8_t)vm_read8(a); }, setup, H.all, jfs::in_checksum(/*native_online=*/false, /*keep_ab=*/false));
+    // FIX (second cause of the tick-1 desync; review of PR 248): the battle setup table (jsp_fight_setup_rule.h). A Free Battle is built from the table,
+    // so there it is in `all`, the rollback checksum. In a native online fight (jsp_fight_hash_native_online) it is still logged (setup=) but left out of
+    // `all`: that fight never reads it.
+    jfs::hash([](uint32_t a) { return (uint8_t)vm_read8(a); }, setup, H.all,
+              jfs::in_checksum(/*native_online=*/g_setup_out.load(std::memory_order_relaxed) != 0, /*keep_ab=*/false));
     // FIX (rollback false desync): 0x0094DEC4 is no scene step in a fight: it counts the sound library's active playbacks (the stores are in func_00662784 /
     // func_006624DC, called from func_0048DC70 and the CRI range 0x0048xxxx-0x0057xxxx). A playback ends on the host's audio clock, so two PCs saw the count
     // change 0-4 ticks apart while every gameplay part matched (two-copy tests, ticks 969-1031). Left out of the per-tick hash; JSP_FIGHT_HASH_SCENE=1 keeps it (A/B, with JSP_ROLLBACK_ALLOW_DEBUG=1, hash_ab).
@@ -636,8 +639,15 @@ extern "C" void jsp_fight_hash_reset_fight(void)
 // (0x002EF788, 0x002EFBC8, 0x002EFCEC), the online pad take 0x0F76C4 / 0x0F7234, the scene update 0x0014EA68 and the manager update 0x0045222C reach none
 // of them by direct calls. The runs agree: the table stays all zero through whole native
 // online matches while the fighters are the room's picks. So a native online fight's state does not depend on it, and its checksum leaves it out
-// (jfs::in_checksum). The offline fight (the rollback bench, direct-IP Free Battle) is BUILT from it by Free Battle, so there it stays in the checksum.
-// This build has no native online path, so hash_tick always keeps the table in (the switch that selects the native case comes with that path).
+// (hash_tick, jfs::in_checksum). The offline fight (the rollback bench, direct-IP Free Battle) is BUILT from it by Free Battle, so there it stays in the
+// checksum. The session start of a native online fight sets this before its first save (jsp_net_game.cpp's native-room pairing, a later change: nothing
+// calls it yet, so the table stays in), and the match reset sets it back to 0. Any thread; read by the hash on the game thread.
+extern "C" void jsp_fight_hash_native_online(int on)
+{
+    if (g_setup_out.exchange(on ? 1 : 0) != (on ? 1 : 0))
+        std::fprintf(stderr, "[tick] battle setup table %s the rollback checksum (%s)\n", on ? "left out of" : "back in",
+                     on ? "a native online fight never reads it" : "not a native online fight");
+}
 // ENHANCEMENT (online match end): KO state of the current fight, read from the two KO counter objects (vtable 0x00876558, +0x24 KOs scored,
 // +0x28 KOs needed; jsp_game.cpp finds them). Guest heap words: they roll back with the snapshot, so on a confirmed tick both copies agree.
 // Returns -1 while the counters are not known, 0 while nobody has won, 1 red won, 2 blue won.

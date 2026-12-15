@@ -236,8 +236,9 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_thread_registry.cpp`, `jsp_thread_registry.h` | The host thread table for the snapshot freeze, kept by the TLS callback; the audit |
 | `jsp_thread_bit.h` | Pure: guest thread id (1-64) to its bit in a 64-bit mask |
 | `jsp_audit_start.h` | Pure: the background thread-audit worker's start, retried at every scheduled audit, with a synchronous fallback |
-| `jsp_fight_hash.cpp` | The rollback tick (scene pass at `0x0014EA68`), the per-tick fight hash, the seeded clock HLE, KO winner and end state; `jsp_register_fight_hash_overrides` (`:557`) |
+| `jsp_fight_hash.cpp` | The rollback tick (scene pass at `0x0014EA68`), the per-tick fight hash, the seeded clock HLE, KO winner and end state; `jsp_register_fight_hash_overrides` (`:560`) |
 | `jsp_fight_setup_rule.h` | Pure: whether the battle setup table is in the rollback checksum |
+| `jsp_net_native_fight.cpp`, `jsp_net_native_fight.h` | The rollback takeover of the game's own online fight (US 1.00 only): pad-take, share pad and net-error hooks, the fighter-to-pad map and arm/disarm; pure part `jnf` (pad edges, net slot map, `kPatches`, region `support`). Nothing calls it yet (the native-room pairing does, later) |
 | `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | The game's sound archive held in RAM in a rollback session (`jsp_sound_preload_install` from `jsp_net_game_install`, `jsp_sound_preload_fight_start` at each session start; `JSP_SOUND_PRELOAD_MB`, 0 off); the rule file is pure |
 | `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
@@ -295,7 +296,7 @@ the GCM default command buffer HLE (`:709`), `ppu_sysprx_register`, `ppu_fs_regi
 | 7 | `jsp_register_unlock_overrides` | `jsp_unlock.cpp:155` | wraps `0x0014E898` (opt-in) |
 | 8 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
 | 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
-| 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
+| 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:560` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:583-584`), snapshot init (rollback only) |
 | 11 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
 | 12 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
 
@@ -306,7 +307,7 @@ Lift-time hooks, baked into L5 by `step_lift`:
 - `lift_lod_hooks.json`: 3 entry/leave hooks; bodies in `jsp_game.cpp:4533-4545`.
 - `lift_game_hooks.json`: 82 entry/leave hooks (Impossible AI, KO bar and sound, two-page menu, 3v3, VS screen). Of the 114
   distinct `jsp_*` symbols in both manifests, 93 are defined in `feat_3v3.cpp`, 14 in `jsp_game.cpp` and 7 in `feat_menu_pages.cpp`.
-- `lift_insn_patches.json`: 1 patch (`0x001E71C0`, guard `g_port_menu_six_rows`, US only).
+- `lift_insn_patches.json`: 11 patches, US only: `0x001E71C0` (guard `g_port_menu_six_rows`) and the ten native fight takeover lines (guard `g_jsp_native_fight_armed`, `jsp_net_native_fight.cpp`; mirrored in `jnf::kPatches`, `jsp_net_native_fight.h`).
 
 ### Per-frame entry points
 
