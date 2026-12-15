@@ -41,7 +41,7 @@ Updated by the contributors workflow from merged pull requests in this repositor
 
 <!-- contributors:start -->
 - [Tsamiuy](https://github.com/Tsamiuy): 145 merged pull requests, most recent #343, #341, #339
-- [undecuple](https://github.com/undecuple): 128 merged pull requests, most recent #358, #349, #351
+- [undecuple](https://github.com/undecuple): 130 merged pull requests, most recent #365, #363, #358
 <!-- contributors:end -->
 
 ## Play testers
