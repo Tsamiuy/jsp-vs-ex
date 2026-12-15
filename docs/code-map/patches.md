@@ -1,6 +1,6 @@
 # Toolkit patch map
 
-Every patch in `installer/port/patches/` on `main` (196), with the toolkit files it touches, its area, the environment switches it
+Every patch in `installer/port/patches/` on `main` (197), with the toolkit files it touches, its area, the environment switches it
 reads and the glue that calls into it. What each patch does, in one line, is in
 [`installer/port/patches/INDEX.md`](../../installer/port/patches/INDEX.md); the patch file's own header has the details.
 Conventions: [README.md](README.md#how-to-read-it).
@@ -27,7 +27,7 @@ The first digit is the group, the last three digits the line: x001-x499 fix, x50
 | 2 | GCM/D3D12 | 2001-2072 renderer fixes (2071 full shader cache keeps the newest, 2072 async jobs own their shader bytes), 2500-2520 display options and port UI hooks (2519 sharpening, 2520 texture filtering), 2900-2990 performance experiments and diagnostics (2921 thread priority, 2922 pipeline counts, 2947 texture checksum) | 102 |
 | 3 | audio | 3001, 3004 cellAudio; 3002, 3003 cellVdec (video decode); 3005 tick-locked cellAudio and 3006 guest clock shift (both for rollback matches); 3007-3012 the tick-locked output (cushion, stretch feed-forward, slow pace, refill, pitch-preserving stretch, fast pace); 3900 audio diagnostic | 13 |
 | 6 | runtime/HLE/pad | 6001-6019 fixes (PPU, HLE, fs, pad scripting, GCM timing, lv2 usleep, lifter hooks, NP); 6500-6504 input and fs features (6504 port path resolver) | 20 |
-| 7 | (not declared in the index header) | 7904-7923, 7927, 7928, 7936, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), np_psnr remapped P2P port and relay by server capability (7936), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 37 |
+| 7 | (not declared in the index header) | 7904-7924, 7927, 7928, 7936, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906, 7924 room view for the rollback lobby), re-psn client (7918), sys_net abort for the game's own online (7928), np_psnr remapped P2P port and relay by server capability (7936), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 38 |
 | 8 | (not declared in the index header) | 8001-8061, all on the fix line by number, for the picture and its pacing: filtered downsample (8001, on), colour grade (8003), bloom (8004), lighting (8005), HDR10 (8007), glow sub-taps (8008), cel shading (8011, 8012), effect layers and shadows (8021, 8022), present pacing (8031, off unless `PACE=1`), stutter log (8041), fullscreen refresh match (8051), atmosphere (8061), a frame held for its shader builds on a scene never drawn on this PC (8071, on; applied last because it sits on the renderer patches before it); 8002 and 8006 are logs. All off by default except 8001 and 8071 | 17 |
 
 ```mermaid
@@ -42,7 +42,7 @@ flowchart LR
     P3["3001-3012 fix<br/>3900 experiment"]
     P60["6001-6019 fix"]
     P65["6500-6503 feature"]
-    P79["7904-7923, 7927, 7928, 7936 experiment"]
+    P79["7904-7924, 7927, 7928, 7936 experiment"]
   end
   PPU["PPU, HLE, lifter"] --- P0 & P60 & P79
   THR["threads, lv2 sync, fibers"] --- P0 & P60 & P79
@@ -179,7 +179,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2514 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_DEPTH_DIRECT | - |
 | 2515 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_TAP_SCALE | - |
 | 2516 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_TRAINING_LABEL, JSP_MENU_LABEL_DIR, JSP_MENU_LABEL_DUMP | jsp_menu_label_set: jsp_overlay_api.h:41, jsp_port_menu.cpp:780; art from installer/tools/menu_label_art.py |
-| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:252-557, jsp_net_game.cpp:366-380, 1552 |
+| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:252-557, jsp_net_game.cpp:383-397, 1558 |
 | 2518 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_MASK, JSP_MENU_TRAINING_LABEL | jsp_menu_label_panel: jsp_overlay_api.h:39, jsp_port_menu.cpp:192 |
 | 2519 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHARPEN | - |
 | 2520 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | ANISO | - |
@@ -206,8 +206,8 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 3002 | fix | libs/codec/cellVdec.c | video decode | VDEC_ALPHA | VDEC_ALPHA=255 default set by main.cpp:645 (env) |
 | 3003 | fix | libs/codec/cellVdec.c | video decode | VDEC_DEFER | - |
 | 3004 | fix | libs/audio/audio_wasapi_recover.h, libs/audio/cellAudio.c, libs/audio/tests/test_audio_device_recover.c | audio |  | - |
-| 3005 | fix | libs/audio/cellAudio.c | audio (rollback: tick-locked mix) |  | g_ps3_audio_lock_target, g_ps3_audio_lock_done, g_ps3_audio_lock_mute, ps3_audio_lock_idle/_rewind/_set_target: jsp_net_game.cpp:454-458 (off only with the gated test switch JSP_AUDIO_TICKLOCK=0) |
-| 3006 | fix | runtime/syscalls/sys_timer.c, runtime/ppu/ppu_sysprx.cpp | threads (rollback: guest clock shift, usleep hook) |  | g_ps3_guest_tb_shift, ppu_timebase_real_now, g_ps3_usleep_hook: jsp_net_game.cpp:488, 495, 527 |
+| 3005 | fix | libs/audio/cellAudio.c | audio (rollback: tick-locked mix) |  | g_ps3_audio_lock_target, g_ps3_audio_lock_done, g_ps3_audio_lock_mute, ps3_audio_lock_idle/_rewind/_set_target: jsp_net_game.cpp:471-475 (off only with the gated test switch JSP_AUDIO_TICKLOCK=0) |
+| 3006 | fix | runtime/syscalls/sys_timer.c, runtime/ppu/ppu_sysprx.cpp | threads (rollback: guest clock shift, usleep hook) |  | g_ps3_guest_tb_shift, ppu_timebase_real_now, g_ps3_usleep_hook: jsp_net_game.cpp:510, 499, 533 |
 | 3007 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: output cushion, rate control, concealment) | AUDIO_LOCK_BUF_MS, AUDIO_LOCK_SMOOTH, AUDIO_LOCK_CUSHION_MS, AUDIO_LOCK_DRC | AUDIO_LOCK_BUF_MS / _CUSHION_MS / _DRC defaults set by main.cpp (env) |
 | 3008 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: time-sync stretch fed forward) | AUDIO_LOCK_FF | g_ps3_audio_lock_stretch_us: jsp_net_game.cpp (written every iteration, 0 at lock start and end) |
 | 3009 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: slow pace) | AUDIO_LOCK_SLOW_MIN | - |
@@ -235,7 +235,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 6502 | feature | include/ps3emu/fs_vfile.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_vfile.cpp, tools/test_ppu_fs_vfile.py | fs |  | g_ps3_fs_vfile_ops: jsp_mods.cpp:593 |
 | 6503 | feature | CMakeLists.txt, libs/input/cellPad.c | input (DualSense HID) + build | PAD_NO_DUALSENSE | - |
 | 6504 | feature | include/ps3emu/fs_path_ops.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_path_ops.cpp, tools/test_ppu_fs_path_ops.py | fs |  | g_ps3_fs_path_ops: jsp_mods.cpp:713 |
-| 7904 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_backend.h | rollback: rsx state readback |  | rsx_d3d12_pipe_effective_state: jsp_session_startup.cpp:6, jsp_net_game.cpp:82 |
+| 7904 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_backend.h | rollback: rsx state readback |  | rsx_d3d12_pipe_effective_state: jsp_session_startup.cpp:6, jsp_net_game.cpp:94 |
 | 7905 | experiment | libs/network/sysNet_probe.h, libs/network/sysNet_probe.inc, libs/network/sysNet.c, libs/input/cellPad.c | net (sys_net probe) + input | PS3_NET_PROBE_ARM_SCRIPT, PS3_NET_PROBE_DURATION_MS, PS3_NET_PROBE_BUDGET | ps3_net_probe_init/_poll/_index/_output_failed/_script_report, g_cellpad_script_report_index/_observer: jsp_net_probe.cpp:44-104 |
 | 7906 | experiment | libs/network/np_psnr.h, libs/network/np_psnr.c, libs/network/sceNpMatching2.c, libs/network/tests/test_np_matching2.c | net (np matching2) |  | none (tested by installer/tools/matching2_context_test.py) |
 | 7907 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) default | PIPE (2912's two-thread drawing, now on unless `PIPE=0`) | setting default (settings_test.cpp) |
@@ -250,11 +250,12 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 7916 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: ppu thread view |  | ps3_ppu_thread_view, ps3_ppu_thread_regs: jsp_snapshot.cpp:685-686 |
 | 7917 | experiment | libs/video/cellGcmSys.c, libs/video/rsx_commands.c, libs/video/rsx_draw_engine.c, libs/video/rsx_tiling.c | rollback: gcm/rsx guest writes |  | ps3_gcm_walker_view, ps3_rsx_guest_write_hook: jsp_snapshot.cpp:667, 678 |
 | 7918 | experiment | libs/network/psnr/README.md, libs/network/psnr/psnr.c, libs/network/psnr/psnr.h | net (re-psn client) |  | psnr_\* client API: jsp_net_repsn_client.h:24,60-61,66,94 |
-| 7919 | experiment | libs/video/rsx_commands.c | rollback: re-run frames drawn by nobody |  | g_rsx_skip_draws: jsp_stepper.cpp:171, set at :177 (JSP_STEP_SKIP_DRAWS=1, a rollback default in jsp_net_online.h:236) |
-| 7920 | experiment | runtime/memory/vm.h, runtime/spu/spu_dma.h, runtime/ppu/ppu_sysprx.cpp | rollback: vm layout generation |  | g_vm_layout_gen: jsp_snapshot.cpp:1474 (JSP_SNAPSHOT_LAYOUT_GEN=1, a rollback default in jsp_net_online.h:215) |
+| 7919 | experiment | libs/video/rsx_commands.c | rollback: re-run frames drawn by nobody |  | g_rsx_skip_draws: jsp_stepper.cpp:171, set at :177 (JSP_STEP_SKIP_DRAWS=1, a rollback default in jsp_net_online.h:247) |
+| 7920 | experiment | runtime/memory/vm.h, runtime/spu/spu_dma.h, runtime/ppu/ppu_sysprx.cpp | rollback: vm layout generation |  | g_vm_layout_gen: jsp_snapshot.cpp:1474 (JSP_SNAPSHOT_LAYOUT_GEN=1, a rollback default in jsp_net_online.h:226) |
 | 7921 | experiment | runtime/ppu/ppu_sysprx.cpp | rollback: lwmutex census page cache |  | g_lwm_rd_hits, g_lwm_rd_vq, g_lwm_rd_uncacheable, g_lwm_rd_vq_ns, g_lwm_rd_invalidates: jsp_snapshot.cpp:96 (census profile counters) |
 | 7922 | experiment | libs/input/cellPad.c | rollback: fresh local pad read |  | ps3_pad_peek_record: jsp_stepper.cpp:95, called at :146 (on unless JSP_PAD_PEEK=0, :97) |
-| 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:654 (regs_save / regs_restore) |
+| 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:677 (regs_save / regs_restore) |
+| 7924 | experiment | libs/network/sceNpMatching2.c, libs/network/sceNpMatching2.h | net (Matching2 room view for the rollback lobby) |  | ps3_np_matching2_room: jsp_net_game.cpp:1445, called at :1512 (native_poll, the room-kind observer; lobby start only, JSP_ROLLBACK_LOBBY=1) |
 | 7927 | experiment | libs/video/cellGcmSys.c | rollback: lost flip write-off | GCM_TEST_LOSE_FLIP | cellGcm_flip_write_off_lost: jsp_stepper.cpp:44, called at :523 (the rule in jsp_stall_rule.h) |
 | 7928 | experiment | libs/network/sysNet.c, libs/network/sysNet.h, libs/network/tests/test_sys_net.c | net (sys_net abort, per-thread errno) |  | none (the game's own `sys_net_abort_socket` import; tested by installer/tools/sys_net_test.sh) |
 | 7936 | experiment | libs/network/np_psnr.c, libs/network/np_psnr.h, libs/network/sceNpMatching2.c, libs/network/sysNet.c, libs/network/tests/test_np_matching2.c, libs/network/tests/test_np_nat.c | net (np_psnr remapped port, relay by GET_CAPS, room counters) | PSNR_PUNCH_LEARN, PSNR_RELAY_NEEDS_CAPS, PSNR_JOIN_AFTER_PROBE | none (the game's own Matching2/sys_net imports; tested by installer/tools/np_nat_test.sh) |

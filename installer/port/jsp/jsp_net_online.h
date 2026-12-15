@@ -37,6 +37,10 @@ static const char* const kKeyRelay = "JSP_ROLLBACK_RELAY";   // re-psn only: 1 =
 // tick, with no peer and no socket; it logs the cost (jsp_net_game.cpp, bench_report). It replaces the role keys: with LISTEN, JOIN or VIA also set it is refused.
 static const char* const kKeyBench = "JSP_ROLLBACK_BENCH";
 inline int bench_depth(const char* v) { return (v && v[0] >= '1' && v[0] <= '8' && !v[1]) ? v[0] - '0' : 0; }
+// ENHANCEMENT (EXPERIMENTAL rollback lobby, jsp_net_lobby.h; default off): JSP_ROLLBACK=1 and JSP_ROLLBACK_LOBBY=1 with NO role key is the lobby start:
+// rollback-capable (the defaults below are set and the hooks are installed) with no session yet, and it may run next to the game's own online (its rooms are
+// watched by the room-kind observer, jsp_net_room_kind.h). Without JSP_ROLLBACK_LOBBY=1 a start without a role key is refused as before (RoleKeys, BothOn).
+static const char* const kKeyLobby = "JSP_ROLLBACK_LOBBY";
 // The real psnr transport (PsnrClientTransport over the re-psn v0.8.0 client, jsp_net_repsn_client.h) is wired into jsp_net_game.cpp: a re-psn start is allowed.
 static const bool kRepsnWired = true;
 static const char* const kKeyModsOff = "JSP_MODS_ONLINE_OFF";   // set to 1 by jsp_online.cpp when a gameplay mod set turned the game's own online off (ENHANCEMENT, mods)
@@ -45,6 +49,13 @@ static const char* const kDefaultPort = "36200";   // ASSUMPTION: any free UDP p
 
 // the same test as jsp_net_game.cpp env_on(): set, not empty, first character not '0'
 inline bool flag_on(const char* v) { return v && *v && v[0] != '0'; }
+
+// A rollback ROLE key is set (a start-up session: direct LISTEN / JOIN, VIA=repsn, or the bench). Get: const char*(const char*) (std::getenv or a fake).
+template <class Get> bool role_keys(Get get)
+{
+    for (const char* k : { kKeyListen, kKeyJoin, kKeyVia, kKeyBench }) { const char* v = get(k); if (v && *v) return true; }
+    return false;
+}
 
 inline const char* name_of(int nc)
 {
@@ -305,12 +316,16 @@ inline bool cancel_held(bool down, uint64_t now_ms, uint64_t& since)
 //   - the game's own online on (PS3_NET_ONLINE set to anything, the runtime's test) too: REFUSED, neither runs (one multiplayer method at a time):
 //     JSP_ROLLBACK is set to 0, PS3_NET_ONLINE removed, JSP_NET_REFUSED=1 for the page.
 //   - not exactly one valid role key (LISTEN port or JOIN IP:port): REFUSED the same way for Rollback only (the game's own online is not on, nothing else changes).
+//   - ENHANCEMENT (lobby, default off): JSP_ROLLBACK_LOBBY=1 and NO role key at all (no LISTEN, no JOIN, no VIA, no BENCH): Go with *lobby = true:
+//     rollback-capable (the defaults are set and the hooks are installed, exactly as for a match start) but no session yet (jsp_net_lobby.h). The game's own
+//     online may be on too (its rooms are only watched, jsp_net_room_kind.h). With a role key JSP_ROLLBACK_LOBBY changes nothing.
 //   - else Go: the defaults above are set, `own` collects the names this call set.
 // Get: const char*(const char*); Set: void(const char* key, const char* value or nullptr = remove).
 template <class Get, class Set>
-Boot resolve_env(Get get, Set set, std::vector<std::string>* own, std::string* why, Refusal* code = nullptr)
+Boot resolve_env(Get get, Set set, std::vector<std::string>* own, std::string* why, Refusal* code = nullptr, bool* lobby = nullptr)
 {
     if (code) *code = Refusal::None;
+    if (lobby) *lobby = false;
     if (!flag_on(get(kKeyOn))) return Boot::NotRequested;
     auto refuse = [&](Refusal c, const char* w) {
         const bool conflict = c == Refusal::BothOn;
@@ -321,7 +336,8 @@ Boot resolve_env(Get get, Set set, std::vector<std::string>* own, std::string* w
         if (conflict) set("PS3_NET_ONLINE", nullptr);
         return Boot::Refused;
     };
-    if (get("PS3_NET_ONLINE") != nullptr)
+    const bool lobby_start = flag_on(get(kKeyLobby)) && !role_keys(get);   // ENHANCEMENT (lobby): see above
+    if (get("PS3_NET_ONLINE") != nullptr && !lobby_start)
         return refuse(Refusal::BothOn, "JSP_ROLLBACK=1 and the game's own online (re-psn or a community server) are both on; only one multiplayer method may be active, neither runs");
     const char* l = get(kKeyListen); const char* j = get(kKeyJoin);
     const bool hl = l && *l, hj = j && *j;
@@ -338,6 +354,7 @@ Boot resolve_env(Get get, Set set, std::vector<std::string>* own, std::string* w
         if (!kRepsnWired) return refuse(Refusal::NotWired, "JSP_ROLLBACK_VIA=repsn: the re-psn transport is not wired in this build: rollback off");
         goto defaults;
     }
+    if (lobby_start) { if (lobby) *lobby = true; goto defaults; }   // ENHANCEMENT (lobby): no role key: rollback-capable, the session is opened at runtime
     if (hl == hj) return refuse(Refusal::RoleKeys, "JSP_ROLLBACK=1 needs exactly one of JSP_ROLLBACK_LISTEN=PORT (host) or JSP_ROLLBACK_JOIN=IP:PORT (client): rollback off");
     if (hl ? !valid_port(l) : !valid_join(j)) return refuse(hl ? Refusal::BadListen : Refusal::BadJoin, hl ? "JSP_ROLLBACK_LISTEN is not a port from 1 to 65535: rollback off" : "JSP_ROLLBACK_JOIN is not IP:PORT: rollback off");
 defaults:
