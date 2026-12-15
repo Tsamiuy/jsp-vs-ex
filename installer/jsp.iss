@@ -81,9 +81,9 @@ Source: "{#Payload}\toolchain\python\*"; Flags: dontcopy
 Source: "{#Payload}\tools\rpcs3_*.py"; Flags: dontcopy
 #ifdef RepsnApp
 ; ENHANCEMENT (optional, unticked task "repsnapp"): the re-psn desktop app, the release's folder without its window program
-; (re-psn-app.exe, re-psn-host.exe, LICENSE, NOTICE.md, README.md; stage_repsn_app.py checks the zip, stages only these five and adds THIRD-PARTY-LICENSES.txt, the Go modules' licence texts). It comes from build\installer\re-psn-app, outside the payload,
+; (re-psn-app.exe, re-psn-host.exe, LICENSE, NOTICE.md, README.md; stage_repsn_app.py checks the zip, stages only these and THIRD-PARTY-GO.txt, the release's own licence texts of its Go modules; not re-psn-window.exe nor THIRD-PARTY-WINDOW.txt). It comes from build\installer\re-psn-app, outside the payload,
 ; so the line above never copies it. Nothing in [Run] starts it and no firewall rule is added.
-Source: "{#RepsnApp}\re-psn-app-v0.9.0-windows-amd64\*"; DestDir: "{app}\re-psn-app-v0.9.0-windows-amd64"; Tasks: repsnapp; Flags: ignoreversion
+Source: "{#RepsnApp}\re-psn-app-v0.16.0-windows-amd64\*"; DestDir: "{app}\re-psn-app-v0.16.0-windows-amd64"; Tasks: repsnapp; Flags: ignoreversion
 #endif
 
 [Tasks]
@@ -755,7 +755,7 @@ begin
   RepsnNote.Width := WizardForm.TasksList.Width;
   RepsnNote.Caption := 're-psn desktop app: pre-release, and the app is partial / in progress. Play first, host if it works for you. ' +
     'It is unsigned, so Windows SmartScreen may warn. Hosting from it on native Windows is not verified (tested only under Wine). ' +
-    'There is no public server and no accounts: each host is a private server for friends. The game connects without the app. ' +
+    'There is a public server (play.undecuple.com) and each host can run a private server for friends. The game connects without the app. ' +
     'It opens in your web browser. ' +
     'Setup only copies it: nothing is started and no firewall rule is added.';
   RepsnNote.AdjustHeight;

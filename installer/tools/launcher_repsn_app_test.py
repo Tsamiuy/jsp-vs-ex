@@ -83,7 +83,7 @@ def literal(s, q):
 check("the caveat is the installer's, word for word (setup adds one last sentence)",
       literal(iss_note, "'").startswith(literal(note, '"')) and len(literal(note, '"')) > 200)
 for w in ("pre-release", "partial / in progress", "play first, host if it works for you", "unsigned", "SmartScreen",
-          "native Windows is not verified", "Wine", "no public server", "no accounts", "private server for friends",
+          "native Windows is not verified", "Wine", "public server", "play.undecuple.com", "private server for friends",
           "The game connects without the app", "opens in your web browser"):
     check("caveat %r" % w, w.lower() in note.lower())
 

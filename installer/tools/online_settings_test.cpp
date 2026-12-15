@@ -206,6 +206,43 @@ int main()
               g("PS3_NET_ONLINE") == "" && g("JSP_MODS_ONLINE_OFF") == "1" && g("JSP_NET_REFUSED") == "<unset>" && logged("[mods] game online refused: gameplay mod set active") && logged("a gameplay mod set is active"));
         check("mods refusal: the page says why", jsp_online_describe(5, b, sizeof b) == 0 && std::string(b) == "Online play this session: no (gameplay mods are on)");
     }
+    {   // the default server (kDefaultServer, the one place in the port): only the server value has a default, never the method
+        reset(); char b[200];
+        check("default server: the one value is the public re-psn server", std::string(kDefaultServer) == "play.undecuple.com:36100");
+        check("default server: no files, method Off: still offline, nothing exported", run() == 0 && g("PS3_NET_ONLINE") == "<unset>" && g("PSNR_SERVER") == "<unset>");
+        check("default server: the page shows it as the default even with the method Off", jsp_online_describe(1, b, sizeof b) >= 0 && std::string(b) == "Server: play.undecuple.com:36100 (default)");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nname=Tester_1\n");
+        check("default server: enabled=1 without a server= line uses the default", run() == 1 && g("PSNR_SERVER") == "play.undecuple.com:36100" && logged("(default, no server= line)"));
+        check("default server: the in-game page and the rollback identity see it", jsp_online_describe(1, b, sizeof b) >= 0 && std::string(b) == "Server: play.undecuple.com:36100 (default)"
+              && jsp_online_repsn_identity(b, sizeof b, b + 100, 50, b + 150, 24, nullptr) == 1 && std::string(b) == "play.undecuple.com:36100");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nserver=\nname=Tester_1\n");
+        check("default server: an empty server= value counts as no line", run() == 1 && g("PSNR_SERVER") == "play.undecuple.com:36100");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nserver=example.invalid:36200\nname=Tester_1\n");
+        check("default server: a server= line is never replaced", run() == 1 && g("PSNR_SERVER") == "example.invalid:36200" && jsp_online_describe(1, b, sizeof b) >= 0 && std::string(b) == "Server: example.invalid:36200 (file)");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nserver=ex ample;rm\nname=Tester_1\n");
+        check("default server: a bad server= line is not silently replaced, stays offline", run() == 0 && g("PSNR_SERVER") == "<unset>");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nname=Tester_1\n"); wr("game/repsn.ini", "[repsn]\nserver=192.0.2.7\n");
+        check("default server: a server= line in the game folder's file wins over the default", run() == 1 && g("PSNR_SERVER") == "192.0.2.7:36100");
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=1\nname=Tester_1\n");
+        check("default server: --psnr wins over the default", run("192.0.2.60:1") == 1 && g("PSNR_SERVER") == "192.0.2.60:1");
+        // the editing page: shown as the default, editable, saved only when the method needs it or the player typed it
+        reset(); { EditState e; check("default server: edit_load of no files shows the default", edit_load(sh(), e).empty() && e.server == kDefaultServer && e.server_default); }
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=0\nname=Old_Name\n");
+        { EditState w; edit_load(sh(), w); w.name = "New_Name";
+          check("default server: Off save keeps the file without a server= line, name saved", edit_save(sh(), w).empty() && rd("shared/repsn.ini").find("server=") == std::string::npos && rd("shared/repsn.ini").find("name=New_Name") != std::string::npos); }
+        reset();   // no repsn.ini at all, method Off, default server unchanged: a valid online name is still saved (no server= line)
+        { EditState w; edit_load(sh(), w); w.name = "Fresh_Name";
+          check("default server: no file, Off save writes the valid name, no server= line", edit_save(sh(), w).empty() && rd("shared/repsn.ini").find("name=Fresh_Name") != std::string::npos && rd("shared/repsn.ini").find("server=") == std::string::npos && rd("shared/repsn.ini").find("enabled=0") != std::string::npos); }
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=0\nname=Old_Name\n");
+        { EditState w; edit_load(sh(), w); w.rep_enabled = 1;
+          check("default server: re-psn save writes the shown default", edit_save(sh(), w).empty() && rd("shared/repsn.ini").find("server=play.undecuple.com:36100") != std::string::npos); }
+        reset(); wr("shared/repsn.ini", "[repsn]\nenabled=0\nname=Old_Name\n");
+        { char h[120]; EditState w; edit_load(sh(), w); g_es = w;
+          check("default server: editing it clears the default flag, text stays editable", jsp_online_edit_set(1, "example.invalid", h, sizeof h) == 0 && !g_es.server_default && g_es.server == "example.invalid");
+          g_es.name = "Old_Name"; check("default server: a typed server is saved even with the method Off", edit_save(sh(), g_es).empty() && rd("shared/repsn.ini").find("server=example.invalid") != std::string::npos); }
+        reset(); { EditState e; edit_load(sh(), e); g_es = e; jsp_online_edit_row(1, b, sizeof b);
+          check("default server: the edit row says (default)", std::string(b) == "Server: play.undecuple.com:36100 (default)"); }
+    }
     system(("rm -rf " + root).c_str());
     printf("%s: %d/%d\n", fails ? "FAIL" : "PASS", total - fails, total);
     return fails != 0;
