@@ -227,6 +227,7 @@ add_executable(${PROJECT_NAME}
     jsp_autopilot.cpp  # test auto-pilot (AUTO_FIGHT / AUTO_MENU), off unless set
     jsp_game.cpp       # the v0.15 jstars_game.cpp: PC text, Exit Game, menus, HUD size, FPS counter, Training
     jsp_net_probe.cpp  # experimental default-off socket-call discovery
+    jsp_net_native.cpp # test tooling: trace of the game's own online (JSP_NATIVE_TRACE=1) and its auto-pilot (AUTO_ONLINE=host|join); both need JSP_ROLLBACK_ALLOW_DEBUG=1
     jsp_online.cpp     # ENHANCEMENT: reads repsn.ini / community.ini at startup, sets the runtime's online environment
     jsp_unlock.cpp     # ENHANCEMENT: unlock-everything cheat, JSP_UNLOCK_ALL=1 (the launcher's Cheats tab)
     jsp_port_menu.cpp  # ENHANCEMENT: in-game Port Settings page, on by default, JSP_PORT_MENU=0 turns it off (needs toolkit patches 2516-2518 and 6501; US build only)

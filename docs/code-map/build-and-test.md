@@ -68,7 +68,7 @@ unchanged (`:580-611`). `build` includes the digests of `lift` and `spu`, `place
 - `lod_hooks.py` runs at configure time and as target `jsp_verify_lod_hooks` before every build (`:79-100`).
 - The toolkit runtime is `add_subdirectory(${PS3RECOMP_DIR})`; the PPU scaffold files are compiled per lift (`:164-169`); the
   HLE NID table comes from the lifter or `tools/gen_hle_nids.py` (`:133-160`).
-- Two glue files get a toolkit include folder of their own (`set_source_files_properties`, `:312-315`): `jsp_net_probe.cpp`
+- Two glue files get a toolkit include folder of their own (`set_source_files_properties`, `:332-335`): `jsp_net_probe.cpp`
   (`libs/network`) and `jsp_stepper.cpp` (`libs/input`, for patch 7915's `cellPad.h`).
 - SPU: the lifted jobs under `SPU_DIR` (`:185-217`).
 - GekkoNet as the static library `jsp_gekkonet` (`:266-274`; a pinned copy with two marked local additions, `gekkonet/PIN.md`); `JSP_ROLLBACK_BUILD=1` (`:276`); the build id from

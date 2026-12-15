@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The rollback test-switch gate (jsp_net_debug_gate.h): the rule (net_debug_gate_test.cpp), and a source scan that jsp_net_game.cpp reads every gated key
-# only through gated_get and jsp_fight_hash.cpp every fight hash switch only through hash_ab (a direct jsp_setting_get / getenv of one would bypass
-# JSP_ROLLBACK_ALLOW_DEBUG). Needs g++ (C++20) and python3.
+# only through gated_get, jsp_fight_hash.cpp every fight hash switch only through hash_ab and jsp_net_native.cpp its test tooling only through native_get
+# (a direct jsp_setting_get / getenv of one would bypass JSP_ROLLBACK_ALLOW_DEBUG). Needs g++ (C++20) and python3.
 set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
 p="$d/../port/jsp"
@@ -18,15 +18,18 @@ assert {"JSP_ROLLBACK_INPUTS", "JSP_ROLLBACK_INPUTS_SKIP"} <= set(keys), keys
 hs = h.index("kGatedHash[]")
 hkeys = re.findall(r'^\s+"(JSP_[A-Z_]+)",', h[hs:h.index("};", hs)], re.M)
 assert len(hkeys) == 4, hkeys
+ns = h.index("kGatedNative[]")
+nkeys = re.findall(r'^\s+"([A-Z_]+)",', h[ns:h.index("};", ns)], re.M)
+assert nkeys == ["JSP_NATIVE_TRACE", "AUTO_ONLINE", "AUTO_ONLINE_SCRIPT", "AUTO_ONLINE_EVERY"], nkeys
 bad = []
 for f in sorted(p.glob("*.cpp")) + sorted(p.glob("*.h")):
     if f.name == "jsp_net_debug_gate.h": continue
     for n, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        for ks, via in ((keys, "gated_get("), (hkeys, "hash_ab(")):
+        for ks, via in ((keys, "gated_get("), (hkeys, "hash_ab("), (nkeys, "native_get(")):
             for k in ks:
                 if f'"{k}"' in line and f'{via}"{k}"' not in line:
                     bad.append(f"{f.name}:{n}: {k} read outside {via[:-1]}")
-for fn, ks, via in (("jsp_net_game.cpp", keys, "gated_get("), ("jsp_fight_hash.cpp", hkeys, "hash_ab(")):
+for fn, ks, via in (("jsp_net_game.cpp", keys, "gated_get("), ("jsp_fight_hash.cpp", hkeys, "hash_ab("), ("jsp_net_native.cpp", nkeys, "native_get(")):
     src = (p / fn).read_text(encoding="utf-8").splitlines()
     for k in ks:
         c = sum(1 for line in src if f'{via}"{k}"' in line)
@@ -36,7 +39,12 @@ fh = (p / "jsp_fight_hash.cpp").read_text(encoding="utf-8")
 body = fh[fh.index("bool hash_ab(const char* key)"):]
 body = body[:body.index("\n}\n")]
 if "jpdg::honoured(" not in body or "jpdg::kAllowKey" not in body: bad.append("jsp_fight_hash.cpp: hash_ab does not apply jpdg::honoured with the allow key")
+# native_get likewise (jsp_net_native.cpp)
+nf = (p / "jsp_net_native.cpp").read_text(encoding="utf-8")
+body = nf[nf.index("const char* native_get(const char* key)"):]
+body = body[:body.index("\n}\n")]
+if "jpdg::honoured(" not in body or "jpdg::kAllowKey" not in body: bad.append("jsp_net_native.cpp: native_get does not apply jpdg::honoured with the allow key")
 for b in bad: print("FAIL", b)
 if bad: sys.exit(1)
-print(f"net debug gate: the {len(keys)} gated keys are read only through gated_get, the {len(hkeys)} fight hash switches only through hash_ab")
+print(f"net debug gate: the {len(keys)} gated keys are read only through gated_get, the {len(hkeys)} fight hash switches only through hash_ab, the {len(nkeys)} native test switches only through native_get")
 PY

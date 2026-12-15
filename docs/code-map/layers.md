@@ -94,7 +94,7 @@ The order of static constructors across files is not, which `jsp/jsp_net_game.cp
 
 ### L3 Game glue (`installer/port/jsp/`)
 
-The built list is `jsp/CMakeLists.txt:221-254` (`add_executable`); the toolkit hooks each file uses are in [patches.md](patches.md).
+The built list is `jsp/CMakeLists.txt:221-264` (`add_executable`); the toolkit hooks each file uses are in [patches.md](patches.md).
 Every file directly in `installer/port/jsp/` is named in one of the tables below.
 
 Startup and registration
@@ -102,7 +102,7 @@ Startup and registration
 | File | Purpose |
 |---|---|
 | `main.cpp` | Entry point: guest memory reservation, ELF load, VFS / hdd0 / flash mapping, title id from PARAM.SFO, registration order, the frame-clock thread (vblank, flip, present, FIFO drain), `ppu_run` |
-| `stubs.cpp` | `ps3_load_prx_modules()` (`:46-58`) calls every `jsp_register_*` in a fixed order, which is also the hook chaining order |
+| `stubs.cpp` | `ps3_load_prx_modules()` (`:47-60`) calls every `jsp_register_*` in a fixed order, which is also the hook chaining order |
 | `jsp_region.h` | Which disc the exe is lifted from: `JSP_US_CODE` (compile time, from `JSP_GAME_REGION`) and `jsp_game_is_us()` (run time). The US-only features (fixed US 1.00 addresses) are compiled out or not installed on the EU disc and log `JSP_NOT_THIS_DISC` |
 | `jsp_hook_chain.h` | `install_with()`: chains several wrappers on one guest address through `ppu_register_function` (the toolkit keeps one function per address) |
 | `jsp_hle.cpp` | HLE overrides (UCS2toUTF8, cellNetCtlGetState, BGM status, cellAudioGetPortConfig, cellGameDataCheck; `:320-328`), the thread-dump and screenshot-at-flip diagnostic threads, function tracing |
@@ -199,7 +199,7 @@ Mods
 | `jsp_mods.cpp` | `jsp_mods_init` (`:513`): reads `mods.txt`, plans virtual CPK archives, installs `g_ps3_fs_vfile_ops` (`:593`, toolkit 6502) |
 | `jsp_mods_core.h`, `jsp_mods_glue.h` | Pure manifest, plan and CPK logic and the glue decisions (host-tested) |
 
-Online and rollback. `jsp_online.cpp` and `jsp_net_probe.cpp` serve the game's own online; every other file here is the rollback
+Online and rollback. `jsp_online.cpp`, `jsp_net_probe.cpp` and `jsp_net_native.cpp` serve the game's own online; every other file here is the rollback
 netcode, which does nothing unless `JSP_ROLLBACK=1`. How they fit together: [netcode.md](netcode.md#5-rollback-pieces). "Pure" files
 have no OS or game calls and are host-tested ([build-and-test.md](build-and-test.md#31-the-list-toolscihost-teststxt)).
 
@@ -207,6 +207,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 |---|---|
 | `jsp_online.cpp` | Before `main()`: `repsn.ini` / `community.ini` and `--psnr` / `--username` to the environment of the game's own online (`jsp_online_boot`, `:712-739`, run by a static constructor at `:740`) |
 | `jsp_net_probe.cpp` | Opt-in sys_net call-site probe (toolkit 7905); `jsp_register_net_probe` (`:99`) |
+| `jsp_net_native.cpp` | Test tooling, US disc only: the trace of the game's own online (`JSP_NATIVE_TRACE=1`: sys_net calls, net-module indirect calls, share pad) and the `AUTO_ONLINE=host\|join` menu auto-pilot; both apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` (`native_get`, `:98`); `jsp_register_native_online` (`:555`) |
 | `jsp_rollback.cpp` | The three rollback entry points that the start-up code calls: guest reservation (`jsp_rollback.cpp:27`), after the function table (`jsp_rollback.cpp:41`), HLE registrations (`jsp_rollback.cpp:49`) |
 | `jsp_net_game.cpp` | The game side of the session: start decision (`EnvInit`, `:171`), `jsp_net_game_install` (`:1843`), `conn_open` / `conn_close` (`:1753`, `:1814`), `boundary` (`:1416`), match end rules, tick locks, bench, replays, adaptive delay, badge and message line |
 | `jsp_net_online.h` | Pure: the in-game Online page's Netcode choice, the start decision `resolve_env` (`:323-365`), the rollback defaults `kDefaults` (`:215`), the bench depth, the F9 hold |
@@ -219,7 +220,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_net_pick.h` | Pure, not yet used by the game: the two-PC character pick (wire message, `PickAgreement`, `roster_apply`); host test `net_pick_test.sh` |
 | `jsp_net_ko_rule.h` | Pure: KO / time-up end of a match and the live confirmation watermark for a disconnect |
 | `jsp_net_team_rule.h` | Pure: reads the fight's team size; a rollback match is 2 vs 2 only |
-| `jsp_net_debug_gate.h` | Pure: the test switches that apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` |
+| `jsp_net_debug_gate.h` | Pure: the test switches that apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` (rollback layer, fight hash, `jsp_net_native.cpp`'s test tooling) |
 | `jsp_host_abort.h` | The frame clock's failure request to the session's keepalive worker |
 | `jsp_session_handshake.h` | Pure: host and client handshake state machines (Hello, Propose, Ack, Start, Cancel) |
 | `jsp_session_registry.h` | Pure: every session setting, synchronized or local, its canonical value, and `host_proposal` (`:215`) |
@@ -239,7 +240,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_fight_hash.cpp` | The rollback tick (scene pass at `0x0014EA68`), the per-tick fight hash, the seeded clock HLE, KO winner and end state; `jsp_register_fight_hash_overrides` (`:557`) |
 | `jsp_fight_setup_rule.h` | Pure: whether the battle setup table is in the rollback checksum |
 | `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | The game's sound archive held in RAM in a rollback session (`jsp_sound_preload_install` from `jsp_net_game_install`, `jsp_sound_preload_fight_start` at each session start; `JSP_SOUND_PRELOAD_MB`, 0 off); the rule file is pure |
-| `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
+| `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:278-287`) |
 
 ### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 197 patches)
 
@@ -296,10 +297,11 @@ the GCM default command buffer HLE (`:709`), `ppu_sysprx_register`, `ppu_fs_regi
 | 8 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
 | 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
 | 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
-| 11 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
-| 12 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
+| 11 | `jsp_register_native_online` | `jsp_net_native.cpp:555` | icall hook (and with `JSP_NATIVE_TRACE=1` sys_net HLE and two function hooks), pad filter with `AUTO_ONLINE`; test tooling, only with `JSP_ROLLBACK_ALLOW_DEBUG=1` |
+| 12 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
+| 13 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
 
-Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:45`).
+Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:46`).
 
 Lift-time hooks, baked into L5 by `step_lift`:
 
