@@ -178,7 +178,7 @@ Training, Quick Select and Ghost Training (offline only: each returns in an onli
 
 | File | Purpose |
 |---|---|
-| `feat_training_menu.cpp` | The two-window Training pause menu (on by default, `TRAIN_MENU=0` the old pause menu): categories, rows, the Skill table and Yes / No box over the right window |
+| `feat_training_menu.cpp` | The two-window Training pause menu (off unless `REMASTER_MENUS=1`, the "Remastered menus" box; off or `TRAIN_MENU=0`: the game's own pause menu with its Training settings row): categories, rows, the Skill table and Yes / No box over the right window |
 | `feat_training_opts.cpp` | Training options (on by default, `TRAIN_OPTS=0` off): Infinite Support, Infinite Victory Burst, CPU options, position resets, no fighter intros (`TRAIN_NOINTRO`) |
 | `feat_training_swap.cpp` | Quick Select (on by default, `TRAIN_SWAP=0` hidden): new fighters, Supports and stage, and the new fight without Character Select |
 | `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, the Workshop), the match rules |
