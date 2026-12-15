@@ -89,6 +89,7 @@ all     | installer/tools/glow_subtap_test.py {toolkit} {scratch}
 posix   | installer/tools/refresh_pick_test.sh {toolkit} {scratch}
 posix   | installer/tools/pick_art_test.sh
 posix   | installer/tools/train_skin_test.sh
+posix   | installer/tools/ui_skin_test.sh
 all     | installer/tools/ghost_build_test.py
 posix   | installer/tools/ghost_core_test.sh
 posix   | installer/tools/ghost_gt_test.sh
@@ -140,6 +141,7 @@ exclude | installer/tools/present_pass_test.c | compiled and run by present_pass
 exclude | installer/tools/refresh_pick_test.c | compiled and run by refresh_pick_test.sh
 exclude | installer/tools/pick_art_test.cpp | compiled and run by pick_art_test.sh
 exclude | installer/tools/train_skin_test.cpp | compiled and run by train_skin_test.sh
+exclude | installer/tools/ui_skin_test.cpp | compiled and run by ui_skin_test.sh
 exclude | installer/tools/ghost_core_test.cpp | compiled and run by ghost_core_test.sh
 exclude | installer/tools/ghost_gt_test.cpp | compiled and run by ghost_gt_test.sh
 exclude | installer/tools/ghost_rec_test.cpp | compiled and run by ghost_rec_test.sh
