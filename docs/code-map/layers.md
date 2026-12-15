@@ -32,7 +32,7 @@ flowchart TD
     G7["game's own online + net probe"]
     G8["rollback (opt-in, JSP_ROLLBACK=1)"]
   end
-  subgraph L4["L4 ps3recomp v0.19.0 runtime + 205 patches"]
+  subgraph L4["L4 ps3recomp v0.19.0 runtime + 150 patches"]
     RT["runtime/ppu (loader, HLE, fs, sysprx)<br/>runtime/syscalls (lv2)<br/>runtime/spu"]
     LIBS["libs/* (cellGcmSys + rsx_d3d12_backend, cellAudio, cellPad,<br/>cellSpurs, cellFs, np_psnr ...)"]
   end
@@ -76,7 +76,7 @@ flowchart TD
 ### L1 Launchers
 
 - `installer/launcher/launcher.c` (`jsp-launcher.exe`, `WinMain` `:280`): reads `paths.txt`, picks one settings file
-  (`--settings`, the data folder of `paths.txt` `JSP_DATA_DIR` (RecompLauncher), `settings_here.txt`, install folder, `%APPDATA%`; rules in the header and in
+  (`--settings`, `settings_here.txt`, install folder, `%APPDATA%`; rules in the header and in
   [installer/README.md](../../installer/README.md#settings-which-file-wins)), turns every `KEY=VALUE` into an environment variable,
   sets `JSP_SETTINGS_FILE`, `JSP_MODS_DIR` and `JSP_MODS_LIST`, optionally boosts the CPU, then starts `game\<EXE> game\<ELF>` in
   `game\run` with stdout and stderr in `play_stdout.txt` and `play_stderr.txt` (`:352`).
@@ -90,7 +90,7 @@ flowchart TD
 ### L2 jsp.exe startup
 
 From process start to `ppu_run`; see [section 4](#4-startup-sequence). The order is fixed by the Windows loader and `main.cpp`.
-The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:127-156` handles with a two-party rendezvous.
+The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:129-158` handles with a two-party rendezvous.
 
 ### L3 Game glue (`installer/port/jsp/`)
 
@@ -102,7 +102,6 @@ Startup and registration
 | File | Purpose |
 |---|---|
 | `main.cpp` | Entry point: guest memory reservation, ELF load, VFS / hdd0 / flash mapping, title id from PARAM.SFO, registration order, the frame-clock thread (vblank, flip, present, FIFO drain), `ppu_run` |
-| `jsp_cpu_check.c` | The processor check before anything else runs: a message on a processor without AVX2 and FMA (built without them) |
 | `stubs.cpp` | `ps3_load_prx_modules()` (`:46-58`) calls every `jsp_register_*` in a fixed order, which is also the hook chaining order |
 | `jsp_region.h` | Which disc the exe is lifted from: `JSP_US_CODE` (compile time, from `JSP_GAME_REGION`) and `jsp_game_is_us()` (run time). The US-only features (fixed US 1.00 addresses) are compiled out or not installed on the EU disc and log `JSP_NOT_THIS_DISC` |
 | `jsp_hook_chain.h` | `install_with()`: chains several wrappers on one guest address through `ppu_register_function` (the toolkit keeps one function per address) |
@@ -126,8 +125,6 @@ Rendering
 | `mp_pic_<lang>.inc` (lang en, es, fr, de, it; packed, 0.6 MB together), `jsp_mp_pack.h` (the unpacker) | Generated pictures (row labels, title, watermark) for the two-page main menu, included by `feat_menu_pages.cpp` |
 | `exit_label_dark.inc`, `exit_label_light.inc` | Generated label art for Exit Game, included by `jsp_game.cpp` |
 | `jsp_session_startup.cpp` | Reports the two-thread drawing state (toolkit 7904) as startup evidence for the rollback session |
-| `jsp_hdtex.cpp` | HD textures (off unless `HD_TEXTURES=1`): opens the disc-locked pack in `<install>\hdtex\` on a thread at boot and hands it to the toolkit's loader (`g_hdtex_provider`, toolkit 7996); display only, local to this PC (`jsp_session_registry.h`) |
-| `jsp_hdpak.h` | Pure: the HD texture pack format, its disc key (from the disc's art archives) and the status line `jsp-launcher.exe --hdtex-status` prints; host test `hdpak_test.cpp` |
 
 Audio has no glue file of its own: defaults in `main.cpp:642-647` (`AUDIO_NBLOCK=16`, `CRI_LEAD=12`, `VDEC_ALPHA=255`),
 `cellAudioGetPortConfig` in `jsp_hle.cpp`, cellMusic in `jsp_sysutil.cpp`, the rest in toolkit patches 3001-3004 and 3900.
@@ -147,54 +144,17 @@ Save, unlock, roster
 |---|---|
 | `jsp_unlock.cpp` | Opt-in `JSP_UNLOCK_ALL`: edits the in-memory save; wraps the save-update function `0x0014E898` (`:155-163`) |
 | `jsp_roster.cpp` | Opt-in roster mod: adds fighters on character select (`:165-201`) |
-| `feat_skip_logos.cpp`, `jsp_skip_logos.h` | Opt-in `SKIP_LOGOS`: the boot logo list without the four company logos (the copyright notice stays); wraps the list builder `0x00143A84` |
-| `feat_ko_window.cpp` | The "KOs to win" window on Free Battle's Stage Select (`KO_WINDOW=0` for the L1 / R1 line); offline only |
-| `feat_fps_probe.cpp` | The experimental 60 FPS mode (`FPS_60=1`, off by default, offline only) and the probes it was built with |
 | `main.cpp:680-698` | `PS3_GAMEDATA_ROOT` (default `<hdd0>_gamedata`) and the `/dev_hdd0`, `/dev_flash` mappings |
 
 Menus and settings
 
 | File | Purpose |
 |---|---|
-| `jsp_port_menu_model.h` | Pure: the Port Settings page's state machine (`jpm::Menu`) and its two OS-side interfaces (`jpm::Backend`, `jpm::SettingsIO`), moved out of `jsp_port_menu.cpp` unchanged; no guest memory, drawing or OS calls; host tests `port_menu_test.sh`, `net_online_test.sh` |
 | `jsp_port_menu.cpp` | The in-game Port Settings page (US 1.00 only, checked at `0x001E71C0`); wraps `0x001E0830` (build Options) and `0x001E7238` (panel update); sets `g_port_menu_six_rows` for the instruction patch |
 | `jsp_settings.cpp`, `jsp_settings.h` | Settings file read and atomic write, live values (`jsp_setting_get`), change counter; the rollback session layer sits on top |
 | `feat_menu_pages.cpp` | Two-page main menu (on by default, `MENU_PAGES=0` off) |
 | `feat_3v3.cpp` | 3v3 Free Battle (on with the menu, `SIX=0` off): 93 lift-hook bodies, the team-size window, six fighters |
 | `jsp_training.cpp` | Not built (absent from `CMakeLists.txt:221-254`; an earlier version) |
-| `jsp_menu_lang.h` | Pure: the two-page Main Menu's language and the gate that keeps it to the languages that have all its text (`menu_lang_test.sh`) |
-| `feat_arcade_coop.cpp` | Arcade for two players (on by default, `ARC_COOP=0` off): the 1 Player / 2 Players window, both players on one team; nothing in a rollback run |
-| `feat_model_preview.cpp` | The Gallery's model viewer on the 1 Player Character Select (off unless `MODEL_PREVIEW=1`) |
-| `jsp_safemode.h` | Pure: the safe mode of an automatic resolution (`RES_SCALE_AUTO=1`): the step down, its watch and the settings file edit; glue in `jsp_port_menu.cpp`, host test `safemode_test.sh` |
-
-Menus in the game's own art
-
-| File | Purpose |
-|---|---|
-| `jsp_pick_art.h` | Pure: reads the game's menu art, system font and menu words from the player's installed archives at run time (nothing of the game is stored in the repository) |
-| `jsp_pick_skin.h` | The painter the port's menus draw with: panels, row band, gold cursor, button glyphs and text in the game's art, into an RGBA picture the overlay draws |
-| `jsp_label_face.h` | The game's heavy italic menu lettering as a font, cut from the game's own menu words at run time (`label_face_test.sh`) |
-| `jsp_train_skin.h` | The Training menu's model and painter (Style A), the Ghost Workshop and Quick Select pages, and the Battle Modes page's Training Mode label (`train_skin_test.sh`) |
-| `jsp_ui_draw.h`, `jsp_ui_text.h` | Pure, not called yet: the online menu pages' drawing primitives (anti-aliased shapes, gradients, shadows, halftone, blits) and the heavy italic text, on `jpskin::Canvas` (`ui_skin_test.sh`) |
-| `jsp_online_art.h`, `jsp_ui_backdrop.h` | Pure, not called yet: reads the game's online menu art from the player's installed archives into memory with a flat-shape fallback, and composes and caches the online pages' manga-page backdrop on a worker thread (`ui_skin_test.sh`) |
-
-Training, Quick Select and Ghost Training (offline only: each returns in an online or rollback session)
-
-| File | Purpose |
-|---|---|
-| `feat_training_menu.cpp` | The two-window Training pause menu (off unless `REMASTER_MENUS=1`, the "Remastered menus" box; off or `TRAIN_MENU=0`: the game's own pause menu with its Training settings row): categories, rows, the Skill table and Yes / No box over the right window |
-| `feat_training_opts.cpp` | Training options (on by default, `TRAIN_OPTS=0` off): Infinite Support, Infinite Victory Burst, CPU options, position resets, no fighter intros (`TRAIN_NOINTRO`) |
-| `feat_training_swap.cpp` | Quick Select (on by default, `TRAIN_SWAP=0` hidden): new fighters, Supports and stage, and the new fight without Character Select |
-| `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, the Workshop), the match rules |
-| `jsp_ghost.cpp` | The ghost CPU: a ghost built from recordings plays one CPU slot of an offline fight (`JSP_GHOST_PLAY`, `JSP_GHOST_LEVEL`, `JSP_GHOST_SLOT`) |
-| `jsp_ghost_rec.cpp`, `jsp_ghost_rec.h` | The recorder (off unless `JSP_GHOST_RECORD=1`, written by the consent row): every offline fight to `run\ghost_rec\*.csv`; the pure part is host-tested (`ghost_rec_test`) |
-| `jsp_ghost_core.h` | Pure: the `.jghost` file, the situation key and the policy (`ghost_core_test`) |
-| `jsp_ghost_gt.h` | Pure: the offline gate, match rules, ghost list and the consent step (`ghost_gt_test`) |
-| `jsp_ghost_build.cpp`, `jsp_ghost_build.h` | The in-game ghost builder, a line-for-line port of `installer/tools/ghost_build.py` (`ghost_build_parity`) |
-| `jsp_ghost_stats.h`, `jsp_ghost_advice.h` | Pure: per-match counters (`ghost_stats.txt`) and the advice from the player's own matches |
-| `jsp_ghost_tune.h`, `jsp_ghost_profile.h`, `jsp_ghost_drill.h` | Pure: the Workshop's controls, the player's edits to a ghost (`.jgtune`) and player-made drills |
-| `jsp_ghost_ui.h`, `jsp_ghost_reclist.h` | Pure: the Workshop's model and the list of recordings it reads |
-| `jsp_unit_names.h` | The fighters' and Supports' English names for the port's own text |
 
 Mods
 
@@ -220,7 +180,6 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_net_repsn.h`, `jsp_net_repsn_client.h` | `RePsnRendezvous` (a room on the re-psn server, punch, relay) and `PsnrClientTransport` (toolkit 7918's client) |
 | `jsp_net_badge.h` | Pure: the opt-in status badge and status line (`JSP_ROLLBACK_BADGE=1`) |
 | `jsp_net_delay_rule.h` | Pure: the adaptive input delay decision (rule 2 by default) |
-| `jsp_net_pick.h` | Pure, not yet used by the game: the two-PC character pick (wire message, `PickAgreement`, `roster_apply`); host test `net_pick_test.sh` |
 | `jsp_net_ko_rule.h` | Pure: KO / time-up end of a match and the live confirmation watermark for a disconnect |
 | `jsp_net_team_rule.h` | Pure: reads the fight's team size; a rollback match is 2 vs 2 only |
 | `jsp_net_debug_gate.h` | Pure: the test switches that apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` |
@@ -242,10 +201,9 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_audit_start.h` | Pure: the background thread-audit worker's start, retried at every scheduled audit, with a synchronous fallback |
 | `jsp_fight_hash.cpp` | The rollback tick (scene pass at `0x0014EA68`), the per-tick fight hash, the seeded clock HLE, KO winner and end state; `jsp_register_fight_hash_overrides` (`:557`) |
 | `jsp_fight_setup_rule.h` | Pure: whether the battle setup table is in the rollback checksum |
-| `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | The game's sound archive held in RAM in a rollback session (`jsp_sound_preload_install` from `jsp_net_game_install`, `jsp_sound_preload_fight_start` at each session start; `JSP_SOUND_PRELOAD_MB`, 0 off); the rule file is pure |
 | `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
-### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 205 patches)
+### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 150 patches)
 
 - Compiled into the exe per lift (`CMakeLists.txt:164-169`): `runtime/ppu/ppu_loader.cpp` (ELF load, `ppu_run`, function table,
   indirect calls and `g_ppu_icall_hook` from patch 0500), `ppu_hle.cpp` (`ps3_hle_register_ctx`, `ppu_hle_init`), `ppu_fs.cpp`,
@@ -273,7 +231,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 |---|---|---|---|
 | 1 | TLS callback `jsp_tls_cb` (process attach, then every thread attach and detach) | `jsp/jsp_thread_registry.cpp:41-93` | Runs before the C runtime is set up; reads `JSP_ROLLBACK` and `JSP_SNAPSHOT_THREADS` once and registers threads only then |
 | 2 | Static constructor `JspOnlineInit` calls `jsp_online_boot()` | `jsp/jsp_online.cpp:740` | Reads `repsn.ini` / `community.ini`, parses `--psnr` / `--username` itself, sets the environment, reports with `jsp_net_env_part(2)` (`:738`) |
-| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:156` | The rollback start decision runs when both 2 and 3 have reported |
+| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:158` | The rollback start decision runs when both 2 and 3 have reported |
 | 4 | Namespace-scope initialisers | `jsp/feat_3v3.cpp:59` (puts the 15 `SIX_*` defaults), `jsp/jsp_game.cpp:695`, `:1512` | Environment read before `main()` |
 | 5 | Lifted SPU registration constructors | generated `build/spu/...` | inferred from `CMakeLists.txt:178-181` |
 
@@ -297,14 +255,13 @@ the GCM default command buffer HLE (`:709`), `ppu_sysprx_register`, `ppu_fs_regi
 | 5 | `jsp_register_autopilot_overrides` | `jsp_autopilot.cpp:193` | icall hook and pad filter, only with `AUTO_FIGHT` / `AUTO_MENU` |
 | 6 | `jsp_register_game_overrides` | `jsp_game.cpp:4553` | `g_spu_put_hook_img`, `g_tex_patch_hook`, `g_ppu_icall_hook`, `g_rsx_*`, `g_cellpad_*`, `g_pad_*` |
 | 7 | `jsp_register_unlock_overrides` | `jsp_unlock.cpp:155` | wraps `0x0014E898` (opt-in) |
-| 8 | `jsp_register_skip_logos_overrides` | `feat_skip_logos.cpp:96` | wraps `0x00143A84` (opt-in) |
-| 9 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
-| 10 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
-| 11 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
-| 12 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
-| 13 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
+| 8 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
+| 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:1190` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
+| 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
+| 11 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
+| 12 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
 
-Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:46`).
+Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:45`).
 
 Lift-time hooks, baked into L5 by `step_lift`:
 
@@ -321,7 +278,7 @@ Lift-time hooks, baked into L5 by `step_lift`:
 | `jsp_rollback_clock_turbo` | `jsp_stepper.cpp:546`, called at `main.cpp:242` | every frame-clock pass; replay speed-up while rollback runs |
 | Guest vblank / flip callbacks | `g_ps3_guest_caller`, `main.cpp:515`, `:716` | the runtime calls the handlers the game registered |
 | Finished-frame hooks | set in `jsp_game.cpp:4569-4584` | called by the D3D12 backend before present (patches 2509-2511, 2920) |
-| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:366-380` | redrawn on change, blended at present (2517) |
+| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:352-369` | redrawn on change, blended at present (2517) |
 | Pad filters | `jsp_game.cpp` `game_pad_filter`, `jsp_port_menu.cpp`, `jsp_fight_hash.cpp` | once per pad read (6500, 6501) |
 | Indirect-call hook | `training_icall`, `jsp_game.cpp:2686` | every guest indirect call (0500) |
 | Rollback tick | `0x0014EA68` (fight hash), `0x00642C3C` BeginFrame (session) | per simulation tick, rollback only |
