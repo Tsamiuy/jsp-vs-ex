@@ -1,16 +1,22 @@
 # Online play with re-psn: quick start
 
-The game's own Online Battle can run against a [re-psn](https://github.com/undecuple/re-psn) server instead of PSN.
+The game's own Online Battle can run against a [re-psn](https://github.com/undecuple/open-net) server instead of PSN.
 re-psn is a small matchmaking server that one player, or anyone else, hosts.
 - **Through the server:** rooms, search and the player list.
 - **Peer to peer:** the match itself goes directly between the players' games. If a direct link fails, it goes through
   the server's relay, but only when the host turned the relay on.
 
-Online is experimental and off by default. It needs the installer's only tree (`--tree current`; the earlier legacy tree is retired, tag `legacy-v15`), which builds the port on ps3recomp v0.19.0; see [installer/README.md](../installer/README.md#online-battle-experimental)).
+**The public server.** You do not need a server of your own: with the method set to re-psn and no server written, the game uses
+the public re-psn server, `play.undecuple.com:36100`. Its player website is [re-psn.undecuple.com](https://re-psn.undecuple.com), and its **Join**
+page there shows the same server line. Setting up a server of your own (below) is optional.
 
-## 1. One player hosts a server
+Online is experimental and off by default (the public server is only the default for the server value; the method stays Off until you choose re-psn). It needs the installer's only tree (`--tree current`; the earlier legacy tree is retired, tag `legacy-v15`), which builds the port on ps3recomp v0.19.0; see [installer/README.md](../installer/README.md#online-battle-experimental)).
 
-1. Download re-psn from its [releases](https://github.com/undecuple/re-psn/releases). There's a Linux build and a Windows
+## 1. Optional: one player hosts a server of their own
+
+Skip this to use the public server. To play on your own:
+
+1. Download re-psn from its [releases](https://github.com/undecuple/open-net/releases). There's a Linux build and a Windows
    zip; they're still pre-releases.
 2. Start it as its README says. Add `-relay` if players may be behind routers that block direct links.
 3. Open TCP and UDP port 36100 on the server's firewall, and forward them on the router if players come from the internet.
@@ -22,9 +28,15 @@ Players on the same home network can use the host PC's local address.
 
 1. Open the launcher and go to the **Online** tab.
 2. Choose **re-psn**.
-3. **Server:** the address from step 1. With no port given, 36100 is used.
+3. **Server:** it already says `play.undecuple.com:36100` (the public server, shown as the default) when `repsn.ini` has no
+   server line; it stays editable, so type the address from step 1 to use a server of your own. With no port given, 36100 is
+   used. A server line you saved is never replaced by the default; to go back to the public server, type
+   `play.undecuple.com:36100` again.
+
+   Behaviour change: a `repsn.ini` with `enabled=1` and no `server=` line used to stay offline; it now connects to the public
+   server. Add a `server=` line to use another one.
 4. **Online name:** 3 to 16 letters, digits, `-` or `_`, starting with a letter. Other players see this name. Each player
-   on a server needs a different name.
+   on a server needs a different name. This is the one setting you must still fill in.
 5. Press **Save online settings**, or just **Start Game**, which saves first.
 
 To turn online off again, choose **Off**.
@@ -94,18 +106,18 @@ name but says `enabled = 0`, and `play_settings.txt` has the rollback lines. The
   main menu show the build number (8 hex digits) to compare. See
   [ROLLBACK.md, Rollback over re-psn](ROLLBACK.md#rollback-over-re-psn-experimental).
 
-## The re-psn desktop app (optional)
+## The open-net desktop app (optional, formerly re-psn)
 
-The [re-psn](https://github.com/undecuple/re-psn) desktop app is re-psn's own program for players and hosts: Play (save and
-check a server), Host (start and stop a server on this PC) or Both. The app opens in your web browser; its own window program comes in a later version.
+The [open-net](https://github.com/undecuple/open-net) (formerly re-psn) desktop app is open-net's own program for players and hosts: Play (save and
+check a server), Host (start and stop a server on this PC) or Both. The app opens in your web browser; its own window program is not shipped yet (this port has not hand-checked Play inside the app's window).
 Play first, host if it works for you.
 
-- **Getting it:** tick "re-psn desktop app (pre-release): play first, host if it works for you" on the installer's tasks
-  page (unticked by default; silent installs: `/TASKS=repsnapp`). Setup copies the re-psn v0.9.0 app folder
-  `re-psn-app-v0.9.0-windows-amd64` into the install folder, with its own `LICENSE` and `NOTICE.md`. The portable zip does not
+- **Getting it:** tick "open-net desktop app, formerly re-psn (pre-release): play first, host if it works for you" on the installer's tasks
+  page (unticked by default; silent installs: `/TASKS=repsnapp`). Setup copies the open-net v0.18.1 app folder
+  `open-net-app-v0.18.1-windows-amd64` into the install folder, with its own `LICENSE` (AGPL-3.0-or-later since 2026-12-15, the app is a separate program), `LICENSE-MIT` and `NOTICE.md`. The portable zip does not
   have it.
-- **Opening it:** the settings window's **Online** tab then has an **Open the re-psn app** button under the **Save online settings** row. It
-  starts `re-psn-app.exe` with `ui --browser` (so it always opens in your web browser) and does not wait for it. If the folder is there but `re-psn-app.exe` or `re-psn-host.exe` is missing, the button is
+- **Opening it:** the settings window's **Online** tab then has an **Open the open-net app** button under the **Save online settings** row. It
+  starts `open-net-app.exe` with `ui --browser` (so it always opens in your web browser) and does not wait for it. If the folder is there but `open-net-app.exe` or `open-net-host.exe` is missing, the button is
   greyed out and the tab says to reinstall with the option ticked.
 - **The game does not need it.** The game connects to a re-psn server without the app, and the app sends nothing until you
   act in it. The launcher passes it only `ui --browser`; the address you use in the game still goes in the Online settings (the Online tab's re-psn Server box, or Port Settings > Online in the game).
@@ -115,11 +127,9 @@ Before you use it:
 - It is a pre-release, and the app is partial / in progress.
 - It is unsigned, so Windows SmartScreen may warn when it starts.
 - Hosting from it on native Windows is not verified: re-psn tested it only under Wine.
-- There is no public server and there are no accounts: each host is a private server for friends.
+- The public server (`play.undecuple.com:36100`, the game's default) does not need the app, and anyone can host a private server for friends.
 - Setup and the launcher add no firewall rule and start nothing by themselves. If you host, open the ports yourself as in
   [step 1](#1-one-player-hosts-a-server).
-- Known limit: v0.9.0 does not have the member-ID wrap fix (re-psn #248). The fix is on re-psn's main and not in a
-  release yet.
 
 Not tried yet: the button and the app have host tests only (where the launcher looks, what it starts); the setup with the box
 ticked has not been built, and the button has not been clicked on Windows or under Proton.

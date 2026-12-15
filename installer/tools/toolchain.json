@@ -169,20 +169,20 @@
    "about": "Only libavcodec/ and libavutil/ headers go into the payload (assemble_payload.py, which also writes libavutil/avconfig.h for x86-64 Windows), so the toolkit is built with PS3RECOMP_FFMPEG_RUNTIME for the opening movie. The majors (avcodec 63, avutil 61) must match the DLLs of the players' RPCS3 builds; firstrun's check M1 warns when they do not. GitHub's tag zip is not guaranteed byte-identical forever: a hash mismatch here most likely means GitHub re-packed it (check the tag, then refill the hash); it can also be a changed or damaged download."
   },
   {
-   "name": "re-psn-app",
-   "group": "re-psn-app",
-   "version": "0.9.0",
+   "name": "open-net-app",
+   "group": "open-net-app",
+   "version": "0.18.1",
    "pin": "confirmed",
-   "release_page": "https://github.com/undecuple/re-psn/releases/tag/v0.9.0",
-   "url": "https://github.com/undecuple/re-psn/releases/download/v{version}/re-psn-app-v{version}-windows-amd64.zip",
-   "sha256_list": "https://github.com/undecuple/re-psn/releases/download/v{version}/SHA256SUMS",
-   "sha256": "6849472d54a7c5489625c0bfcf0a3bef63a47b702209dacae52588325aeb50c8",
+   "release_page": "https://github.com/undecuple/open-net/releases/tag/v0.18.1",
+   "url": "https://github.com/undecuple/open-net/releases/download/v{version}/open-net-app-v{version}-windows-amd64.zip",
+   "sha256_list": "https://github.com/undecuple/open-net/releases/download/v{version}/SHA256SUMS",
+   "sha256": "2fa79dfbc316c59e03ac5f0b57f741f6b45cec1f68425d8e31534f87efef10f1",
    "archive": "zip",
    "strip_top": false,
    "stage_only": true,
-   "license": "MIT (re-psn); its Go modules (re-psn-app.exe, re-psn-host.exe): MIT (Bubble Tea, Lip Gloss, charmbracelet/x/term) and BSD-3-Clause (golang.org/x/sync, golang.org/x/sys, the Go standard library)",
-   "notice": "re-psn desktop app {version} (pre-release, MIT; Copyright (c) 2026 sp00nz and (c) 2026 undecuple): the optional, unticked installer task copies the release's folder re-psn-app-v{version}-windows-amd64 without re-psn-window.exe (its LICENSE and NOTICE.md included) and adds THIRD-PARTY-LICENSES.txt, the licence texts of the Go modules built into its two programs (installer/tools/repsn_app_licenses.json); nothing starts it but the player.",
-   "about": "ENHANCEMENT (optional installer task 'repsnapp', unticked): the re-psn desktop app from the public re-psn release. Fetched and hash-checked here at build time (the release's SHA256SUMS is cross-checked too); stage_repsn_app.py then checks that the zip holds exactly its six files and copies five of them (not re-psn-window.exe, the Rust/Tauri window program, whose crates' licence texts are not in the v0.9.0 archive; the app opens your web browser instead) to build/installer/re-psn-app, outside the payload, and jsp.iss installs it only when the task is ticked. The player's install downloads nothing."
+   "license": "AGPL-3.0-or-later (open-net, formerly re-psn, from 2026-12-15; MIT for upstream psnr code, in LICENSE-MIT); its Go modules (open-net-app.exe, open-net-host.exe): MIT (Bubble Tea, Lip Gloss, charmbracelet/x/term) and BSD-3-Clause (golang.org/x/sync, golang.org/x/sys, the Go standard library)",
+   "notice": "open-net (formerly re-psn) desktop app {version} (pre-release, AGPL-3.0-or-later; upstream psnr parts MIT, Copyright (c) 2026 sp00nz and (c) 2026 undecuple; corresponding source: the tag v{version} of https://github.com/undecuple/open-net): the optional, unticked installer task copies the release's folder open-net-app-v{version}-windows-amd64 without open-net-window.exe and THIRD-PARTY-WINDOW.txt (LICENSE, LICENSE-MIT, NOTICE.md and THIRD-PARTY-GO.txt, the licence texts of the Go modules built into its two programs, included, all unchanged); nothing starts it but the player.",
+   "about": "ENHANCEMENT (optional installer task 'repsnapp', unticked): the open-net (formerly re-psn) desktop app from the public open-net release v0.18.1 (zip 9814932 bytes). Fetched and hash-checked here at build time (the release's SHA256SUMS is cross-checked too); stage_repsn_app.py then checks that the zip holds exactly its nine files and copies seven of them unchanged (not open-net-window.exe, the Rust window program, nor THIRD-PARTY-WINDOW.txt, the licence texts of its crates; this port has not hand-checked Play inside the app's window, so the app opens your web browser instead) to build/installer/open-net-app, outside the payload, and jsp.iss installs it only when the task is ticked. The player's install downloads nothing."
   }
  ]
 }

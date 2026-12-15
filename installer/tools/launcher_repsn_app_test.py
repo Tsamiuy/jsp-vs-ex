@@ -7,10 +7,10 @@ Extracts the RepsnApp class (with its RepsnAppState enum) from both launchers, w
 small console harness (embedded below) and checks it on temporary folders (needs mcs; mono to run it; set MCS and MONO if they
 are not on PATH, otherwise the test says SKIP and exits 0, which CI's --strict-skip counts as a failure; on Windows the C#
 compiler that ships with .NET Framework is used):
-  * Find: an empty install folder is Missing; re-psn-app.exe and re-psn-host.exe is Ready (re-psn-window.exe is not required and
+  * Find: an empty install folder is Missing; open-net-app.exe and open-net-host.exe is Ready (open-net-window.exe is not required and
     is ignored if present); either of the two missing is Incomplete; a file named like the folder is Missing;
-  * StartInfo: <root>/<Folder>/re-psn-app.exe with the arguments "ui --browser", the app folder as working folder, UseShellExecute false;
-  * Folder is re-psn-app-v<version>-windows-amd64 for the version in installer/tools/toolchain.json.
+  * StartInfo: <root>/<Folder>/open-net-app.exe with the arguments "ui --browser", the app folder as working folder, UseShellExecute false;
+  * Folder is open-net-app-v<version>-windows-amd64 for the version in installer/tools/toolchain.json.
 Source checks (no compiler needed, always run): the button exists only for an installed launcher, the app starts with "ui --browser"
 (only) and is never waited for, no firewall or netsh anywhere, and the caveat words are the installer's.
 """
@@ -49,8 +49,8 @@ check("v19 launcher carries the same RepsnApp code", code == repsn_class("launch
 
 # ---- source checks ----
 tc = json.loads((root / "installer/tools/toolchain.json").read_text(encoding="utf-8"))
-ver = [c for c in tc["components"] if c.get("name") == "re-psn-app"][0]["version"]
-folder = "re-psn-app-v%s-windows-amd64" % ver
+ver = [c for c in tc["components"] if c.get("name") == "open-net-app"][0]["version"]
+folder = "open-net-app-v%s-windows-amd64" % ver
 check("Folder constant follows toolchain.json (%s)" % folder, 'public const string Folder = "%s";' % folder in code)
 check("the button is made only for an installed launcher",
       "RepsnAppState repsnState = installed ? RepsnApp.Find(root) : RepsnAppState.Missing;" in main_cs
@@ -58,7 +58,7 @@ check("the button is made only for an installed launcher",
 check("the button is enabled only when Ready", "Enabled = repsnState == RepsnAppState.Ready" in main_cs)
 check("an incomplete folder says to reinstall with the option ticked", main_cs.count("reinstall with the option ticked") >= 2)
 check("the button sits on the Online tab, under the save row",
-      'p.Controls.Add(onlineSaveBtn);' in main_cs and 'Text = "Open the re-psn app", Location = P(16, y + 76)' in main_cs and "p.Controls.Add(appBtn);" in main_cs)
+      'p.Controls.Add(onlineSaveBtn);' in main_cs and 'Text = "Open the open-net app", Location = P(16, y + 76)' in main_cs and "p.Controls.Add(appBtn);" in main_cs)
 opener = main_cs[main_cs.index("void OpenRepsnApp()"):]
 opener = opener[:opener.index("\n        }\n") + 10]
 check("the app starts only through StartInfo, with the arguments ui --browser", "Process.Start(RepsnApp.StartInfo(root))" in opener
@@ -83,7 +83,7 @@ def literal(s, q):
 check("the caveat is the installer's, word for word (setup adds one last sentence)",
       literal(iss_note, "'").startswith(literal(note, '"')) and len(literal(note, '"')) > 200)
 for w in ("pre-release", "partial / in progress", "play first, host if it works for you", "unsigned", "SmartScreen",
-          "native Windows is not verified", "Wine", "no public server", "no accounts", "private server for friends",
+          "native Windows is not verified", "Wine", "public server", "play.undecuple.com", "private server for friends",
           "The game connects without the app", "opens in your web browser"):
     check("caveat %r" % w, w.lower() in note.lower())
 
@@ -142,7 +142,7 @@ def run(*a):
     return subprocess.run(([mono] if mono else []) + [str(exe)] + [str(x) for x in a], capture_output=True, text=True, timeout=60).stdout.splitlines()
 
 
-EXES = ("re-psn-app.exe", "re-psn-host.exe")
+EXES = ("open-net-app.exe", "open-net-host.exe")
 
 
 def case(present, as_file=False):
@@ -159,10 +159,10 @@ def case(present, as_file=False):
 check("Find: empty install folder is Missing", case(None)[0] == ["Missing"])
 check("Find: the two exes is Ready", case(EXES)[0] == ["Ready"])
 check("Find: the five shipped files is Ready", case(EXES + ("LICENSE", "NOTICE.md", "README.md"))[0] == ["Ready"])
-check("Find: re-psn-window.exe present is ignored (still Ready)", case(EXES + ("re-psn-window.exe",))[0] == ["Ready"])
-check("Find: re-psn-window.exe alone is Incomplete", case(("re-psn-window.exe",))[0] == ["Incomplete"])
-check("Find: re-psn-host.exe missing is Incomplete (window present or not)", case(("re-psn-app.exe", "re-psn-window.exe"))[0] == ["Incomplete"] and case(("re-psn-app.exe",))[0] == ["Incomplete"])
-check("Find: re-psn-app.exe missing is Incomplete", case(("re-psn-host.exe", "re-psn-window.exe"))[0] == ["Incomplete"])
+check("Find: open-net-window.exe present is ignored (still Ready)", case(EXES + ("open-net-window.exe",))[0] == ["Ready"])
+check("Find: open-net-window.exe alone is Incomplete", case(("open-net-window.exe",))[0] == ["Incomplete"])
+check("Find: open-net-host.exe missing is Incomplete (window present or not)", case(("open-net-app.exe", "open-net-window.exe"))[0] == ["Incomplete"] and case(("open-net-app.exe",))[0] == ["Incomplete"])
+check("Find: open-net-app.exe missing is Incomplete", case(("open-net-host.exe", "open-net-window.exe"))[0] == ["Incomplete"])
 check("Find: an empty app folder is Incomplete", case(())[0] == ["Incomplete"])
 check("Find: a file named like the folder is Missing", case(None, as_file=True)[0] == ["Missing"])
 
@@ -170,7 +170,7 @@ d = pathlib.Path(tempfile.mkdtemp(dir=tmp, prefix="root"))
 out = run("start", d)
 sep = "\\" if os.name == "nt" else "/"
 app_dir = str(d) + sep + folder
-check("StartInfo: FileName is <root>%s%s%sre-psn-app.exe (%s)" % (sep, folder, sep, out[:1]), out[:1] == [app_dir + sep + "re-psn-app.exe"])
+check("StartInfo: FileName is <root>%s%s%sopen-net-app.exe (%s)" % (sep, folder, sep, out[:1]), out[:1] == [app_dir + sep + "open-net-app.exe"])
 check("StartInfo: the arguments ui --browser (flags only work after the ui subcommand)", out[1:2] == ["[ui --browser]"])
 check("StartInfo: working folder is the app folder", out[2:3] == [app_dir])
 check("StartInfo: UseShellExecute is false", out[3:4] == ["noshell"])
