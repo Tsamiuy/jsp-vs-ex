@@ -10,6 +10,7 @@ all     | installer/tools/test_rpcs3_locate.py
 all     | installer/tools/steam_shortcut_test.py
 all     | installer/tools/firstrun_selftest.py --units
 all     | installer/tools/portable_selftest.py {scratch}
+all     | installer/tools/recomplauncher_test.py {scratch}
 all     | installer/tools/lan_discover_test.py
 all     | installer/tools/online_option_test.py
 all     | installer/tools/quote_arg_test.py

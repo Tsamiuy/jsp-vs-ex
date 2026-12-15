@@ -4,11 +4,12 @@
 Layout adapted from the installer of undecuple's Killzone 2 port, Project Pyrrhus (same MIT licence): one top folder, sorted entries,
 fixed dates, Deflate 9, so the same payload gives the same bytes with the same zlib (ASSUMPTION: another zlib build may
 compress differently; the listed SHA-256 of each file stays the same). Same payload as the installer (assemble_payload.py:
-port sources, patched toolkit, bundled Windows Python, launcher, licences), plus three files written here (support-bundle.cmd and support_bundle.py come with the payload):
+port sources, patched toolkit, bundled Windows Python, launcher, licences), plus four files written here (support-bundle.cmd and support_bundle.py come with the payload):
 
   run.cmd            (CRLF) the entry: bundled Python on firstrun.py --interactive --portable
   jsp-install.ini    [install] portable=1: saves (hdd0) and settings stay in the extracted folder
   README-portable.txt  what to do, in the fan site's plain ASCII style
+  recomplauncher.json  installer/recomplauncher.json unchanged, at the top next to jsp-launcher.exe (RecompLauncher reads it there)
 
     python installer/tools/assemble_portable.py [--payload build/installer/payload] [--out build/installer/out] [--top NAME]
 
@@ -30,7 +31,9 @@ FIXED_DATE = (1980, 1, 1, 0, 0, 0)
 REQUIRED = ("firstrun.py", "support_bundle.py", "support-bundle.cmd", "jsp-launcher.exe", "toolchain/python/python.exe", "toolchain/llvm-mingw/bin/clang.exe", "toolchain/cmake/bin/cmake.exe", "toolchain/ninja/ninja.exe", "cmake/llvm-mingw.cmake", "VERSION.txt", "NOTICE.txt",
             "licenses/jstars-port-LICENSE.txt", "licenses/ps3recomp-LICENSE.txt", "port/CMakeLists.txt",
             "ps3recomp/tools/ppu_lifter.py")
-FIRST_RUN_OUTPUT = ("build", "hdd0", "game", "logs", "paths.txt", "jsp-install.ini", "play_settings.txt", "run.cmd")
+FIRST_RUN_OUTPUT = ("build", "hdd0", "game", "logs", "paths.txt", "jsp-install.ini", "play_settings.txt", "run.cmd",
+                    "recompdata")   # RecompLauncher's {data}: a release must not ship one (its guide)
+MANIFEST = ROOT / "installer" / "recomplauncher.json"
 
 RUN_CMD = """@echo off
 rem J-Stars Victory VS-EX: Fan Revival, portable zip: first run.
@@ -70,6 +73,9 @@ This program contacts no server: no update check, no crash report, no telemetry.
 
 Everything stays in this folder: build, logs (logs\\firstrun.log), saves (hdd0) and settings (jsp-install.ini,
 play_settings.txt). You can move or rename the folder after the first run. To remove the game, delete the folder.
+
+With RecompLauncher: install the game from there instead; its setup screen asks for the same two files and runs the build
+(jsp-launcher.exe --prepare). Saves and settings then live in the recompdata folder inside this one.
 
 If something goes wrong, double-click support-bundle.cmd: it makes one zip of the logs and settings (user name removed) on your
 Desktop. Look inside, then attach it to an issue. Nothing is sent anywhere.
@@ -111,7 +117,8 @@ def main(argv=None):
     version = (pay / "VERSION.txt").read_text().strip()
     out.mkdir(parents=True, exist_ok=True)
     zp = out / f"jsp-{version}-portable.zip"
-    extra = {"run.cmd": crlf(RUN_CMD), "jsp-install.ini": crlf("[install]\nportable=1\n"), "README-portable.txt": crlf(README)}
+    extra = {"run.cmd": crlf(RUN_CMD), "jsp-install.ini": crlf("[install]\nportable=1\n"), "README-portable.txt": crlf(README),
+             "recomplauncher.json": MANIFEST.read_bytes()}
     bad = [n for n in extra if n in entries]
     if bad:
         print(f"refused: the payload already holds {bad}", file=sys.stderr)

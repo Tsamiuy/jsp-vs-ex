@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as td:
     check("video memory not known: noted, capped at 2", t is not None and "video memory not known" in t and t.endswith("RES_SCALE=2\r\nRES_SCALE_AUTO=1\r\n"))
     d, t, lines = run(None, screen=(3840, 2160), vram=512)
     check("4K screen, 512 MB (integrated): RES_SCALE=1", t is not None and t.endswith("RES_SCALE=1\r\nRES_SCALE_AUTO=1\r\n"))
-    # not portable: the AppData file (settings_file rule 4) when the install folder has none
+    # not portable: the AppData file (settings_file rule 5) when the install folder has none
     d = td / "inst"; d.mkdir(); ad = td / "appdata"
     lines = firstrun.display_defaults(d, False, env={"APPDATA": str(ad)}, screen=(2560, 1440), vram_mb=8192)
     f = ad / "JSP Fan Revival" / "play_settings.txt"

@@ -3,7 +3,7 @@
 
 What the port adds or changes compared with the PS3 game (section 1), and how far the port reproduces the game's own features (section 2). Every status rests on a recorded result: a note, a test or a pull request. Anything not listed has not been checked. Options that change gameplay are opt-in. The order of the planned items: [ROADMAP.md](ROADMAP.md).
 
-Port features: 21 available, 23 in progress, 13 planned.
+Port features: 21 available, 24 in progress, 13 planned.
 
 ## 1. What the port adds
 
@@ -36,6 +36,7 @@ Port features: 21 available, 23 in progress, 13 planned.
 |---|---|---|---|---|
 | <a id="launcher"></a>Launcher | A window to start the game, pick resolution and window size, choose how to play, rebind keys, set the fight HUD size and pick the online method (off, re-psn or a community server) | available | on | [LAUNCHER.md](notes/LAUNCHER.md) |
 | <a id="steam-shortcut"></a>Add to Steam | An unchecked box on the installer's last page adds the game to Steam as a non-Steam shortcut for each Steam account; it changes nothing while Steam runs and backs up the shortcut list first | in progress | off | Merged (#140); not yet tried on Windows with a real Steam |
+| <a id="recomplauncher"></a>RecompLauncher support | The portable zip carries a recomplauncher.json: RecompLauncher can ask for your disc folder and your decrypted EBOOT.elf (from your own copy, see RPCS3 and its documentation), run the build as its setup step, start the game and show the display and graphics settings on the game's page. Saves and settings then stay in the game's recompdata folder | in progress | off (only when RecompLauncher starts it) | Host test recomplauncher_test.py (the file against RecompLauncher's schema and the port, the data-folder rule, the setup step's checks, the zip); not yet run in RecompLauncher itself. [RECOMPLAUNCHER.md](notes/RECOMPLAUNCHER.md) |
 | <a id="input-modes"></a>Keyboard, mouse or controller | Keyboard, keyboard and mouse (mouse camera and clickable main menu) or controller, each with its own bindings | available | controller | Hands-on tests of mouse mode and rebinds are pending in the notes. The menu mouse (point and click on the Main Menu) is US disc only for now: off on the EU disc (jsp_region.h). |
 | <a id="dualsense"></a>PlayStation pads | ENHANCEMENT: up to four PlayStation pads (DualSense, DualSense Edge, DualShock 4 v1 and v2) over USB or Bluetooth are read directly, each its own player next to the Xbox-style pads; no rumble or lightbar (toolkit patch 7909) | in progress | on | PAD_NO_PLAYSTATION=1 turns them off (PAD_NO_DUALSENSE=1 is the old name). Only checked on reports built from the documented layout, not on real pads: please test and report |
 | <a id="second-player"></a>Second player | A keyboard or a second controller can be player 2; split-screen fights are drawn by the game as before | available | on |  |

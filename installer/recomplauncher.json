@@ -1,0 +1,132 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "J-Stars Victory VS-EX: Fan Revival",
+  "repo": "Tsamiuy/jsp-vs-ex",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your game disc folder, US BLUS31519 or EU BLES02136: the folder that holds PS3_GAME.",
+      "help": "Keep this folder where it is: the game reads it while it runs. A disc image (.iso) is not read yet.",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": {
+        "file": "PS3_GAME/PARAM.SFO",
+        "ids": ["BLUS31519", "BLES02136"]
+      }
+    },
+    {
+      "id": "eboot",
+      "label": "Your decrypted EBOOT.elf of the same disc, from your own copy (see RPCS3 and its documentation).",
+      "help": "The EBOOT.elf of the same disc. The setup checks it and says what is wrong.",
+      "role": "other",
+      "formats": [{ "type": "file", "extensions": ["elf"] }]
+    }
+  ],
+  "prepare": {
+    "program": ["jsp-launcher.exe"],
+    "args": ["--prepare", "--disc={input:game}", "--eboot={input:eboot}"],
+    "label": "Building the game from your disc and EBOOT.elf (long: tens of minutes or more)",
+    "done": ["{install}/game/jsp.exe", "{data}/prepared.txt"],
+    "options": [
+      {
+        "id": "unknown_eboot",
+        "label": "Try an EBOOT.elf this port does not know (unsupported)",
+        "note": "Only for a build the setup refuses as unknown. The build may fail or the game may misbehave.",
+        "default": false,
+        "args": ["--allow-unknown-eboot"]
+      }
+    ]
+  },
+  "start": {
+    "program": ["jsp-launcher.exe"]
+  },
+  "saves": [
+    "{data}/hdd0_gamedata/dev_hdd0/home/00000001/savedata",
+    "{data}/play_settings.txt"
+  ],
+  "folders": {
+    "logs": [{ "path": "{install}/logs" }]
+  },
+  "actions": [
+    { "id": "logs", "label": "Open Logs Folder", "help": "The setup step's logs, for a bug report.", "open": "logs" }
+  ],
+  "exit_codes": {
+    "1": "The game did not start or stopped with an error. See the message it showed and the logs folder; if your disc folder moved, pick it again with Set Up Again."
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/play_settings.txt" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Render resolution",
+      "help": "What the game draws at; 720p is the PS3's own. Automatic keeps the one picked for this PC and lowers it if fights run slow.",
+      "group": "Display",
+      "choices": [
+        { "label": "Automatic", "set": { "RES_SCALE_AUTO": "1" } },
+        { "label": "720p", "set": { "RES_SCALE": "1", "RES_SCALE_AUTO": "0" } },
+        { "label": "1080p", "set": { "RES_SCALE": "1.5", "RES_SCALE_AUTO": "0" } },
+        { "label": "1440p", "set": { "RES_SCALE": "2", "RES_SCALE_AUTO": "0" } },
+        { "label": "4K", "set": { "RES_SCALE": "3", "RES_SCALE_AUTO": "0" } }
+      ],
+      "defaults": { "RES_SCALE": "1", "RES_SCALE_AUTO": "0" }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "help": "F11 also switches while the game runs.",
+      "group": "Display",
+      "choices": [
+        { "label": "Window", "set": { "FULLSCREEN": "0" } },
+        { "label": "Fullscreen", "set": { "FULLSCREEN": "1" } }
+      ],
+      "defaults": { "FULLSCREEN": "0" }
+    },
+    {
+      "id": "edge_smoothing",
+      "label": "Edge smoothing",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "AA_MODE": "off" } },
+        { "label": "FXAA", "set": { "AA_MODE": "fxaa" } },
+        { "label": "FXAA, stronger", "set": { "AA_MODE": "fxaa2" } },
+        { "label": "SMAA", "set": { "AA_MODE": "smaa" } }
+      ],
+      "defaults": { "AA_MODE": "off" }
+    },
+    {
+      "id": "shadows",
+      "label": "Shadows",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Low (the game's own)", "set": { "SHADOW_SCALE": "1" } },
+        { "label": "Medium", "set": { "SHADOW_SCALE": "2" } },
+        { "label": "High", "set": { "SHADOW_SCALE": "3" } },
+        { "label": "Ultra", "set": { "SHADOW_SCALE": "4" } }
+      ],
+      "defaults": { "SHADOW_SCALE": "2" }
+    },
+    {
+      "id": "fps_counter",
+      "label": "FPS counter",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "FPS_COUNTER": "0" } },
+        { "label": "On", "set": { "FPS_COUNTER": "1" } }
+      ],
+      "defaults": { "FPS_COUNTER": "0" }
+    }
+  ],
+  "looks": {
+    "allowed": false,
+    "reason": "Looks have not been tried with this port yet."
+  },
+  "system": {
+    "windows": { "version": "10" }
+  }
+}

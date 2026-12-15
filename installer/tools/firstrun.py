@@ -32,6 +32,16 @@ valid. Saves (hdd0), logs, build and settings stay inside the folder. Moving or 
 paths inside it are stored relative (@APP@), the launcher expands them, and a CMake cache of the old place is dropped before a
 rebuild. jsp-install.ini [install] portable=1 (written by this mode, or by the installer's Portable task) puts hdd0 and
 play_settings.txt in the install folder; otherwise they are in the JSP Fan Revival folder of APPDATA.
+
+RecompLauncher's setup step (installer/recomplauncher.json, the portable zip's jsp-launcher.exe --prepare):
+
+    python firstrun.py --prepare --disc=DISC_FOLDER --eboot=EBOOT.elf [--root DIR]
+
+No questions and no window; "progress <0-1> <text>" lines as it goes (one at least every HEARTBEAT_S seconds while a long command
+works), and on a refused disc folder or EBOOT.elf a "wrong-input <input id> <reason>" line, so the launcher asks for that file again.
+RecompLauncher sets RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA (its {data} folder) for the step and the game: with both, and an absolute
+data path, hdd0 and play_settings.txt go in that folder, paths.txt gets JSP_DATA_DIR= for jsp-launcher.exe and the settings window,
+and prepared.txt is written there once everything is done (the manifest's prepare.done). Without them nothing changes (rl_data_dir).
 """
 import argparse
 import configparser
@@ -80,6 +90,13 @@ WIN = os.name == "nt"
 
 _log = None
 LOGS_KEPT = 5
+# --prepare (RecompLauncher's setup step): progress lines, and the input ids of installer/recomplauncher.json for wrong-input lines.
+# The launcher stops a step that prints nothing for an hour (its guide), so run() repeats the last line while a command works.
+_prepare = False
+_progress = 0.0
+HEARTBEAT_S = 300
+PREPARE_INPUT = {"D1": "game", "D2": "game", "D3": "game", "P2": "game", "E1": "eboot", "E2": "eboot", "E3": "eboot"}
+RL_STAMP = "prepared.txt"   # in the data folder: written last by a finished --prepare run, removed when one starts (prepare.done)
 
 
 def scrub(text):
@@ -113,6 +130,15 @@ def say(msg):
     if _log:
         _log.write(msg + "\n")
         _log.flush()
+
+
+def progress(frac, text):
+    """--prepare only: one "progress <0-1> <text>" line (RecompLauncher shows the text under its setup step)."""
+    global _progress
+    if not _prepare:
+        return
+    _progress = frac
+    say(f"progress {frac:.2f} {text}")
 
 
 def open_logdir(d):
@@ -190,9 +216,26 @@ def is_portable(root, flag=False):
     return bool(flag) or ini_get(read_ini(root), "portable", "0") == "1"
 
 
-def data_dir(root, portable):
-    """Where saves (hdd0) and play_settings.txt live: the install folder when portable, else %APPDATA%\\JSP Fan Revival."""
-    ad = os.environ.get("APPDATA")
+def rl_data_dir(env=None, win=None):
+    """RecompLauncher's data folder ({data}, the recompdata folder in the game's folder) when it started us: RECOMPLAUNCHER=1 and
+    RECOMPLAUNCHER_DATA an absolute path (its guide: it sets both for the setup step and for the game). Else None, and every rule
+    below stays as it was (unset, another value, an empty or a relative path). win: the path rules to use (tests; default this OS)."""
+    env = os.environ if env is None else env
+    d = (env.get("RECOMPLAUNCHER_DATA") or "").strip()
+    if env.get("RECOMPLAUNCHER", "") != "1" or not d:
+        return None
+    pure = pathlib.PureWindowsPath if (WIN if win is None else win) else pathlib.PurePosixPath
+    return pathlib.Path(d) if pure(d).is_absolute() else None
+
+
+def data_dir(root, portable, env=None):
+    """Where saves (hdd0) and play_settings.txt live: RecompLauncher's data folder when it gave one (rl_data_dir), else the install
+    folder when portable, else %APPDATA%\\JSP Fan Revival."""
+    env = os.environ if env is None else env
+    rl = rl_data_dir(env)
+    if rl:
+        return rl
+    ad = env.get("APPDATA")
     return pathlib.Path(root) if portable or not ad else pathlib.Path(ad) / APPDIR
 
 
@@ -546,8 +589,10 @@ class Ctx:
                     "toolchain": self.cached("tc", self.toolchain_id), "install_folder": str(self.root).lower(),
                     "ffmpeg": self.cached("ffmpeg", lambda: tree_hash(self.root / "ffmpeg") if (self.root / "ffmpeg").is_dir() else "")}
         cs = self.root / "tools" / "jsp-settings.cs"   # the settings window place builds: a changed source rebuilds it
+        rl = getattr(self.a, "data", None)   # RecompLauncher's data folder (paths.txt JSP_DATA_DIR); absent otherwise, as before
         return {"build": digest(self.inputs("build")), "disc": str(self.a.disc), "hdd0": str(self.a.hdd0), "devflash": str(self.a.devflash),
-                "rpcs3": str(getattr(self.a, "rpcs3", "")), "settings_source": sha(cs) if cs.is_file() else "absent"}
+                "rpcs3": str(getattr(self.a, "rpcs3", "")), "settings_source": sha(cs) if cs.is_file() else "absent",
+                **({"data_dir": str(rl)} if rl else {})}
 
     def outputs(self, step):
         """(required, optional) glob patterns, relative to the install folder, of the files a finished step leaves. Each required
@@ -632,7 +677,18 @@ def run(name, cmd, logfile, cwd=None, env=None):
     say(f"[{name}] start")
     pathlib.Path(logfile).parent.mkdir(parents=True, exist_ok=True)
     with open(logfile, "wb") as f:
-        rc = subprocess.run(cmd if isinstance(cmd, str) else [str(c) for c in cmd], stdout=f, stderr=subprocess.STDOUT, cwd=cwd, env=env).returncode
+        p = subprocess.Popen(cmd if isinstance(cmd, str) else [str(c) for c in cmd], stdout=f, stderr=subprocess.STDOUT, cwd=cwd, env=env)
+        try:
+            while True:
+                try:
+                    rc = p.wait(timeout=HEARTBEAT_S if _prepare else None)
+                    break
+                except subprocess.TimeoutExpired:   # --prepare: a sign of life for the launcher, at the same fraction
+                    progress(_progress, f"{name}: still working ({(time.time() - t0) / 60:.0f} min so far)")
+        except BaseException:
+            p.kill()
+            p.wait()
+            raise
     dt = time.time() - t0
     scrub_file(logfile)
     say(f"[{name}] {'ok' if rc == 0 else 'FAILED rc=' + str(rc)} in {dt:.0f} s (log {logfile})")
@@ -861,6 +917,18 @@ def vfs_root(disc):
     return d + "/"
 
 
+def paths_lines(c):
+    """paths.txt for jsp-launcher.exe. JSP_DATA_DIR only when RecompLauncher gave a data folder (main: rl_data_dir): the launcher and
+    the settings window then use <data>\\play_settings.txt and <data>\\shared; without the line their rules are unchanged."""
+    a = c.a
+    hd = lambda p: pack_path(str(pathlib.Path(p)).replace(chr(92), "/"), c.root)
+    lines = [f"PS3_VFS_ROOT={pack_path(vfs_root(disc_root(a.disc)), c.root)}", f"PS3_HDD0_ROOT={hd(a.hdd0)}", f"PS3_DEV_FLASH={hd(a.devflash)}",
+             f"PS3_TITLE={PROFILE['game_title_env']}", "PS3_VERBOSE=0", f"EXE={c.exe}", "ELF=EBOOT.elf"]
+    if getattr(a, "data", None):
+        lines.append(f"JSP_DATA_DIR={hd(a.data)}")
+    return lines
+
+
 def step_place(c):
     game = c.root / "game"
     (game / "run").mkdir(parents=True, exist_ok=True)
@@ -881,13 +949,9 @@ def step_place(c):
             shutil.copy2(src / n, game / n)
         say(f"[place] movie decoder: {', '.join(got) or 'none'} copied from the RPCS3 folder")
     a = c.a
-    disc = pack_path(vfs_root(disc_root(a.disc)), c.root)
-    hd = lambda p: pack_path(str(pathlib.Path(p)).replace(chr(92), "/"), c.root)
     pathlib.Path(a.devflash).mkdir(parents=True, exist_ok=True)   # main() set it; see there
-    lines = [f"PS3_VFS_ROOT={disc}", f"PS3_HDD0_ROOT={hd(a.hdd0)}", f"PS3_DEV_FLASH={hd(a.devflash)}",
-             f"PS3_TITLE={PROFILE['game_title_env']}", "PS3_VERBOSE=0", f"EXE={exe}", "ELF=EBOOT.elf"]
     pathlib.Path(a.hdd0).mkdir(parents=True, exist_ok=True)   # relative to the folder if inside; see unpack_path
-    (c.root / "paths.txt").write_text("\n".join(lines) + "\n")
+    (c.root / "paths.txt").write_text("\n".join(paths_lines(c)) + "\n")
     say(f"[place] {game / exe} ({(game / exe).stat().st_size / 1e6:.0f} MB), paths.txt for the launcher")
     build_settings_window(c.root)
     return True
@@ -1047,8 +1111,12 @@ def primary_refresh():
 
 
 def settings_file(root, portable, env=None):
-    """The play_settings.txt jsp-launcher.exe reads (installer README, "Settings: which file wins", rules 2 to 4)."""
+    """The play_settings.txt jsp-launcher.exe reads (installer README, "Settings: which file wins", rules 2 to 5; rule 2 is the
+    RecompLauncher data folder, see rl_data_dir)."""
     env = os.environ if env is None else env
+    rl = rl_data_dir(env)
+    if rl:
+        return rl / "play_settings.txt"
     root = pathlib.Path(root)
     if (root / "settings_here.txt").is_file() or (root / "play_settings.txt").is_file() or portable or not env.get("APPDATA"):
         return root / "play_settings.txt"
@@ -1156,8 +1224,19 @@ def interactive(a, root, ask=input, out=None):
     return True
 
 
+def wrong_inputs(checks):
+    """--prepare: "wrong-input <id> <reason>" for each FAIL of a check about one of the player's picks (PREPARE_INPUT), one per input."""
+    out, seen = [], set()
+    for lvl, cid, msg in checks:
+        i = PREPARE_INPUT.get(cid)
+        if lvl == "FAIL" and i and i not in seen:
+            seen.add(i)
+            out.append(f"wrong-input {i} {msg}")
+    return out
+
+
 def main(argv=None, ask=input):
-    global _log
+    global _log, _prepare
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", help="the install folder (default: the folder of this script)")
     ap.add_argument("--disc")
@@ -1178,7 +1257,12 @@ def main(argv=None, ask=input):
     ap.add_argument("--allow-unknown-eboot", action="store_true", help="opt in: go on with an EBOOT.elf this port does not know (check E3 "
                     "becomes a WARN, the build is unsupported); the other region's known EBOOT is still refused")
     ap.add_argument("--portable", action="store_true", help="saves and settings in the install folder (jsp-install.ini portable=1)")
+    ap.add_argument("--prepare", action="store_true", help="RecompLauncher's setup step (installer/recomplauncher.json): no questions, "
+                    "progress and wrong-input lines, logs in <root>/logs; with RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA its data folder")
     a = ap.parse_args(argv)
+    if a.prepare and a.interactive:
+        ap.error("--prepare asks nothing: give --disc and --eboot, not --interactive")
+    _prepare = a.prepare
     a.root = os.path.abspath(a.root or str(pathlib.Path(__file__).resolve().parent))   # CMake is run from other folders: absolute paths only
     root = pathlib.Path(a.root)
     if not a.interactive and not (a.disc and a.eboot):
@@ -1194,6 +1278,8 @@ def main(argv=None, ask=input):
                 raise EOFError
             print(f"{prompt}{ans}")
             return ans
+    if a.prepare and not (a.log or a.logdir):
+        a.logdir = str(root / "logs")          # the manifest's folders.logs: the newest .log goes with a crash report
     logfile = a.log or (open_logdir(a.logdir) if a.logdir else (str(root / "logs" / "firstrun.log") if a.interactive else None))
     if logfile:
         pathlib.Path(logfile).parent.mkdir(parents=True, exist_ok=True)
@@ -1205,7 +1291,13 @@ def main(argv=None, ask=input):
     if a.interactive and not interactive(a, root, ask):
         say("RESULT: stopped, nothing was changed beyond the answers saved so far")
         return 3
+    a.data = rl_data_dir()
+    if a.data:
+        say(f"RecompLauncher data folder: {a.data} (saves, hdd0 and play_settings.txt)")
+        a.data.mkdir(parents=True, exist_ok=True)
+        (a.data / RL_STAMP).unlink(missing_ok=True)   # written again only when this run finishes
     a.hdd0 = a.hdd0 or str(data_dir(root, a.portable) / "hdd0")
+    progress(0.01, "Checking your disc folder and EBOOT.elf")
     loc = root / "build" / "location.txt"
     if loc.is_file() and norm(loc.read_text().strip()) != norm(root):
         say(f"the folder was moved or renamed (was {loc.read_text().strip()}); paths inside it are re-derived")
@@ -1224,6 +1316,12 @@ def main(argv=None, ask=input):
         say(f"{lvl:<4} {cid} {msg}")
     if any(lvl == "FAIL" for lvl, _, _ in checks):
         say("RESULT: failed, see the FAIL lines above")
+        if a.prepare:   # the reason last, in words a player can act on (RecompLauncher shows the last lines)
+            wrong = wrong_inputs(checks)
+            for line in wrong:
+                say(line)
+            if not wrong:
+                say(next(m for lvl, _, m in checks if lvl == "FAIL"))
         return 1
     if a.until == "checks":
         say("RESULT: ok, inputs accepted")
@@ -1235,11 +1333,16 @@ def main(argv=None, ask=input):
     reset_if_moved(c)
     last = STEPS.index("place" if a.until == "all" else a.until)
     fns = {"lift": step_lift, "spu": step_spu, "build": step_build, "place": step_place}
+    shown = {"lift": (0.05, "Lifting the game code from your EBOOT.elf"), "spu": (0.25, "Lifting the SPU jobs"),
+             "build": (0.30, "Compiling the game (the longest step)"), "place": (0.95, "Putting the game in place")}
+    ran = 0
     for s in STEPS[1:last + 1]:
         why = c.stale_reason(s)
         if not why:
             say(f"[{s}] already done (inputs unchanged), skipped")
             continue
+        ran += 1
+        progress(*shown[s])
         say(f"[{s}] running: {why}")
         if s == "build" and why.startswith("input changed") and any(k in why for k in ("toolchain", "ffmpeg", "port_sources", "toolkit")):
             # toolchain, ffmpeg: the CMake cache names the old ones. port_sources, toolkit: a new version's files can be older than
@@ -1247,6 +1350,9 @@ def main(argv=None, ask=input):
             shutil.rmtree(c.build / "port", ignore_errors=True)
         if not fns[s](c):
             say(f"RESULT: failed, step {s} stopped; see {c.build}")
+            if a.prepare:
+                say(f"The {s} step stopped. Press Set Up again to go on from there; if it stops again, make a support bundle "
+                    "(support-bundle.cmd in the game's folder) and attach it to an issue.")
             return 1
         miss = c.missing_outputs(s)   # a step that reports success without its files would otherwise run again on every start
         if miss:
@@ -1261,6 +1367,12 @@ def main(argv=None, ask=input):
         if note:
             say(f"[display] {note} (Display tab: Fullscreen (smoothest))")
     say(f"RESULT: ok, steps up to {STEPS[last]} done")
+    if a.prepare:
+        if a.until == "all" and a.data:   # last: prepare.done counts the setup as finished only when this file is there
+            (a.data / RL_STAMP).write_text(f"{(root / 'VERSION.txt').read_text().strip() if (root / 'VERSION.txt').is_file() else '?'}\n"
+                                           f"{digest(c.inputs('place'))}\n")
+        progress(1.0, "Already built" if not ran else "Ready to play")
+        return 0
     if a.until == "all":
         if (c.root / "jsp-settings.exe").is_file():
             say("Start the game with jsp-settings.exe in this folder (settings: resolution, window, controls, Online; then Start Game), "
