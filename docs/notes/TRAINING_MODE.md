@@ -327,8 +327,13 @@ normal Free Battle with the timer counting down. Not run on Windows.
 
 ## Training menu and options (2026-11-25, tried in scripted runs on Windows)
 
-`feat_training_opts.cpp` and `feat_training_menu.cpp` add to Training (on by default; `TRAIN_OPTS=0` and `TRAIN_MENU=0`
-turn them off):
+`feat_training_opts.cpp` and `feat_training_menu.cpp` add to Training (`TRAIN_OPTS=0` and `TRAIN_MENU=0` turn them off).
+Since 2026-12-15 the two-window menu is part of the "Remastered menus" switch, off by default (`REMASTER_MENUS=1`, the
+settings window's Display tab or the Port Settings Display page; applies at the next start). Off, a Training pause shows the
+game's own pause menu with the port's "Training settings" row (Unlimited Stamina, Free Camera, Hide HUD, CPU behaviour,
+the position resets, Infinite Support, Infinite Victory Burst); the Ghost category and its Workshop, Quick Select and the
+Skill table in the right window are pages of the two-window menu and are there only with the switch on. The position
+keys, the key line, the readout and the left-out intros do not depend on the switch.
 
 - A two-window pause menu over the game's own pause list: CPU Settings (CPU Level 0 to 5 stars, live; CPU Behavior
   Stand, Guard, Jump, Attack, Fights back), System Settings (Unlimited Stamina, Infinite Support, Infinite Victory

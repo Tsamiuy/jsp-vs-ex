@@ -46,6 +46,19 @@ inline std::string display_path(const std::string& path)
     return path;
 }
 
+// REMASTER_MENUS (ENHANCEMENT, display only, off by default; the restyled menus are the player's opt-in): the
+// "Remastered menus" switch. On only when the value reads as 1 (the settings window and the Port Settings row write 1 or 0); unset,
+// empty, 0 or anything else is off: the game's own Training pause menu with the port's "Training settings" row (jsp_game.cpp
+// pause_open), and no two-window menu over it (feat_training_menu.cpp).
+inline bool remaster_menus_on(const char* value) { return value && *value && std::atoi(value) == 1; }
+// The two-window Training menu (feat_training_menu.cpp train_menu_on) runs only with the switch on, the developer switch TRAIN_MENU
+// not 0, outside a rollback run or online session, and while the game's art is not known to be unusable (art 3: a disc copy that
+// did not give every piece). Every other case keeps the game's own pause menu.
+inline bool train_menu_runs(bool remaster, bool train_menu_switch, bool session, int art_state)
+{
+    return remaster && train_menu_switch && !session && art_state != 3;
+}
+
 enum Apply { LIVE = 0, NEXT_START = 1 };
 enum Group { G_DISPLAY = 0, G_GRAPHICS = 1, G_CONTROLS = 2 };
 
@@ -100,6 +113,7 @@ static const Item k_items[] = {
     { "FULLSCREEN",      G_DISPLAY,  "Display mode", k_off_on_v, k_win_fs_n, 2, 0, 0, NEXT_START, "toolkit 2500, at window creation (F11 switches in the game)" },
     { "WINDOW_SIZE",     G_DISPLAY,  "Window size", k_winsize_v, k_winsize_n, JPS_N(k_winsize_v), 0, 0, NEXT_START, "toolkit 2500, at window creation" },
     { "MODEL_PREVIEW",   G_DISPLAY,  "Model viewer", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "feat_model_preview.cpp enabled(), static (unset = off; the settings window's box; always off in a rollback run)" },
+    { "REMASTER_MENUS",  G_DISPLAY,  "Remastered menus", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "feat_training_menu.cpp remaster_on(), static (unset = off: the game's own Training pause menu; the settings window's box; never in a rollback run)" },
     { "TITLE_STATS",     G_DISPLAY,  "FPS in the window title", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "toolkit 2500/0007 (the launchers set 0 when unset)" },
     { "SHADOW_SCALE",    G_GRAPHICS, "Shadows", k_shadow_v, k_shadow_n, 4, 1, 1, NEXT_START, "toolkit 2502, static cache" },
     { "SHADOW_RANGE",    G_GRAPHICS, "Shadow distance", k_srange_v, k_srange_n, 2, 0, 0, LIVE, "jsp_game.cpp shadow_range_tick" },

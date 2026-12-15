@@ -42,7 +42,8 @@ The ✅ items were first checked on the earlier port on the ps3recomp v0.15 tool
 
 - ✅ **Two-page Main Menu** (on by default): the top page has Battle Modes, J-Customize, J-Point Shop, Gallery and Options; Battle Modes opens a second page with the game's battle rows plus Training Mode and Impossible Mode ([details](FEATURES.md#main-menu-pages))
 - ✅ **Training Mode** in Free Battle: a standing dummy, no KO with health refill, unlimited time ([details](FEATURES.md#training-mode))
-- 🔧 Training options: a two-window menu in the game's own art with CPU Level and Behavior, Unlimited Stamina, Infinite Support, Infinite Victory Burst, position resets and saved positions, Free Camera and Hide HUD, and the Skill table in its right window ([details](FEATURES.md#training-options))
+- 🔧 **Remastered menus** (off by default): one box turns on the restyled Training pause menu below, with its Ghost Training, Quick Select and Skill table pages; off, Training has the game's own pause menu with its Training settings row ([details](FEATURES.md#remastered-menus))
+- 🔧 Training options: a two-window menu in the game's own art (with Remastered menus on) with CPU Level and Behavior, Unlimited Stamina, Infinite Support, Infinite Victory Burst, position resets and saved positions, Free Camera and Hide HUD, and the Skill table in its right window ([details](FEATURES.md#training-options))
 - 🔧 Quick Select in Training: new fighters, Supports and a stage without going back to Character Select ([details](FEATURES.md#training-quick-select))
 - 🔧 **Ghost Training** (offline): record your own fights (off until you agree) and fight a ghost that plays like the recorded player; a Workshop shapes your ghost ([details](FEATURES.md#ghost-training))
 - 🔧 Two local players in Training: the partner slots stay free and Player 1 can close Player 2's pause ([details](FEATURES.md#training-2p))

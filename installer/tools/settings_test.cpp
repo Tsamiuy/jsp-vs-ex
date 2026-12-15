@@ -257,6 +257,7 @@ int main(int argc, char** argv)
         // coherent session tuple. Actual consumer effects need separate tests.
         const std::string game = slurp(root + "/installer/port/jsp/jsp_game.cpp");
         const std::string viewer = slurp(root + "/installer/port/jsp/feat_model_preview.cpp");   // reads MODEL_PREVIEW through its own envi()
+        const std::string tmenu = slurp(root + "/installer/port/jsp/feat_training_menu.cpp");    // reads REMASTER_MENUS (jps::remaster_menus_on)
         std::string patches;
         for (const char* dir : { "/installer/port/patches/", "/installer/patches/" }) {
             std::string cmd = "ls " + root + dir + "*.patch 2>/dev/null";
@@ -275,7 +276,7 @@ int main(int argc, char** argv)
                 && game.find(std::string("session_setting_float(inputs.live[(size_t)jpss::Key::") + session_key + "],") != std::string::npos;
             const bool live_read = snapshot_read || game.find("setting_float(" + q) != std::string::npos || game.find("jsp_setting_get(" + q) != std::string::npos;
             const bool env_read = patches.find("getenv(" + q) != std::string::npos || game.find("getenv(" + q) != std::string::npos
-                || viewer.find("envi(" + q) != std::string::npos;
+                || viewer.find("envi(" + q) != std::string::npos || tmenu.find("getenv(" + q) != std::string::npos;
             if (it.apply == jps::LIVE) { if (!live_read) std::printf("%s: LIVE but no settings reader found\n", it.key); CHECK(live_read); }
             else { if (!env_read) std::printf("%s: no reader found\n", it.key); CHECK(env_read || live_read); }
         }
@@ -283,6 +284,42 @@ int main(int argc, char** argv)
         for (int i = 0; i < jps::k_launcher_only_count; i++) CHECK(jps::k_launcher_only[i].why[0] && jps::k_launcher_only[i].what[0]);
         CHECK(jps::find_item("JSP_UNLOCK_ALL") == nullptr);
         CHECK(l19.find("EnvironmentVariables.Remove(\"JSP_UNLOCK_ALL\")") != std::string::npos);
+        // REMASTER_MENUS (the "Remastered menus" box): the settings window reads it with the game's rule (only 1 is on), writes 1 or 0,
+        // keeps it among its own keys, starts unticked, and the game's reader is the host-tested rule below
+        CHECK(l.find("remasterMenusBox.Checked = cur.TryGetValue(\"REMASTER_MENUS\", out s) && s.Trim() == \"1\";") != std::string::npos);
+        CHECK(l.find("lines.Add(\"REMASTER_MENUS=\" + (remasterMenusBox.Checked ? \"1\" : \"0\"));") != std::string::npos);
+        CHECK(l.find("k == \"REMASTER_MENUS\"") != std::string::npos);
+        CHECK(l.find("remasterMenusBox = new CheckBox { Text = \"Remastered menus\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
+        { const jps::Item* rm = jps::find_item("REMASTER_MENUS");
+          CHECK(rm && rm->group == jps::G_DISPLAY && rm->apply == jps::NEXT_START && rm->def == 0 && rm->reader_def == 0 && rm->n == 2
+                && !std::strcmp(rm->values[0], "0") && !std::strcmp(rm->values[1], "1")); }
+        CHECK(tmenu.find("jps::remaster_menus_on(std::getenv(\"REMASTER_MENUS\"))") != std::string::npos
+              && tmenu.find("&& remaster_on(); return v; }") != std::string::npos
+              && tmenu.find("jps::train_menu_runs(") != std::string::npos);
+    }
+
+    // ================= the "Remastered menus" gate (REMASTER_MENUS, jsp_settings.h) =================
+    {
+        CHECK(!jps::remaster_menus_on(nullptr) && !jps::remaster_menus_on("") && !jps::remaster_menus_on("0"));   // unset or 0: off
+        CHECK(jps::remaster_menus_on("1") && jps::remaster_menus_on(" 1") && jps::remaster_menus_on("1 "));      // the readers' atoi
+        CHECK(!jps::remaster_menus_on("2") && !jps::remaster_menus_on("on") && !jps::remaster_menus_on("yes") && !jps::remaster_menus_on("-1"));
+        // the two-window menu: only with the switch on, TRAIN_MENU not 0, no session, art not unusable (0 not read yet, 1 reading, 2 there)
+        for (int art = 0; art <= 3; art++)
+            for (int m = 0; m < 8; m++) {
+                const bool rem = m & 1, sw = m & 2, ses = m & 4;
+                CHECK(jps::train_menu_runs(rem, sw, ses, art) == (rem && sw && !ses && art != 3));
+            }
+        CHECK(!jps::train_menu_runs(false, true, false, 2));   // the default (switch off) with every piece of art read: the game's own menu
+        // round trip through the settings file: the line the window and the page write reads back with the game's rule
+        for (const char* v : { "0", "1" }) {
+            jps::File f = jps::File::parse("RES_SCALE=2\r\n");
+            f.set("REMASTER_MENUS", v);
+            jps::File g = jps::File::parse(f.text());
+            std::string got; CHECK(g.get("REMASTER_MENUS", got) && got == v && jps::remaster_menus_on(got.c_str()) == (v[0] == '1'));
+            CHECK(g.text() == "RES_SCALE=2\r\nREMASTER_MENUS=" + std::string(v) + "\r\n");
+        }
+        { jps::File f = jps::File::parse("REMASTER_MENUS=1\nREMASTER_MENUS=0\n"); std::string got;   // the later line wins, as the environment conversion
+          CHECK(f.get("REMASTER_MENUS", got) && got == "0" && !jps::remaster_menus_on(got.c_str())); }
     }
 
     // ================= the file model =================
@@ -400,7 +437,7 @@ int main(int argc, char** argv)
         press(BTN_CROSS);                                                               // closed -> main
         CHECK(m.page == MAIN && m.main_rows().size() == 6 && m.main_rows()[0] == DISPLAY && m.main_rows()[3] == ONLINE && m.main_rows()[5] == CLOSED);
         // Display: RES_SCALE changes with Right, saved at once, applies on the next start
-        press(BTN_CROSS); CHECK(m.page == DISPLAY && m.srows.size() == 6 && m.srows.back().kind == SRow::RESET);
+        press(BTN_CROSS); CHECK(m.page == DISPLAY && m.srows.size() == 7 && m.srows.back().kind == SRow::RESET);
         press(BTN_RIGHT);
         CHECK(io.saves == 1 && io.file == "RES_SCALE=1.25\r\n" && m.smsg == "Saved. Applies on the next start." && !m.smsg_err);
         CHECK(m.row_pending(m.srows[0]) && m.row_value(m.srows[0]) == "900p");           // the running game has no RES_SCALE: still on 1
@@ -408,6 +445,19 @@ int main(int argc, char** argv)
         press(BTN_DOWN); press(BTN_CROSS); CHECK(io.file.find("FULLSCREEN=1") != std::string::npos && m.row_value(m.srows[1]) == "Fullscreen");
         // a failed save is shown, not hidden
         io.save_ok = false; press(BTN_CROSS); CHECK(m.smsg_err && m.smsg == "read-only folder" && io.file.find("FULLSCREEN=0") == std::string::npos); io.save_ok = true;
+        // Remastered menus: Off by default, Right turns it on in the file (next start), Right again writes 0; the page reads the file back
+        { int rm = -1; for (size_t i = 0; i < m.srows.size(); i++) if (m.srows[i].kind == SRow::ITEM && !std::strcmp(jps::k_items[m.srows[i].idx].key, "REMASTER_MENUS")) rm = (int)i;
+          CHECK(rm > m.ssel && m.row_value(m.srows[(size_t)rm]) == "Off" && !m.row_pending(m.srows[(size_t)rm]));
+          while (m.ssel < rm) press(BTN_DOWN);
+          const int saves = io.saves; press(BTN_RIGHT);
+          CHECK(io.saves == saves + 1 && io.file.find("REMASTER_MENUS=1\r\n") != std::string::npos && m.smsg == "Saved. Applies on the next start." && !m.smsg_err);
+          CHECK(m.row_value(m.srows[(size_t)rm]) == "On" && m.row_pending(m.srows[(size_t)rm]));   // the running game still has it off
+          io.env["REMASTER_MENUS"] = "1"; CHECK(!m.row_pending(m.srows[(size_t)rm]));
+          { std::string got; CHECK(jps::File::parse(io.file).get("REMASTER_MENUS", got) && jps::remaster_menus_on(got.c_str())); }
+          press(BTN_RIGHT);
+          CHECK(io.file.find("REMASTER_MENUS=0\r\n") != std::string::npos && io.file.find("REMASTER_MENUS=1") == std::string::npos && m.row_value(m.srows[(size_t)rm]) == "Off");
+          { std::string got; CHECK(jps::File::parse(io.file).get("REMASTER_MENUS", got) && !jps::remaster_menus_on(got.c_str())); }
+          io.env.erase("REMASTER_MENUS"); }
         // Circle: back to the main page on the Display row
         press(BTN_CIRCLE); CHECK(m.page == MAIN && m.sel == 0);
         // Graphics: a live item reaches its reader
