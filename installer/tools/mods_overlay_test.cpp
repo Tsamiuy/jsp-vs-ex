@@ -1782,6 +1782,73 @@ static void test_grown_archives()
     }
 }
 
+// ENHANCEMENT (roster): missing loading-screen tips of an added fighter are aliased from its donor (card_as, else logo_as).
+// Based on a patch from a community patch series shared with the project. Cases 4-6 added here.
+// Contributed under the project's MIT licence with the author's agreement.
+static void test_roster_auto_tips()
+{
+    MemIo io;
+    const std::string TIPS = "progress/game/loading_game/tips/";
+    const SynthCpk prog = make_cpk({
+        { TIPS + "loading_game_tips_chara_039_000_ALL_m.pak", 400 },
+        { TIPS + "loading_game_tips_chara_039_000_ALL_v.pak", 600 },
+        { TIPS + "US/loading_game_tips_title_chara_039_000_US_m.pak", 300 },
+        { TIPS + "US/loading_game_tips_mes_chara_039_000_US_v.pak", 500 },
+        { TIPS + "loading_game_tips_chara_001_000_ALL_m.pak", 450 },
+    }, false, 3000, 17);
+    io.archives["partition_op_progress_ps3.cpk"] = prog.file;
+    // 1. Added fighter 19 with logo_as 39 gets all 4 missing donor tips auto-aliased.
+    add_mod(io, "f19", roster_mod("f19", "{ \"id\": 19, \"after\": 40, \"logo_as\": 39 }", "\"roster\": 2"));
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "f19\n", opts());
+        CHECK(mod(s, "f19") && mod(s, "f19")->loaded && s.loose.size() == 4);
+        const std::string k = "progress/game/loading_game/tips/loading_game_tips_chara_019_000_all_m.pak";
+        CHECK(s.loose.count(k) == 1 && s.loose.at(k).archive == "partition_op_progress_ps3.cpk" && s.loose.at(k).len == 400);
+        CHECK(has_log(s, "[mods] roster fighter 19: auto-aliased 4 missing loading-screen tip file(s) from donor 39"));
+        CHECK(!has_log(s, "no loading-screen tips"));
+        // 6. The aliases are not in the digest: the same set without the progress archive (nothing aliased) has the same digest.
+        MemIo bare = io;
+        bare.archives.erase("partition_op_progress_ps3.cpk");
+        const jmods::ModSet b = jmods::load_mod_set(bare, "f19\n", opts());
+        CHECK(b.loose.empty() && s.digest_kind == jmods::DigestKind::Value && b.digest_kind == jmods::DigestKind::Value && s.digest == b.digest);
+    }
+    // 2. A mod's own loose tip file takes precedence; only the remaining 3 are auto-aliased.
+    const Bytes own = noise(333, 55);
+    io.mods["custom/f/tip.pak"] = own;
+    add_mod(io, "custom", "{ \"schema\": 1, \"id\": \"custom\", \"version\": \"1\", \"title\": \"t\", \"game\": { \"title_ids\": [\"BLUS31519\"] }, \"interfaces\": { \"loose-file\": 1 },\n"
+            "\"loose\": [ { \"path\": \"" + TIPS + "loading_game_tips_chara_019_000_ALL_m.pak\", \"file\": \"f/tip.pak\", \"sha256\": \"" + sha_hex(own) + "\" } ] }");
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "f19\ncustom\n", opts());
+        const std::string k = "progress/game/loading_game/tips/loading_game_tips_chara_019_000_all_m.pak";
+        CHECK(s.loose.size() == 4 && s.loose.at(k).mod_id == "custom" && s.loose.at(k).file == "custom/f/tip.pak");
+        CHECK(has_log(s, "[mods] roster fighter 19: auto-aliased 3 missing loading-screen tip file(s) from donor 39"));
+    }
+    // 3. card_as takes precedence over logo_as as the tip donor.
+    add_mod(io, "f20", roster_mod("f20", "{ \"id\": 20, \"after\": 40, \"logo_as\": 39, \"card_as\": 1 }", "\"roster\": 2"));
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "f20\n", opts());
+        const std::string k = "progress/game/loading_game/tips/loading_game_tips_chara_020_000_all_m.pak";
+        CHECK(s.loose.size() == 1 && s.loose.count(k) == 1 && s.loose.at(k).len == 450);
+    }
+    // 4. No donor and no tip of its own: nothing is aliased and the loader says so in one line.
+    add_mod(io, "f21", roster_mod("f21", "{ \"id\": 21, \"after\": 40 }"));
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "f21\n", opts());
+        CHECK(mod(s, "f21") && mod(s, "f21")->loaded && s.loose.empty());
+        CHECK(has_log(s, "[mods] roster fighter 21: no loading-screen tips (no card_as or logo_as donor and no loose tip file)"));
+        CHECK(!has_log(s, "auto-aliased"));
+    }
+    // 5. No donor, but the mod set serves a tip for that id: no warning.
+    const Bytes own21 = noise(222, 56);
+    io.mods["own21/f/tip.pak"] = own21;
+    add_mod(io, "own21", "{ \"schema\": 1, \"id\": \"own21\", \"version\": \"1\", \"title\": \"t\", \"game\": { \"title_ids\": [\"BLUS31519\"] }, \"interfaces\": { \"loose-file\": 1 },\n"
+            "\"loose\": [ { \"path\": \"" + TIPS + "US/loading_game_tips_mes_chara_021_000_US_m.pak\", \"file\": \"f/tip.pak\", \"sha256\": \"" + sha_hex(own21) + "\" } ] }");
+    {
+        const jmods::ModSet s = jmods::load_mod_set(io, "f21\nown21\n", opts());
+        CHECK(s.loose.size() == 1 && !has_log(s, "no loading-screen tips"));
+    }
+}
+
 int main()
 {
     MemIo io;
@@ -1805,6 +1872,7 @@ int main()
     test_card_as(io);
     test_loose();
     test_grown_archives();
+    test_roster_auto_tips();
 #ifdef MODS_GLUE_FILES
     test_glue_files(io, game, chara);
     test_glue_loose();

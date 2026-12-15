@@ -81,7 +81,7 @@ The `sha256` here is a placeholder: as written, the example fails the Manifest c
 
 - The loader decides the class; the author cannot lower it. A mod is **cosmetic** only when its `mod.json` parsed in full, `gameplay` is not `true`, `cpk-entry` is its only interface, and every override entry is on the allow-list: `game/logo/...`, `movie/...` or a song, `sound/<LANG>/BGM_...` (a file directly in a language folder). Everything else is **gameplay**: voices and other sound files, any `roster` or `loose` section (even one that only sets `card_as`), any other entry. A listed mod that the loader refuses counts as gameplay unless it is provably cosmetic.
 - The loader logs the class (`[mods] <id> <version>: gameplay` or `cosmetic`). In an issue check, Kind of change fails when the form says cosmetic and the manifest makes the mod gameplay.
-- Online: the gameplay mods that were applied make the **mod-set digest**, a SHA-256 over `jsp-modset 1`, the EBOOT's id and, for each such mod in load order, its id and version, each entry or loose path it serves with the SHA-256 of the bytes served, and its roster fighters (not `card_as`). Rollback folds the digest into the build word that both games compare, so two players meet only with the same gameplay mods, the same versions and the same load order. When a listed gameplay mod was refused, or a copy of an archive a gameplay mod changes differs from the one the plan was made from, the set "does not run as listed" and rollback does not start at all. Cosmetic mods are not in the digest: two players may use different ones. See [ROLLBACK.md](ROLLBACK.md) and [ONLINE.md](ONLINE.md).
+- Online: the gameplay mods that were applied make the **mod-set digest**, a SHA-256 over `jsp-modset 1`, the EBOOT's id and, for each such mod in load order, its id and version, each entry or loose path it serves with the SHA-256 of the bytes served, and its roster fighters (not `card_as`). The loading tips the port aliases for an added fighter on its own ([Loading-screen tips](#loading-screen-tips)) are not in it. Rollback folds the digest into the build word that both games compare, so two players meet only with the same gameplay mods, the same versions and the same load order. When a listed gameplay mod was refused, or a copy of an archive a gameplay mod changes differs from the one the plan was made from, the set "does not run as listed" and rollback does not start at all. Cosmetic mods are not in the digest: two players may use different ones. See [ROLLBACK.md](ROLLBACK.md) and [ONLINE.md](ONLINE.md).
 - The game's own online (Ranked and Free over re-psn) has no build word to compare, so it is on only when the set has no digest. It is off for that session (`[mods] game online refused: gameplay mod set active`) when a gameplay mod serves at least one entry, loose file or roster fighter, or when the set does not run as listed (a listed gameplay mod was refused, an archive copy differs, the roster could not be applied). A gameplay mod that serves nothing (`gameplay: true` with no overrides, or every entry lost to a later mod) leaves it on, as do cosmetic mods only, or no mods.
 
 ### Hashes
@@ -118,7 +118,7 @@ The `sha256` here is a placeholder: as written, the example fails the Manifest c
 1. Run `python3 -I tools/ci/mod_verify.py --zip <your zip>` from a copy of this repository. Every row must pass.
 2. Keep the canonical mod hash and the zip's SHA-256 it prints. Give them with the download link.
 3. Unpack the zip into the mods folder, add the id to `mods.txt`, start the game once and play what the mod changes.
-4. Read the `[mods]` lines in `game\run\play_stderr.txt`: `[mods] list ...: N enabled (<id>)`, then `[mods] <id> <version>: gameplay` (or `cosmetic`), one `[mods] override ...` or `[mods] loose ...` line per file, and `[mods] set: ...`. A file larger than its slot (US only) adds `appended: the archive grows` to its override line, then `[mods] grow <archive>: A -> B B (larger replacements after the end)` and `[mods] grow <archive>: the image's archive size table now names B B`; `[mods] grow <archive>: the image's archive size table could not be set ...` means that archive is read stock. There must be no `[mods] <id>: refused: ...` line, and no `[mods] conflict ...` line you did not expect.
+4. Read the `[mods]` lines in `game\run\play_stderr.txt`: `[mods] list ...: N enabled (<id>)`, then `[mods] <id> <version>: gameplay` (or `cosmetic`), one `[mods] override ...` or `[mods] loose ...` line per file, for a roster mod `[mods] roster fighter N: auto-aliased K missing loading-screen tip file(s) from donor D`, and `[mods] set: ...`. A file larger than its slot (US only) adds `appended: the archive grows` to its override line, then `[mods] grow <archive>: A -> B B (larger replacements after the end)` and `[mods] grow <archive>: the image's archive size table now names B B`; `[mods] grow <archive>: the image's archive size table could not be set ...` means that archive is read stock. A `[mods] roster fighter N: no loading-screen tips ...` line means a fighter has no donor and no tip of its own: give it `card_as` or `logo_as`, or ship its tips. There must be no `[mods] <id>: refused: ...` line, and no `[mods] conflict ...` line you did not expect.
 5. Check that `derived` is set where it belongs, and that the README names any third-party content.
 
 ## Planned: online mod sync (not built)
@@ -207,6 +207,18 @@ Interface `roster` 1 (2 with `card_as`; a version 1 mod is still accepted, witho
 
 The fighters are part of the digest, except `card_as`.
 
+### Loading-screen tips
+
+The disc has no loading-screen tip packs for the ids 19 to 21. A contributor reports that a loading screen which picks an added fighter
+then hangs on a white screen (not yet seen in a maintainer run). For each added fighter the port fills every missing `_000_` tip pack
+(`progress/game/loading_game/tips/..._chara_0<id>_000_...`, the shared image and each language's title and message packs) with the
+donor's (`card_as`, else `logo_as`) from the player's own `partition_op_progress_ps3.cpk`, as a loose alias. A tip the mod set serves
+itself (`loose`) wins. The loader logs `[mods] roster fighter N: auto-aliased K missing loading-screen tip file(s) from donor D`.
+
+- A fighter SHOULD have `card_as` or `logo_as`, or its mod SHOULD ship its tips as `loose` files. Without either the loader logs
+  `[mods] roster fighter N: no loading-screen tips (no card_as or logo_as donor and no loose tip file): ...`, and `mod_verify.py` warns.
+- The aliases are not in the digest: they follow from the roster line and the player's own archive, and only fill a loading screen.
+
 ### card_as: the select card
 
 The game looks a card up by texture name, `_rgb8_256_chara_ico_NNN.png`, in one shared card set. An added id has only a 64x55 stub of
@@ -217,7 +229,8 @@ of the lookup and puts them back. No archive is changed and nothing ships with t
 - The redirect is an entry hook on the name lookup `func_0051BDC8` (`lift_game_hooks.json`, `jsp_card_as_enter` and `_leave` in
   `jsp_roster.cpp`). It only exists in a lift made with that hook list: a lift made before it does not redirect (no error); the first run
   hashes the hook list into the lift step, so the lift is made again.
-- `card_as` is cosmetic: it is not in the digest, so a peer that does not redirect still plays the same fight. A card is not a model:
+- `card_as` is cosmetic: it is not in the digest, so a peer that does not redirect still plays the same fight. It also picks the
+  loading-tip donor (see above), which is display only too. A card is not a model:
   the fighter's fight data, model and voice are still not served by this field.
 
 ### Limits
@@ -246,9 +259,13 @@ voice banks and loading tips of an added fighter (ids 19, 20, 21). The mods fold
 ]
 ```
 
+The tip alias is only needed to pick another donor than the fighter's own (`card_as`, else `logo_as`): missing tips are filled from that
+donor anyway (see [Loading-screen tips](#loading-screen-tips)).
+
 - `path` is relative to `data/PS3` (the same names as a CPK entry) and starts in one of the six archive folders. Only the names the game
   builds for the added ids are accepted: `sound/<LANG>/(CV|PV)_0<id>_<dd>_ST_<LANG>.(acb|awb)` and the tip packs under
-  `progress/game/loading_game/tips/` (`..._chara_0<id>_000_ALL_(m|v).pak`, and `<LANG>/..._(title|mes)_chara_0<id>_000_<LANG>_(m|v).pak`).
+  `progress/game/loading_game/tips/` (`..._chara_0<id>_000_ALL_(m|v).pak`, and `<LANG>/..._(title|mes)_chara_0<id>_000_<LANG>_(m|v).pak`). The port fills any of these tips that the set does not serve from the
+  fighter's donor.
 - A path that has a row in its archive is refused: a CPK hit wins before any loose lookup, so use `cpk-entry` there.
 - The source is `file` (a file of the mod, checked against its `sha256`) or `alias` (an uncompressed row of a CPK in the player's own copy,
   so no game data ships). `derived: true` on a `file` marks bytes taken from the game or a third party: a verifier may check such a mod
@@ -256,7 +273,8 @@ voice banks and loading tips of an added fighter (ids 19, 20, 21). The mods fold
 - An `.acb` and its `.awb` come from one mod (the ACB carries the AWB's hash); `groups` may also list loose paths (a group is all cpk
   entries or all loose files).
 - The later mod wins a path (a `[mods] conflict loose ...` line; `conflicts_ok` silences it); a group that loses a member is dropped whole.
-- A loose file is gameplay: its lower-case path and the sha256 of the bytes served are in the digest (voices count as gameplay).
+- A loose file is gameplay: its lower-case path and the sha256 of the bytes served are in the digest (voices count as gameplay). The
+  exception is the tips the port aliases on its own for an added fighter: they are not in the digest.
 - A copy at the same path in the game folder (an old installer's leftovers) loses to the mods-folder copy; this is logged once.
 - Served by the toolkit's path resolver (patch 6504, `ps3emu/fs_path_ops.h`): a read-only open or a stat of the path is answered with
   the mod's file (or the disc copy of the archive an alias names), and the virtual-file view (patch 6502) serves the bytes that were hashed for a `file` source (the mod's open handle). An `alias` window is read from a fresh open of the disc archive; its hash is checked once per path when the game first opens it, and a mismatch refuses online play (a change of the archive after that is not seen, as for the CPK copies).
@@ -267,7 +285,8 @@ Songs are the only sound files that are cosmetic: `sound/<LANG>/BGM_*` in `cpk-e
 
 - The path form CRI uses when a name is in no CPK (bare relative, or under `data/PS3`): `loose_rel_from_guest` takes both, the first run
   reads the `[fs] open` lines. If the game opens through another path function than `cellFsOpen`, nothing is served.
-- That the game accepts a voice bank or tip served this way, and that a view's size via `cellFsFstat` is what CRI uses.
+- That the game accepts a voice bank or tip served this way, and that a view's size via `cellFsFstat` is what CRI uses. A contributor
+  reports that served tips end the white-screen hang on a loading screen with an added fighter; not yet confirmed by a maintainer run.
 - Directory listings do not show a mod-only loose file (only open and stat by path are answered).
 - The cue-sheet name table has no names for ids 19 to 21 (static reading): a bank may load and still not play.
 
