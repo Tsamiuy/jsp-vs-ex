@@ -37,11 +37,12 @@ public:
         if (peer < 4 && have_[peer]) mux_.send(ep_[peer], kTagSettings, d, n);
         else unroutable++;
     }
-    // Drains every queued datagram of tag 'S' into sink(peer, data, n, arrival_ms). Sender endpoint -> peer id; unknown sources are dropped.
+    // Drains one queue's worth of tag 'S' into sink(peer, data, n, arrival_ms), even if another pump keeps filling it.
+    // Sender endpoint -> peer id; unknown sources are dropped.
     template <class Sink> size_t drain(Sink&& sink)
     {
         size_t k = 0; Endpoint from{}; std::vector<uint8_t> d; uint64_t ms = 0;
-        while (mux_.pop(kTagSettings, from, d, &ms)) {
+        for (size_t i = 0; i < UdpMux::kMaxQueued && mux_.pop(kTagSettings, from, d, &ms); ++i) {
             int peer = -1;
             for (int i = 0; i < 4; i++) if (have_[i] && ep_[i] == from) peer = i;
             if (peer < 0) { unknown_source++; continue; }

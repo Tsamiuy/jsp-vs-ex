@@ -932,7 +932,8 @@ void Gekko::MessageSystem::OnSyncRequest(NetAddress& addr, NetPacket& pkt)
         }
 
         for (auto& player : *current) {
-            if (player->address.Equals(addr)) {
+            // jsp-vs-ex local addition: a disconnected actor stays gone until a new session.
+            if (player->address.Equals(addr) && player->GetStatus() != Disconnected) {
                 player->session_magic = body->rng_data;
                 if (player->sync_num == 0) {
                     player->stats.last_sent_sync_message = now;
@@ -967,32 +968,32 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
         }
 
         for (auto& player : *current) {
+            // jsp-vs-ex local addition: a reply can advance sync only for live actors
+            // on its own endpoint.
+            if (!player->address.Equals(addr) || player->GetStatus() == Disconnected) {
+                continue;
+            }
             if (player->GetStatus() == Connected) {
                 // connected but the remote is still asking ? maybe high packet loss? send a response again
                 should_send++;
                 continue;
             }
 
-            if (player->address.Equals(addr)) {
-                player->session_magic = body->rng_data;
-                if (player->sync_num < NUM_TO_SYNC) {
-                    player->sync_num++;
-                    should_send++;
-                    player->stats.last_sent_sync_message = now;
-                    session_events.AddPlayerSyncingEvent(
-                        player->handle,
-                        player->sync_num,
-                        NUM_TO_SYNC
-                    );
-                    continue;
-                }
-
-                if (player->sync_num >= NUM_TO_SYNC) {
-                    player->SetStatus(Connected);
-                    session_events.AddPlayerConnectedEvent(player->handle);
-                    continue;
-                }
+            player->session_magic = body->rng_data;
+            if (player->sync_num < NUM_TO_SYNC) {
+                player->sync_num++;
+                should_send++;
+                player->stats.last_sent_sync_message = now;
+                session_events.AddPlayerSyncingEvent(
+                    player->handle,
+                    player->sync_num,
+                    NUM_TO_SYNC
+                );
+                continue;
             }
+
+            player->SetStatus(Connected);
+            session_events.AddPlayerConnectedEvent(player->handle);
         }
     }
 

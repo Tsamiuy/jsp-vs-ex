@@ -5,6 +5,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 ## [Unreleased]
 
 - **Rollback (experimental):** Reject packets from endpoints outside the session, accept spectator streams only from the host, and bind disconnect claims to the actor's endpoint. Rollback session magic comes from the system random device.
+- **Rollback (experimental):** Check that players use compatible tick and snapshot settings before starting. A refusal names the setting and both effective values. Limit each receive pass so refusal retries can check their deadline under sustained traffic. Disconnected actors stay out of the session until a new connection. The settings schema goes from 2 to 8 (3-7 were used by unreleased development builds), so a build without this change is refused with a schema mismatch. Applies only to rollback sessions (`JSP_ROLLBACK=1`). Community contribution, MIT. Tested on this branch (stacked on #291, an older base): `session_manifest_test.sh` (898 checks), `net_session_test.sh` (63 of 63 in three runs), `net_session_driver_test.py`, `net_online_test.sh`, `snapshot_ring_test.sh`, the session reader and startup tests, `repo_checks.py` and the host-test coverage check; the toolkit exports and the port syntax check passes for both regions with MinGW GCC. Not tested: the Windows compile with the CI compiler (llvm-mingw), a game run, two PCs.
 
 ## [0.7.1] - 2026-11-26
 

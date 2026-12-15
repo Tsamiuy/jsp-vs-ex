@@ -6,6 +6,7 @@ that compares the two tick logs must fail when one of them is missing or empty.
 --driver runs another copy of the driver (the negative control: the driver before the deadline fix blocks on a host that never exits).
 POSIX only (the fake process is a script started through its #! line); exit 1 on any failure."""
 import argparse, importlib.util, os, pathlib, subprocess, sys, tempfile, time
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 DEADLINE = 3      # the scenario deadline given to the driver (seconds)
@@ -76,6 +77,23 @@ def check_logs(driver):
     return f
 
 
+def check_tick_mode_reporting(driver):
+    """Both sides must report the named refusal even when the fixture exits 0."""
+    m = load_driver(driver)
+    if not hasattr(m, "check_tick_modes"):
+        return ["the driver does not check tick-mode refusal output"]
+    reason = "JSP_NET_FS_EXACT differs (host 0, peer slot 1 = 1)"
+    failures = []
+    for client_reason, verdict in ((reason, "PASS"), ("cancelled", "FAIL")):
+        result = subprocess.CompletedProcess([], 0, f"host: {reason}\nclient: {client_reason}\n", "")
+        with patch.object(m.subprocess, "run", return_value=result), patch("builtins.print") as printed:
+            m.check_tick_modes("fixture", DEADLINE)
+        expected = f"{verdict} tick_modes_fs_exact"
+        if not any(call.args == (expected,) for call in printed.call_args_list):
+            failures.append(f"the driver did not report {expected!r} for client reason {client_reason!r}")
+    return failures
+
+
 def alive(pid):
     try: os.kill(pid, 0)
     except ProcessLookupError: return False
@@ -126,6 +144,10 @@ def main():
             fails += bool(f)
     f = check_logs(a.driver)
     print(f"{'PASS' if not f else 'FAIL'} tick_logs_required ({len(CHECK_KINDS)} kinds)")
+    for x in f: print("   !", x)
+    fails += bool(f)
+    f = check_tick_mode_reporting(a.driver)
+    print(f"{'PASS' if not f else 'FAIL'} tick_mode_reason_required")
     for x in f: print("   !", x)
     fails += bool(f)
     print("net_session_driver_test:", "FAIL" if fails else "ok", f"({fails} failed)")

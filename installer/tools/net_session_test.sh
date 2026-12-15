@@ -8,7 +8,7 @@
 #                        record_replay plays both peers' recordings back with net_replay_test
 #   net_replay_test      the replay and stress modes in one process (stress below: every update rolls back D ticks; --flaky plants a re-simulation
 #                        that differs, which must be reported at exactly that tick)
-#   bash installer/tools/net_session_test.sh [SCRATCH_DIR [--admission-only]]
+#   bash installer/tools/net_session_test.sh [SCRATCH_DIR [--admission-only|--offline-only]]
 set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
 port="$d/../port/jsp"
@@ -22,8 +22,12 @@ for f in "$g"/src/*.cpp; do   # third-party (local changes in gekkonet/PIN.md): 
 done
 g++ "${common[@]}" -c "$port/jsp_net_session.cpp" -o "$out/jsp_net_session.o"
 g++ "${common[@]}" -I"$g/include/private" -I"$g/thirdparty" "$d/net_transport_test.cpp" "$out/jsp_net_session.o" "$out"/obj/*.o -o "$out/net_transport_test" -pthread
-if [[ "${2:-}" == --admission-only ]]; then
+if [[ "${2:-}" == --admission-only || "${2:-}" == --offline-only ]]; then
   "$out/net_transport_test" --admission-only
+  if [[ "${2:-}" == --offline-only ]]; then
+    g++ "${common[@]}" "$d/net_session_test.cpp" "$out/jsp_net_session.o" "$out"/obj/*.o -o "$out/net_session_test" -pthread
+    python3 -I "$d/net_session_test.py" --exe "$out/net_session_test" --tick-modes-only
+  fi
   exit
 fi
 for t in net_m2_link_test net_session_test net_replay_test; do

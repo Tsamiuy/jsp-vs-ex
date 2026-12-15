@@ -481,12 +481,8 @@ std::vector<jss::Range> discover(uint64_t* excluded_bytes, bool* complete)
 {
     *complete = true;
     std::vector<jss::Range> in;
-    for (const jss::Window& w : jss::kSaveWindows) committed_ranges(w.lo, w.hi, &in, complete);
-    // stacks: the bump-allocated thread stacks and the callback stacks at the top of the stack region (vm.h VM_CB_STACK_*)
-    const uint32_t sb = 0xD0000000u, cb = 0xDF000000u, sn = g_vm_stack_alloc.next_addr;
-    if (sn > sb && sn <= cb) committed_ranges(sb, sn, &in, complete);
-    committed_ranges(cb, cb + 0x01000000ull, &in, complete);
-    if (g_ls) committed_ranges(0x30000000u, 0x40000000ull, &in, complete);
+    jss::visit_capture_windows(g_ls, g_vm_stack_alloc.next_addr,
+        [&](uint32_t lo, uint64_t hi) { committed_ranges(lo, hi, &in, complete); });
     g_pending_raw = jss::normalise(in);   // what the frozen walk compares against
     std::vector<jss::Range> ex;
     ex.push_back({ppu_hle_inject_base, 0x01000000u});
@@ -1452,11 +1448,7 @@ bool frozen_layout_same()
             a = rend;
         }
     };
-    for (const jss::Window& w : jss::kSaveWindows) walk(w.lo, w.hi);   // ascending address order, so the runs come out sorted and merged like normalise() makes them
-    if (g_ls) walk(0x30000000u, 0x40000000ull);
-    const uint32_t sb = 0xD0000000u, cb = 0xDF000000u, sn = g_vm_stack_alloc.next_addr;
-    if (sn > sb && sn <= cb) walk(sb, sn);
-    walk(cb, cb + 0x01000000ull);
+    jss::visit_capture_windows(g_ls, g_vm_stack_alloc.next_addr, walk);   // ascending order, so merged runs match normalise()
     flush();
     if (gi != g_keep_raw.size()) bad = true;
     const double ms = ms_since(t0); g_walk_n++; g_walk_ms_sum += ms; if (ms > g_walk_ms_max) g_walk_ms_max = ms;
@@ -1786,14 +1778,15 @@ extern "C" int jsp_snapshot_init(uint32_t hash_start, uint32_t hash_n)
         if (g_quiesce < 2) { std::fprintf(stderr, "[snap] JSP_SNAPSHOT_IO=1 implies JSP_SNAPSHOT_QUIESCE=2 and JSP_SNAPSHOT_QUIESCE_RSX=1\n"); g_quiesce = 2; }
         g_cfg.rsx_idle = true;
     }
+    g_cfg.block_fibers = jsy::blocks_away_fibers(g_quiesce >= 2, std::getenv("JSP_SNAPSHOT_QUIESCE_FIBERS"));
     if (g_quiesce) {   // frame-pipeline park points; 2 = enforce, which needs the gate to wait
         if (g_sync == jsy::Mode::Off) g_sync = jsy::Mode::Log;
         if (g_quiesce >= 2) g_sync = jsy::Mode::Wait;
         default_roles(&g_roles);
         g_cfg.roles = &g_roles; g_cfg.quiesce_block = g_quiesce >= 2;
         if (g_quiesce >= 2) {   // the job / fiber / flip boundaries enforce with the rest of mode 2; =0 turns one off for an A/B (it stays a census note)
-            auto on = [](const char* n) { const char* x = std::getenv(n); return !(x && *x && x[0] == '0'); };
-            g_cfg.block_jobs = on("JSP_SNAPSHOT_QUIESCE_JOBS"); g_cfg.block_fibers = on("JSP_SNAPSHOT_QUIESCE_FIBERS");
+            const char* jobs = std::getenv("JSP_SNAPSHOT_QUIESCE_JOBS");
+            g_cfg.block_jobs = !(jobs && jobs[0] == '0');
             // WORKAROUND TO REPLACE: the flip boundary is a note unless JSP_SNAPSHOT_QUIESCE_FLIP=1. Run soak-s1 (flip on) took 3-4 gate tries per commit (suspend 8-11 ms vs 1.7 ms in an earlier
             // run, same K) and the only new per-tick waits were the 7913 boundaries; a flip stays WAITING until the next vblank tick. Earlier runs passed 3 of 3 rounds with put == get only. Whether the flip wait is
             // needed for equal replays is decided by the A/B (SNAP_QUIESCE_FLIP=0 vs 1), not assumed.
