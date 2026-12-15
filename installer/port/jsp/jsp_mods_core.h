@@ -15,7 +15,9 @@
 //      ExtractSize rewritten (unmasked, edited, re-masked; names, sort order, ITOC and ETOC untouched), the rest of the
 //      original file. A replacement is written IN PLACE over its entry's own 2048-aligned slot: the archive keeps its size and layout
 //      (GMOD R6: the game reacts to the archive's size or end layout; an archive that grew left the boot black even with unchanged
-//      bytes). A replacement larger than its slot is refused for now (the appended layout is not proven in a game).
+//      bytes). A replacement larger than its slot is refused unless Options::allow_append is set (US 1.00, where jsp_mods_cpksize.cpp
+//      updates the image's archive size table at 0x0094FCB0 and jsp_mods.cpp reports the virtual size on path stats): then it is
+//      appended 2048-aligned after the archive's end, its row's FileOffset points there, and the old slot keeps the original bytes.
 //   6. Class: an entry is cosmetic only under the allow-list (game/logo/, movie/, and songs: sound/<LANG>/BGM_*; 2026-11-24: voices and
 //      other sound files are gameplay); every other path is gameplay. The manifest's
 //      "gameplay": true can raise a mod's class, never lower it.
@@ -45,7 +47,8 @@
 //      and the virtual-file provider (6502); the game-folder copy of the same path, if any, loses to the mod's.
 // ASSUMPTION: CRI does not check an entry's FileSize against the header's EnabledPackedSize/EnabledDataSize (2x the sum of the FileSize
 // values on the US disc; the header row is left as it is, so a smaller replacement leaves them unchanged). The first in-game run of a
-// smaller replacement tests it.
+// smaller replacement tests it. The same holds for a grown archive (allow_append): the header's ContentSize, EnabledDataSize and
+// EnabledPackedSize are not updated either, only the image's size table (jsp_mods_cpksize.cpp) and the rows' FileOffset/FileSize/ExtractSize.
 // ASSUMPTION: entry data lies at TocOffset + FileOffset (true for every J-Stars archive; a CPK whose ContentOffset is below its
 // TocOffset is refused rather than guessed).
 // ASSUMPTION: a group that loses one entry to a later mod is dropped whole (design choice: a model is never mixed from two mods).
@@ -1032,6 +1035,7 @@ struct Segment {
 struct PlannedOverride {
     std::string entry, mod_id, source;   // source: "files/..." or the alias donor entry
     bool alias = false;
+    bool appended = false;               // ENHANCEMENT (grown archives): served after the archive's end
     uint64_t orig_len = 0, len = 0, virt = 0;
 };
 struct Plan {
@@ -1127,6 +1131,7 @@ struct ResolvedOverride {
     uint64_t src = 0;      // alias: offset of the donor's bytes in the archive
     Digest content{};      // SHA-256 of the bytes served (for an alias, the donor's)
     bool served = false;   // after conflicts
+    bool append = false;   // ENHANCEMENT (grown archives): larger than its slot, served after the archive's end
 };
 struct ResolvedLoose {
     LooseSpec spec;
@@ -1153,6 +1158,7 @@ struct Options {
     std::string title_id;                 // e.g. "BLUS31519"; empty = do not check game.title_ids
     std::string eboot_id;                 // region and version as the port detects it (digest input)
     std::vector<Interface> supported = supported_interfaces();
+    bool allow_append = false;            // ENHANCEMENT (grown archives): caller can update the image's archive size table (US 1.00)
 };
 // ENHANCEMENT (loose-file): what the game finds at a path that is in no CPK. Keyed by the lower-case path relative to data/PS3.
 struct LooseServed {
@@ -1204,7 +1210,7 @@ inline bool fits_in_place(const Archive& a, const TocRow& row, uint64_t len)
 }
 
 // Resolve one mod's overrides against the archives (rows, donors, files, hashes). false + reason = refuse the mod.
-inline bool resolve_mod(Io& io, ModState& st, std::map<std::string, Archive>& archives, std::string& err)
+inline bool resolve_mod(Io& io, ModState& st, std::map<std::string, Archive>& archives, std::string& err, bool allow_append = false)
 {
     for (const OverrideSpec& s : st.m.overrides) {
         ResolvedOverride r;
@@ -1251,11 +1257,13 @@ inline bool resolve_mod(Io& io, ModState& st, std::map<std::string, Archive>& ar
         }
         if (r.len == 0) { err = "entry " + s.entry + ": the replacement is empty"; return false; }
         if (r.len > 0xFFFFFFFFull) { err = "entry " + s.entry + ": the replacement is 4 GiB or more"; return false; }
-        if (!fits_in_place(a, a.rows[row->second], r.len)) {
+        if (!fits_in_place(a, a.rows[row->second], r.len) && allow_append) {
+            r.append = true;   // ENHANCEMENT (grown archives): served after the archive's end
+        } else if (!fits_in_place(a, a.rows[row->second], r.len)) {
             const uint64_t slot = slot_of(a.rows[row->second]);
             err = "entry " + s.entry + ": the replacement is " + std::to_string(r.len) + " B, but its slot in " + r.archive + " is " + std::to_string(slot) +
                   " B (the entry's size rounded up to 2048; a zero-size row has no slot, and rows that share an offset have none either): " +
-                  "a larger replacement is not supported yet";
+                  "a larger replacement is served only on BLUS31519, where the archive grows (JSP_MODS_APPEND=0 turns that off)";
             return false;
         }
         st.ovr.push_back(std::move(r));
@@ -1354,30 +1362,50 @@ inline Plan build_plan(const Archive& a, const std::vector<std::pair<const ModSt
     p.toc = a.toc.b;   // unmasked copy
     std::vector<std::pair<const ModState*, const ResolvedOverride*>> order = served;
     std::sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return x.second->spec.entry < y.second->spec.entry; });
-    std::vector<Segment> over;
+    std::vector<Segment> over, tail;   // tail: ENHANCEMENT (grown archives), appended replacements after the archive's end
+    uint64_t end = a.file_size;
     for (const auto& [ms, r] : order) {
         const TocRow& row = a.rows[a.index.at(r->spec.entry)];
-        const uint64_t virt = a.toc_offset + row.offset, slot = slot_of(row);
-        over.push_back(r->spec.alias.empty() ? Segment{ Segment::ModFile, virt, r->len, 0, ms->id + "/" + r->spec.file }
-                                             : Segment{ Segment::Original, virt, r->len, r->src, "" });
-        if (r->len < slot) over.push_back({ Segment::Zero, virt + r->len, slot - r->len, 0, "" });
+        uint64_t virt = a.toc_offset + row.offset;
+        const uint64_t slot = slot_of(row);
+        Segment data = r->spec.alias.empty() ? Segment{ Segment::ModFile, 0, r->len, 0, ms->id + "/" + r->spec.file }
+                                             : Segment{ Segment::Original, 0, r->len, r->src, "" };
+        if (r->append) {   // 2048-aligned after the end; FileOffset (relative to TOC) points there, the old slot keeps its original bytes
+            virt = align_up(end);
+            if (virt > end) tail.push_back({ Segment::Zero, end, virt - end, 0, "" });
+            data.virt = virt;
+            tail.push_back(data);
+            end = virt + r->len;
+            put_be64(&p.toc[row.pos_offset], virt - a.toc_offset);
+        } else {
+            data.virt = virt;
+            over.push_back(data);
+            if (r->len < slot) over.push_back({ Segment::Zero, virt + r->len, slot - r->len, 0, "" });
+        }
         put_be32(&p.toc[row.pos_size], uint32_t(r->len));
         put_be32(&p.toc[row.pos_extract], uint32_t(r->len));
         PlannedOverride po;
         po.entry = r->spec.entry;
         po.mod_id = ms->id;
         po.alias = !r->spec.alias.empty();
+        po.appended = r->append;
         po.source = po.alias ? r->spec.alias : r->spec.file;
         po.orig_len = r->orig_len;
         po.len = r->len;
         po.virt = virt;
         p.overrides.push_back(po);
     }
+    if (end > a.file_size && align_up(end) > end) {   // a grown archive ends on a 2048 boundary (CRI reads in 2048 B units)
+        tail.push_back({ Segment::Zero, end, align_up(end) - end, 0, "" });
+        end = align_up(end);
+    }
+    p.virt_size = end;
     if (a.toc.masked) mask(p.toc.data(), p.toc.size());
     p.segs.push_back({ Segment::Original, 0, a.utf_abs, 0, "" });
     p.segs.push_back({ Segment::Memory, a.utf_abs, a.utf_len, 0, "" });
     if (a.file_size > a.utf_abs + a.utf_len)
         p.segs.push_back({ Segment::Original, a.utf_abs + a.utf_len, a.file_size - (a.utf_abs + a.utf_len), a.utf_abs + a.utf_len, "" });
+    for (const Segment& g : tail) p.segs.push_back(g);
     for (const Segment& g : over) overlay_segment(p.segs, g);
     return p;
 }
@@ -1412,7 +1440,7 @@ inline ModSet load_mod_set(Io& io, const std::string& list_text, const Options& 
                 text.resize(size_t(sz));
                 if (io.mod_read(rel, 0, text.data(), text.size()) != text.size()) err = "cannot read mod.json";
                 else if ((st.manifest_ok = parse_manifest(text, e.id, opt.supported, opt.title_id, st.m, err)) &&
-                         resolve_mod(io, st, archives, err) && resolve_loose(io, st, archives, err) && check_roster(st.m, roster_ids, err))
+                         resolve_mod(io, st, archives, err, opt.allow_append) && resolve_loose(io, st, archives, err) && check_roster(st.m, roster_ids, err))
                     st.loaded = true;
             }
         }
@@ -1539,9 +1567,12 @@ inline ModSet load_mod_set(Io& io, const std::string& list_text, const Options& 
     for (const auto& kv : per) {
         Plan p = build_plan(archives.at(kv.first), kv.second);
         for (const auto& o : p.overrides)
-            log.push_back(fmt("[mods] override %s %s <- %s %s (%llu -> %llu B, virtual 0x%llX)", p.archive.c_str(), o.entry.c_str(),
+            log.push_back(fmt("[mods] override %s %s <- %s %s (%llu -> %llu B, virtual 0x%llX%s)", p.archive.c_str(), o.entry.c_str(),
                               o.alias ? "alias" : o.mod_id.c_str(), o.source.c_str(), (unsigned long long)o.orig_len,
-                              (unsigned long long)o.len, (unsigned long long)o.virt));
+                              (unsigned long long)o.len, (unsigned long long)o.virt, o.appended ? ", appended: the archive grows" : ""));
+        if (p.virt_size != p.orig_size)
+            log.push_back(fmt("[mods] grow %s: %llu -> %llu B (larger replacements after the end)", p.archive.c_str(),
+                              (unsigned long long)p.orig_size, (unsigned long long)p.virt_size));
         set.plans.emplace(kv.first, std::move(p));
     }
 
