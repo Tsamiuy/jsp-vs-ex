@@ -7,7 +7,7 @@
 //   - native online fight: the table is logged (its part hash) but NOT in `all`, the rollback checksum;
 //   - any other fight (offline under the bench, the non-native path): in `all`, as before (there the fight is built from it);
 //   - keep_ab keeps it in `all` in every mode (an A/B switch for test tooling).
-// This build has only the second case: no native online path, so jsp_fight_hash.cpp calls in_checksum(false, false).
+// jsp_fight_hash.cpp selects the first case through jsp_fight_hash_native_online (keep_ab is false there); nothing in this build calls it yet.
 // Nothing in the port writes the table any more: the match teardown (any match end: desync, disconnect, Cancel) only counts its nonzero words.
 #pragma once
 #include <cstdint>

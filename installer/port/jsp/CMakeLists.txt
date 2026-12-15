@@ -256,6 +256,7 @@ add_executable(${PROJECT_NAME}
     jsp_snapshot.cpp   # the write-watched snapshot ring the session saves to and rolls back with (toolkit patches 7910-7917)
     jsp_thread_registry.cpp # thread table for the snapshot's freeze (TLS callback in every build; it registers threads only with JSP_ROLLBACK=1 or JSP_SNAPSHOT_THREADS=registry)
     jsp_fight_hash.cpp # fight tick counter and per-tick state hash (the session's tick number and checksum)
+    jsp_net_native_fight.cpp # the rollback takes over the game's own online fight (pad take, share pad, net errors); not called yet, pass-through until armed
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
