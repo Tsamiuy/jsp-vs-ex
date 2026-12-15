@@ -683,7 +683,7 @@ def check_manifest(text, folder_id, files):
                         grouped.add(x)
     has_roster = "roster" in j
     if has_roster:
-        errs.extend(_check_roster(j["roster"], ifaces, title_ids))
+        errs.extend(_check_roster(j["roster"], ifaces, title_ids, loose_paths, info))
     ce = j.get("conflicts_ok")
     if "conflicts_ok" in j:
         if not isinstance(ce, list):
@@ -759,7 +759,13 @@ def _check_loose(lo, ifaces, title_ids, files, paths, info):
     return errs
 
 
-def _check_roster(r, ifaces, title_ids):
+def _has_own_tip(loose_paths, fid):
+    """True when one of the mod's loose paths is a loading-screen tip of fighter fid (names already checked by _check_loose)."""
+    tag = "_chara_%03d_000_" % fid
+    return any(p.lower().startswith("progress/game/loading_game/tips/") and tag in p.lower().rsplit("/", 1)[-1] for p in loose_paths)
+
+
+def _check_roster(r, ifaces, title_ids, loose_paths=(), info=None):
     errs = []
     if "roster" not in ifaces:
         return ["\"roster\" needs interface \"roster\""]
@@ -795,6 +801,12 @@ def _check_roster(r, ifaces, title_ids):
             errs.append("roster fighter \"card_as\" must be a stock fighter id (on the stock list; the card's own art has to exist in the game)")
         if "owned" in o and not isinstance(o["owned"], bool):
             errs.append("roster fighter \"owned\" must be true or false")
+        # The port fills an added fighter's missing loading tips from its donor (card_as, else logo_as). With neither and no tip of its
+        # own nothing is filled (the loader logs "[mods] roster fighter N: no loading-screen tips ..."). A warning, not a failure: the port
+        # accepts such a mod, another mod in the player's set may serve the tips, and the hang is a contributor's report, not yet confirmed.
+        if info is not None and _is_int(o.get("id")) and o["id"] in ROSTER_IDS and "logo_as" not in o and "card_as" not in o \
+                and not _has_own_tip(loose_paths, o["id"]):
+            info.setdefault("tips_missing", []).append(o["id"])
         if _is_int(o.get("id")):
             have.add(o["id"])
     return errs
@@ -872,6 +884,10 @@ def check_zip(data, form=None):
         if info and not form and s.root and s.root.rstrip("/") != info["id"]:
             errs.append("the top-level folder is not named like the mod id (the port opens <id>/mod.json)")
         add("Manifest", not errs, "; ".join(errs[:4]) + (" (and %d more)" % (len(errs) - 4) if len(errs) > 4 else ""))
+        if info and info.get("tips_missing"):
+            add("Loading tips", True, "warning: roster fighter(s) %s have no card_as or logo_as and the mod ships no loose tip for them, so no "
+                "loading-screen tips are served (a loading screen that picks one can hang); see docs/MODS.md, Loading-screen tips"
+                % ", ".join(str(x) for x in info["tips_missing"]))
         if info and form:
             same = info["id"] == form["mod_id"] and info["version"] == form["version"]
             add("Form matches mod.json", same, "" if same else "the id or version differs from mod.json in the zip")
