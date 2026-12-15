@@ -155,6 +155,7 @@ void psnr_punch_packet(const psnr_client *c, uint8_t b[PSNR_UDP_PUNCH_LEN]) { (v
 int psnr_is_control(const void *b, size_t n) { (void)b; (void)n; return 0; }
 int psnr_probe_reply(const void *b, size_t n, uint8_t ip[4], uint16_t *p) { (void)b; (void)n; (void)ip; (void)p; return 0; }
 int psnr_relay_available(const psnr_client *c) { (void)c; return 0; }
+int psnr_caps_parse(const psnr_msg *m, psnr_caps *out) { (void)m; (void)out; return 0; } /* patch 7936 reads CAPS; the fixture server sends none */
 size_t psnr_relay_wrap(const psnr_client *c, uint32_t u, const void *b, size_t n, uint8_t *o, size_t cap)
 { (void)c; (void)u; (void)b; (void)n; (void)o; (void)cap; return 0; }
 int psnr_relay_unwrap(const void *b, size_t n, uint32_t *u, const uint8_t **p, size_t *l)
