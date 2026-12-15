@@ -35,7 +35,7 @@ index d145e33..f19723b 100644
                          dr->vertex_count >= 3 && dr->vertex_count <= 4096 && !dr->indexed && !dr->vpull;
        const int ui_log = ui_dbg && dr && (dr->rt_off & 0x0FFFFFFFu) == ui_dbg && ui_dbg_n < 900000;
        if (dr) ((D3D12DrawRecord*)dr)->aa_after = 0;   /* 2511 */
-+      atmos_note_draw(dr, st, vs_idx);   /* 8061: scene depth per target; 8062: sun from the shadow receivers */
++      atmos_note_draw(dr, st, vs_idx);   /* 8061: scene depth per target and the sun from the shadow receivers */
        if (ui_log && !ui_ok) {
            ui_dbg_n++;
            fprintf(stderr, "[UIDBG] f=%llu SKIP vs=%d pk=%d is_vp=%d n=%u ix=%d vpull=%d fp=0x%08X%c",
@@ -51,7 +51,7 @@ index d145e33..f19723b 100644
      return 1;
  }
  
-+#include "rsx_d3d12_atmos.inc"   /* 8061 / 8062: atmosphere passes after the scene copy, before the HUD */
++#include "rsx_d3d12_atmos.inc"   /* 8061: atmosphere passes after the scene copy, before the HUD */
 +
  /* Set by the present entry point: 1 = this batch ends with a swapchain
   * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
@@ -83,7 +83,7 @@ index 0000000..a84e6e0
 --- /dev/null
 +++ b/libs/video/rsx_d3d12_atmos.inc
 @@ -0,0 +1,685 @@
-+/* rsx_d3d12_atmos.inc: atmosphere passes (toolkit 8061 scene hook, 8062 haze / god rays / ambient dust / sky hook).
++/* rsx_d3d12_atmos.inc: atmosphere passes (toolkit 8061: scene hook, haze / god rays / ambient dust / sky hook).
 + * Included once by rsx_d3d12_backend.c, after aa_pass(). Every option is off by default.
 + *
 + * Where it runs: right after the title's full-screen copy of the 3D scene into its HUD target (the same draw 2511's
