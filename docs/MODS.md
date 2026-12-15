@@ -201,11 +201,14 @@ Interface `roster` 1 (2 with `card_as`; a version 1 mod is still accepted, witho
 | --- | --- |
 | `id` | 19, 20 or 21, the three ids the game leaves unused (required) |
 | `after` | the id it goes behind in the list (default: before the first support) |
-| `logo_as` | a stock fighter id whose intro series logo this fighter shows |
+| `logo_as` | a stock fighter id whose intro series logo this fighter shows; also the name donor when there is no `card_as` |
 | `owned` | whether the fighter is marked owned in the save (default true) |
-| `card_as` (needs `roster` 2) | a stock-list id whose select card this fighter shows (default: none, the game's small placeholder card) |
+| `card_as` (needs `roster` 2) | a stock-list id whose select card, name bubble and displayed name this fighter shows (default: none, the game's small placeholder card) |
 
 The fighters are part of the digest, except `card_as`.
+
+A fighter SHOULD have `card_as` or `logo_as`: the select screen's name bubble and the displayed name come from that donor, and a
+fighter with neither shows a blank bubble and no name.
 
 ### card_as: the select card
 
@@ -217,19 +220,41 @@ of the lookup and puts them back. No archive is changed and nothing ships with t
 - The redirect is an entry hook on the name lookup `func_0051BDC8` (`lift_game_hooks.json`, `jsp_card_as_enter` and `_leave` in
   `jsp_roster.cpp`). It only exists in a lift made with that hook list: a lift made before it does not redirect (no error); the first run
   hashes the hook list into the lift step, so the lift is made again.
-- `card_as` is cosmetic: it is not in the digest, so a peer that does not redirect still plays the same fight. A card is not a model:
-  the fighter's fight data, model and voice are still not served by this field.
+- `card_as` is cosmetic: it is not in the digest, so a peer that does not redirect still plays the same fight. It chooses the select card,
+  and also the name bubble and the displayed name (below); all three are display only. A card is not a model: the fighter's fight data,
+  model and voice are still not served by this field.
+
+### Name bubble and displayed name
+
+The game has no name bubble and no name record for ids 19 to 21. The port takes both from the fighter's donor: `card_as`, else `logo_as`.
+
+- Name bubble: the bubble lookup `func_0018BAB4` (a fixed table of 53 fighter ids and bubble styles) is asked for the donor's id instead
+  (`jsp_bubble_as_enter`). The bubble is the donor's.
+- Displayed name: the name lookup `func_0033A1A0` resolves the donor's fighter record, so the donor's name shows. To show the fighter's own
+  name, a mod serves a populated row N (N = the added id) of the name text table `A_CharacterName_<LANG>.pak` through a `cpk-entry`
+  override of the CPK entry that holds it; the port then reads that row instead (`jsp_name_table_leave`, rule `jmods::name_row_for`). A row
+  is populated when its text is more than 4 bytes (the stock empty rows are a byte-order mark and a NUL). A missing, empty or out-of-range
+  row keeps the donor's name. That override is gameplay: the entry is not on the cosmetic allow-list, so its hash is in the digest.
+- Both are entry and leave hooks in `lift_game_hooks.json`; as for `card_as`, a lift made before them does not redirect (no error).
+- The log says `[roster] name: id N -> text XXXXXXXX` once per added id at its first name lookup.
 
 ### Limits
 
 The hook sees lookups by name only. The game also stores precomputed name hashes (including for ids 19 to 21), so a screen that looks a card up by
 hash skips it: only the character select grid is meant, other screens are unverified.
 
+The name redirect is on the lookup itself, so it applies at all five places the US 1.00 image calls `func_0033A1A0` (0x00114A3C, 0x0018F518,
+0x00198A08, 0x002A76C8 and 0x003FF688), not only on Character Select; only an added id with a donor changes there. Which screens those
+callers are is not traced. Assumptions not yet checked against the game's text format: row N of the name table is fighter id N, the STPK
+row count is the word at table + 8, and "more than 4 bytes" is the populated test (the game itself only tests the size for non-zero).
+
 ### Open (needs a game run)
 
 - That the select grid's cards come through this lookup, and that the donor's card shows for the added id (only read from the lift).
 - That every stock-list id has a full card in the shared set (checked for 018 and 211).
 - That the donor's card is in the set on every screen that shows the grid: a per-id card pak (`chara_256_ico_%03d_ALL_m.pak`, loader without a static caller) might mean it is not on some screen.
+- That the donor's name bubble and name show for an added id, and that a served row N shows the fighter's own name. Reported working on
+  Character Select by the patch's contributor; not yet confirmed by a maintainer run. The other four callers of `func_0033A1A0` are unchecked.
 
 ## loose-file: files the game opens by a name that is in no archive
 

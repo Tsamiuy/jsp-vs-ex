@@ -564,6 +564,38 @@ inline void card_redirect_leave(W wr, CardRedirect& st)
     for (uint32_t k = 0; k < 3; ++k) wr(st.at + pl + k, st.old[k]);
     st.at = 0;
 }
+// Based on a patch from a community patch series shared with the project.
+// Contributed under the project's MIT licence with the author's agreement.
+// ---- name bubble and display name of an added fighter (ENHANCEMENT, roster; the guest side is jsp_roster.cpp) --------------------------
+// The stock fighter an added id stands in for on the select screen's name bubble and in the displayed name: its card donor ("card_as") if it
+// has one, else its "logo_as" (logo_as(id) returns -1 when the id has none); -1 = no donor, the game's own lookup runs unchanged.
+template <class LogoAs>
+inline int roster_name_donor(int id, const int* card_ids, const int* card_donors, int nc, LogoAs logo_as)
+{
+    for (int i = 0; i < nc; ++i) if (card_ids[i] == id && card_donors[i] >= 0) return card_donors[i];
+    return logo_as(id);
+}
+// The text table the name is read from (table 0xB, A_CharacterName_<LANG>.pak, an STPK in guest memory) as func_0033A464 @0x0033A464 returns
+// it. name_row_for(rd32, table, id) returns the row the added id's own name is in, or -1 to keep the donor's row.
+//   ASSUMPTION: row N of the table is fighter id N's name (CharacterName_NNN). The game takes the row from the fighter record (+0xC) and
+//     does not compute it. The project's text notes (docs/balance/README.md) read the stock fighters' rows by id; for the supports the row is
+//     not the id (support s is row s - 200 + 42), so this holds for fighter ids only.
+//   ASSUMPTION: the STPK row count is the big-endian word at table + 8, and row r's entry is 0x30 bytes at table + 0x10 + 0x30 * r with its
+//     text size at + 4 (read from the layout func_0033A4C0 @0x0033A4C0 indexes, not from a format document).
+//   ASSUMPTION: a row is "populated" when that size is more than 4, the stock empty row being a 4-byte BOM plus NUL. The game itself only
+//     tests the entry at + 4 for non-zero, so a row of 1 to 4 bytes is treated as empty here.
+// The table pointer must be in 0x10000..0xDFFFFFFF (the same range jsp_card_as_enter accepts for its name pointer); anything else keeps the
+// donor's row.
+constexpr uint32_t kStpkRowCountAt = 8u, kStpkRows = 0x10u, kStpkRowBytes = 0x30u, kStpkRowSizeAt = 4u, kStpkEmptyRowBytes = 4u;
+template <class R32>
+inline int name_row_for(R32 rd32, uint32_t table, int id)
+{
+    if (id < 0 || id > kRosterIdMax) return -1;
+    if (table < 0x10000u || table >= 0xE0000000u) return -1;
+    if (rd32(table + kStpkRowCountAt) <= (uint32_t)id) return -1;
+    const uint32_t size = rd32(table + kStpkRows + kStpkRowBytes * (uint32_t)id + kStpkRowSizeAt);
+    return size > kStpkEmptyRowBytes ? id : -1;
+}
 struct Manifest {
     int schema = 0;
     std::string id, version, title;
