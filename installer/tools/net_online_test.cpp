@@ -104,6 +104,35 @@ int main()
       CHECK(resolve_env(get, set, &own, &why) == Boot::Go && std::string(get("JSP_SNAPSHOT")) == "1" && std::string(get("JSP_STEP_TURBO")) == "1"
             && std::string(get("JSP_SNAPSHOT_QUIESCE")) == "1" && own.size() == sizeof kDefaults / sizeof kDefaults[0] - 1 && std::string(get("JSP_ROLLBACK")) == "1");
       CHECK(!get("PSO_ASYNC"));   // the async pipeline builds stay on in rollback (toolkit 2072)
+
+      // ENHANCEMENT (lobby, default off): JSP_ROLLBACK_LOBBY=1 with no role key is a Go with lobby = true, also with the game's own online on; nothing is removed
+      bool lobby = true;
+      env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1";
+      CHECK(resolve_env(get, set, &own, &why, nullptr, &lobby) == Boot::Refused && !lobby);   // without the switch: refused as before (RoleKeys)
+      for (const char* pv : { (const char*)nullptr, "1", "0" }) {
+          env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1"; env["JSP_ROLLBACK_LOBBY"] = "1"; if (pv) env["PS3_NET_ONLINE"] = pv;
+          Refusal code = Refusal::BothOn; lobby = false;
+          CHECK(resolve_env(get, set, &own, &why, &code, &lobby) == Boot::Go && lobby && code == Refusal::None);
+          CHECK(std::string(get("JSP_SNAPSHOT")) == "1" && std::string(get("JSP_ROLLBACK")) == "1" && !get("JSP_NET_REFUSED") && own.size() == sizeof kDefaults / sizeof kDefaults[0]);
+          CHECK(pv ? get("PS3_NET_ONLINE") && std::string(get("PS3_NET_ONLINE")) == pv : !get("PS3_NET_ONLINE"));   // the game's own online stays as it was
+      }
+      // the switch off ("0", "") or JSP_ROLLBACK off: no lobby
+      for (const char* lv : { "0", "" }) {
+          env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1"; env["JSP_ROLLBACK_LOBBY"] = lv; lobby = true;
+          CHECK(resolve_env(get, set, &own, &why, nullptr, &lobby) == Boot::Refused && !lobby);
+      }
+      env.clear(); own.clear(); env["JSP_ROLLBACK_LOBBY"] = "1"; env["PS3_NET_ONLINE"] = "1"; lobby = true;
+      CHECK(resolve_env(get, set, &own, &why, nullptr, &lobby) == Boot::NotRequested && !lobby && env.size() == 2);
+      // with a role key the switch changes nothing: a start-up session (Go, no lobby), and with the game's own online on still the refused pair
+      env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1"; env["JSP_ROLLBACK_LOBBY"] = "1"; env["JSP_ROLLBACK_JOIN"] = "192.0.2.1:36200"; lobby = true;
+      CHECK(resolve_env(get, set, &own, &why, nullptr, &lobby) == Boot::Go && !lobby);
+      for (const char* k : { "JSP_ROLLBACK_LISTEN", "JSP_ROLLBACK_JOIN", "JSP_ROLLBACK_VIA", "JSP_ROLLBACK_BENCH" }) {
+          env.clear(); own.clear(); env["JSP_ROLLBACK"] = "1"; env["JSP_ROLLBACK_LOBBY"] = "1"; env["PS3_NET_ONLINE"] = "1"; env[k] = "1"; lobby = true;
+          Refusal code = Refusal::None;
+          CHECK(resolve_env(get, set, &own, &why, &code, &lobby) == Boot::Refused && code == Refusal::BothOn && !lobby && !get("PS3_NET_ONLINE"));
+      }
+      // role_keys: an empty value is no key
+      env.clear(); CHECK(!role_keys(get)); env["JSP_ROLLBACK_VIA"] = ""; CHECK(!role_keys(get)); env["JSP_ROLLBACK_BENCH"] = "2"; CHECK(role_keys(get));
     }
     // ---- the rendezvous: the decision is taken once, by whichever of the two static constructors arrives last, in either order ----
     for (int first = 1; first <= 2; first++) {

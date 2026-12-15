@@ -1,0 +1,73 @@
+Patch 7924: a read-only view of the Matching2 room this game is in, for the port's rollback lobby (the room-kind observer).
+
+Why: the port's rollback lobby logs which kind of room (Friendly Match or Rank Match) each of the game's own Online Battle rooms is,
+and a later slice opens a rollback link for a Friendly Match room once it holds two players. Both need the room the game is in now,
+without reading the emulation's private state from the port and without changing any of the game's room requests.
+
+Now: ps3_np_matching2_room() returns 0 when no context is started, 1 when a started context is outside a room, 2 when it is in one,
+with the room id, the member count, the slot count, whether this game owns the room and the first other member's online name ("" when
+alone). Any thread; it takes the state lock alone and logs nothing. Nothing calls it unless the port's lobby start is on.
+
+This is the room-view half of the community build's patch 7924. Its join target (SearchRoom listing one room, the JoinRoom state) is
+left for the slice that uses it.
+
+diff --git a/libs/network/sceNpMatching2.c b/libs/network/sceNpMatching2.c
+index 15d021e..999869e 100644
+--- a/libs/network/sceNpMatching2.c
++++ b/libs/network/sceNpMatching2.c
+@@ -1505,6 +1505,38 @@ s32 sceNpMatching2AbortRequest(u16 ctxId, u32 reqId)
+     M2_RETURN(ctx_get(ctxId) ? CELL_OK : (s32)SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * J-Stars patch 7924 (port): a read-only view of the room this game is in.
++ * Any thread; it takes the state lock alone and logs nothing.
++ * -----------------------------------------------------------------------*/
++
++int ps3_np_matching2_room(u64* room, int* members, int* max, int* is_owner, char* peer, int peer_n)
++{
++    int r = 0;
++    if (room) *room = 0;
++    if (members) *members = 0;
++    if (max) *max = 0;
++    if (is_owner) *is_owner = 0;
++    if (peer && peer_n > 0) peer[0] = 0;
++    STATE_LOCK();
++    for (int i = 1; s_init && i <= SCE_NP_MATCHING2_CTX_MAX; i++) {
++        const m2_ctx* c = &s_ctx[i];
++        if (!c->in_use || !c->started) continue;
++        r = 1;
++        if (!c->room.in) continue;
++        r = 2;
++        if (room) *room = c->room.id;
++        if (members) *members = c->room.n;
++        if (max) *max = c->room.max;
++        if (is_owner) *is_owner = c->room.owner == c->room.me;
++        for (int k = 0; peer && peer_n > 0 && k < c->room.n; k++)
++            if (c->room.m[k].id != c->room.me) { snprintf(peer, (size_t)peer_n, "%s", c->room.m[k].online_id); break; }
++        break;
++    }
++    STATE_UNLOCK();
++    return r;
++}
++
+ /* ---------------------------------------------------------------------------
+  * Signaling
+  * -----------------------------------------------------------------------*/
+diff --git a/libs/network/sceNpMatching2.h b/libs/network/sceNpMatching2.h
+index ae115bb..650b5ae 100644
+--- a/libs/network/sceNpMatching2.h
++++ b/libs/network/sceNpMatching2.h
+@@ -94,6 +94,12 @@ s32 sceNpMatching2JoinLobby(u16 ctxId, u64 lobbyId, u32 opt, u32 reqId);
+ s32 sceNpMatching2LeaveLobby(u16 ctxId, u32 reqId);
+ s32 sceNpMatching2CreateRoom(u16 ctxId, u32 opt, u32 reqId);
+ 
++/* J-Stars patch 7924 (port). Not an SDK export.
++ * ps3_np_matching2_room: 0 no started context, 1 a started context outside a
++ * room, 2 in a room (its id, member count, slots, whether this game owns it,
++ * and the online name of the first other member, "" when alone). */
++int ps3_np_matching2_room(u64* room, int* members, int* max, int* is_owner, char* peer, int peer_n);
++
+ #ifdef __cplusplus
+ }
+ #endif

@@ -16,14 +16,25 @@
 //   JSP_ROLLBACK_ALLOW_DEBUG=1  test tooling only (WORKAROUND to replace): the handshake's debug-switch refusal is off (the two-instance test runs the auto-pilot route; both peers need the same fight
 //                             seed until the host's plan seed is applied to the game, see the doc). It also lets the test switches apply (jsp_net_debug_gate.h: JSP_NET_LINK,
 //                             JSP_AUDIO_TICKLOCK, JSP_NET_CRI_LOCK, JSP_NET_GUEST_CLOCK, JSP_NET_THREAD_REGS, JSP_ROLLBACK_LIMITED_SAVING, JSP_ROLLBACK_START); without it they are ignored
+//   JSP_ROLLBACK_LOBBY=1      ENHANCEMENT (EXPERIMENTAL lobby, default off): with JSP_ROLLBACK=1 and NO role key, the lobby start: everything is installed and no
+//                             session opens until jsp_net_lobby_open (jsp_net_lobby.h; no menu calls it yet). It may run next to the game's own online, whose
+//                             Online Battle rooms the room-kind observer watches and logs (jsp_net_room_kind.h, toolkit patch 7924; JSP_ROLLBACK_RANKED_DETECT=0:
+//                             no observer). From jamesdwise45-spec's community build.
 // Flow: settings handshake on a pump thread (starts at once; survives scene loads) -> Started -> at the first fight tick the session starts: GekkoNet session,
 // stepper (frame base = that tick), snapshot ring as save/load (jsp_snapshot_ext_*), canonical pad table, handover() of the handshake on both sides.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "jsp_net_lobby.h"   // ENHANCEMENT (lobby): jsp_net_lobby_open / close at runtime
 
 #ifndef JSP_ROLLBACK_BUILD
+extern "C" int jsp_net_lobby_open(const JspLobbyCfg*) { return 0; }
+extern "C" void jsp_net_lobby_close(void) {}
+extern "C" const char* jsp_net_lobby_reason(void) { return "this build has no rollback netcode"; }
+extern "C" int jsp_net_lobby_phase(void) { return 0; }
+extern "C" int jsp_net_boot_lobby(void) { return 0; }
+extern "C" int jsp_net_room_kind(unsigned long long) { return 0; }
 extern "C" void jsp_net_game_install(void) {}
 extern "C" void jsp_net_env_part(int) {}
 extern "C" int jsp_net_notice(char*, int, char*, int) { return 0; }
@@ -55,6 +66,7 @@ extern "C" unsigned jsp_net_notice_gen(void) { return 0; }
 #include "jsp_net_glue.h"
 #include "jsp_net_team_rule.h"    // FIX (review of PR 248): rollback matches are 2 vs 2 only (3 vs 3 refused at the start)
 #include "jsp_net_debug_gate.h"   // FIX (review of PR 248): the test switches apply only with JSP_ROLLBACK_ALLOW_DEBUG=1
+#include "jsp_net_room_kind.h"    // ENHANCEMENT (lobby): the room-kind observer's pure part
 extern uint8_t* vm_base;   // the guest address space (DIAGNOSTIC page_dump)
 // The per-tick log lines ([net] commit / rollback to tick) cost an unbuffered write each in the hot path: off unless JSP_NET_TICK_LOG=1 (the two-copy test
 // compares them, build/bench/iterate.py turns it on). JSP_NET_CLOCK_DIAG=1: count which threads read the guest clock (printed at the end of a match).
@@ -144,6 +156,9 @@ void note_off(jpno::Refusal r) { g_refusal_src.store(jsp_online_source()); g_ref
 // ENHANCEMENT (display only, default on): the re-psn rendezvous on the same notice (waiting for the other player, refreshed every 10 s; why the two games
 // did not meet). Written by the pump thread (RePsnRendezvous::on_progress, the failure), read by jsp_net_notice; the generation tells the menu to re-read it.
 RendezvousNotice g_rdv;
+// ENHANCEMENT (lobby): the start decision's lobby outcome (JSP_ROLLBACK=1 and JSP_ROLLBACK_LOBBY=1 with no role key): jsp_net_game_install installs the hooks and
+// opens no session; jsp_net_lobby_open opens one later. Constant-initialized, like g_refusal (decide_env may run from another translation unit's constructor).
+std::atomic<bool> g_boot_lobby{false};
 void decide_env()
 {
     // US only for now (jsp_region.h): the session's frame hooks, the fight tick hash and the snapshot ranges sit at US 1.00 addresses. An EU
@@ -158,15 +173,17 @@ void decide_env()
         std::fprintf(stderr, "[net] env decision: REFUSED\n[net] REFUSED: rollback netcode is " JSP_NOT_THIS_DISC "\n");
         return;
     }
-    std::string why; jpno::Refusal code = jpno::Refusal::None;
+    std::string why; jpno::Refusal code = jpno::Refusal::None; bool lobby = false;
     const jpno::Boot r = jpno::resolve_env([](const char* k) { return std::getenv(k); },
                                            [](const char* k, const char* v) { _putenv_s(k, v ? v : ""); },   // "" removes the variable on Windows
-                                           &g_own_env, &why, &code);
+                                           &g_own_env, &why, &code, &lobby);
     if (r == jpno::Boot::Refused) note_off(code);
+    g_boot_lobby.store(r == jpno::Boot::Go && lobby);
     std::fprintf(stderr, "[net] env decision: %s (static constructors arrived: %s first, %s last)\n",
                  r == jpno::Boot::Go ? "rollback start" : r == jpno::Boot::Refused ? "REFUSED" : "rollback not requested",
                  g_rv.order[0] == 1 ? "EnvInit" : "online boot", g_rv.order[1] == 1 ? "EnvInit" : "online boot");
     if (r == jpno::Boot::Refused) std::fprintf(stderr, "[net] REFUSED: %s\n", why.c_str());
+    if (g_boot_lobby.load()) std::fprintf(stderr, "[net] rollback lobby: no role key at start (JSP_ROLLBACK_LOBBY=1); a session is opened at runtime (jsp_net_lobby_open)\n");
 }
 struct EnvInit { EnvInit() { g_rv.arrive(1, decide_env); } } g_env_init;
 
@@ -1418,11 +1435,90 @@ extern "C" int32_t jsp_net_vblank_counter(void)
     return (p >= 0x10000u && p < 0xC0000000u) ? (int32_t)vm_read32(p) : -1;
 }
 struct MainStage { MainStage() { g_jsp_main_stage = 1; } ~MainStage() { g_jsp_main_stage = 0; } };   // 1 = in the boundary; 0 = back in guest code
+
+// ---- ENHANCEMENT (lobby, EXPERIMENTAL: the room-kind observer, jsp_net_room_kind.h) ------------------------------------------------------------------------------
+// The kind of the game's own Online Battle room (Friendly or Rank Match) from the scene that drives the game's matching: an indirect-call observer stamps the
+// scenes' updates, native_poll reads the room the game is in (toolkit patch 7924) and logs, per room, each new kind and each new target seen in it. Installed
+// only in the lobby start (g_boot_lobby) and not with JSP_ROLLBACK_RANKED_DETECT=0. Log only: nothing acts on the kind in this build (a later slice opens a
+// rollback link for a Friendly room). Main thread except rk_icall (guest threads: relaxed atomics).
+extern "C" int (*g_ppu_icall_hook)(uint32_t target, uint64_t* gpr);   // the runtime's indirect-call observer (patch 0500); rk_icall chains to the one set before it
+extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);   // toolkit patch 7924; any thread
+struct RoomKindObs {
+    jrk::Detect detect = jrk::Detect::Off;   // JSP_ROLLBACK_RANKED_DETECT: absent = Log, 1 = Act, 0 = Off (Off until rk_install ran)
+    jrk::Targets tg;            // read-only once installed
+    jrk::RoomKind rk;           // the kind of the native room this game is in (sticky Friendly)
+    uint8_t ev_said = 0;        // the evidence bits already logged for rk.room
+    uint64_t next_poll = 0;     // native_poll runs every 100 ms
+} g_rk;
+std::atomic<uint64_t> g_rk_ranked_ms{0}, g_rk_friendly_ms{0};
+std::atomic<uint8_t> g_rk_ev{0};            // evidence bits since the last native_poll
+int (*g_rk_prev_icall)(uint32_t, uint64_t*) = nullptr;
+int rk_icall(uint32_t t, uint64_t* gpr)
+{
+    if (const uint8_t e = jrk::evidence_of(g_rk.tg, t)) {   // a 0 target never matches (NULL indirect calls)
+        const uint64_t now = GetTickCount64();
+        if (jrk::ev_friendly(e)) g_rk_friendly_ms.store(now, std::memory_order_relaxed);
+        if (jrk::ev_ranked(e)) g_rk_ranked_ms.store(now, std::memory_order_relaxed);
+        if ((g_rk_ev.load(std::memory_order_relaxed) & e) != e) g_rk_ev.fetch_or(e, std::memory_order_relaxed);
+    }
+    return g_rk_prev_icall ? g_rk_prev_icall(t, gpr) : 0;
+}
+void rk_install()
+{
+    char b[96] = {};
+    const jrk::Detect d = jrk::detect_mode(jsp_setting_get(jrk::kKeyDetect, b, sizeof b) ? b : nullptr);
+    b[0] = 0;
+    if (jsp_setting_get(jrk::kKeyTargets, b, sizeof b) && b[0] && !jrk::parse_targets(b, &g_rk.tg))
+        std::fprintf(stderr, "[net] room kind: %s='%s' not understood (\"r1,r2;f1,f2\", hex, nonzero): the default scene targets stay\n", jrk::kKeyTargets, b);
+    if (d != jrk::Detect::Off) { g_rk_prev_icall = g_ppu_icall_hook; g_ppu_icall_hook = rk_icall; g_rk.detect = d; }
+    std::fprintf(stderr, "[net] room kind: detection %s%s (scene targets ranked %X %X, friendly %X %X)\n", jrk::detect_text(g_rk.detect),
+                 g_rk.detect == jrk::Detect::Act ? "; nothing acts on it in this build yet" : "",
+                 g_rk.tg.ranked[0], g_rk.tg.ranked[1], g_rk.tg.friendly[0], g_rk.tg.friendly[1]);
+}
+// The kind of the room the game is in now (0 = none), as detected (a caller that acts applies jrk::effective). Logged per room: each new kind and each new
+// evidence target (ASSUMPTION, TODO-MAPPING: the sibling scene is the Rank Match one); a change never closes anything (jrk::on_kind_change).
+jrk::Kind rk_see(uint64_t room)
+{
+    if (g_rk.detect == jrk::Detect::Off) return jrk::Kind::Unknown;
+    const uint64_t rm = g_rk_ranked_ms.load(std::memory_order_relaxed), fm = g_rk_friendly_ms.load(std::memory_order_relaxed);
+    const uint8_t ev = g_rk_ev.exchange(0, std::memory_order_relaxed);
+    const uint64_t now = GetTickCount64();   // after the loads, so a stamp is never newer than `now` by a race (jrk::fresh also takes it as age 0)
+    const uint64_t prev_room = g_rk.rk.room;
+    const jrk::Kind before = prev_room == room ? g_rk.rk.kind : jrk::Kind::Unknown;
+    const bool changed = g_rk.rk.see(room, jrk::kind_now(now, rm, fm), room ? ev : 0);
+    if (prev_room != room) g_rk.ev_said = 0;
+    if (room && (changed || (g_rk.rk.ev & ~g_rk.ev_said))) {
+        g_rk.ev_said = g_rk.rk.ev;
+        const uint8_t e = g_rk.rk.ev;
+        const std::string was = changed && before != jrk::Kind::Unknown ? std::string(" (was ") + jrk::kind_text(before) + ")" : std::string();
+        const std::string ra = rm ? std::to_string(now >= rm ? now - rm : 0) + " ms ago" : std::string("never");
+        const std::string fa = fm ? std::to_string(now >= fm ? now - fm : 0) + " ms ago" : std::string("never");
+        std::fprintf(stderr, "[net] room kind: native room %llu: kind %s%s; scene targets seen in this room:%s%s%s%s%s (ranked scene %s, friendly scene %s)%s\n",
+                     (unsigned long long)room, jrk::kind_text(g_rk.rk.kind), was.c_str(),
+                     e & jrk::kEvF0 ? " 292090" : "", e & jrk::kEvF1 ? " 2915C8" : "", e & jrk::kEvR0 ? " 2A95B8" : "", e & jrk::kEvR1 ? " 2A8B70" : "", e ? "" : " none",
+                     ra.c_str(), fa.c_str(), g_rk.detect == jrk::Detect::Act ? "" : " [log only]");
+    }
+    return room ? g_rk.rk.kind : jrk::Kind::Unknown;
+}
+// ENHANCEMENT (lobby): the main-thread step of the boundary for the game's own rooms. In this build only the room-kind observer; the native-room pairing of a
+// later slice extends it. Lobby start only; every 100 ms.
+void native_poll()
+{
+    if (!g_boot_lobby.load(std::memory_order_relaxed) || g_rk.detect == jrk::Detect::Off) return;
+    const uint64_t now = GetTickCount64();
+    if (now < g_rk.next_poll) return;
+    g_rk.next_poll = now + 100;
+    uint64_t room = 0; int members = 0, max = 0, own = 0;
+    const int st = ps3_np_matching2_room(&room, &members, &max, &own, nullptr, 0);
+    rk_see(st == 2 ? room : 0);
+}
+
 void boundary(ppu_context* c)
 {
     g_toc.store((uint32_t)c->gpr[2], std::memory_order_relaxed);
     const MainStage stage_mark;
     { const uint32_t hc = g_hud_calls; if (hc != g_hud_last) { g_hud_last = hc; g_hud_idle = 0; } else if (g_hud_idle < 0x7FFFFFFFu) g_hud_idle++; }
+    if (!g.bench) native_poll();   // ENHANCEMENT (lobby): the room-kind observer (lobby start only); later slices may open or close a link here: the phase is read below
     JspTickState ts; jsp_fight_hash_get_state(&ts);
     g.ctx = c; g.done_now = ts.done;
     g_wp_tick.store(ts.done);
@@ -1655,9 +1751,10 @@ fn_t SceneTimer::orig;
 //   install_process_wide  once per process: the frame hooks, the F9 binding, the settings text hook, the badge switch (nothing per peer)
 //   conn_open / conn_close  per session: role, socket, re-psn client and room, rendezvous, link, handshake objects, pump thread; Phase Off <-> Handshake
 // The start-up role paths (LISTEN / JOIN, VIA=repsn + ROLE) call conn_open.
-struct Conn { bool host = true, repsn = false, relay = false; uint16_t port = 0; Endpoint join{}; };
+struct Conn { bool host = true, repsn = false, relay = false; uint16_t port = 0; Endpoint join{}; uint64_t room = 0; };   // room: re-psn join, 0 = the oldest
 uint32_t g_net_build = 0;     // build_id() with the mod set folded in (jsp_net_game_install)
-bool g_installed = false;     // install_process_wide ran: a rollback-capable process (not the bench)
+bool g_installed = false;     // install_process_wide ran: a rollback-capable process (not the bench), so jsp_net_lobby_open may run
+std::string g_lobby_why;      // jsp_net_lobby_reason (main thread)
 
 void install_process_wide()
 {
@@ -1705,7 +1802,7 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
     g.hub.reset(new MessageHub(g.mux));
     if (c.repsn) {
         g.rp.reset(new PsnrClientTransport(g.mux, rid));
-        RePsnRendezvous::Config rc; rc.host = c.host; rc.build = g.caps.build; rc.allow_relay = c.relay; rc.local_count = 1;
+        RePsnRendezvous::Config rc; rc.host = c.host; rc.join_room = c.host ? 0 : c.room; rc.build = g.caps.build; rc.allow_relay = c.relay; rc.local_count = 1;
         // TEST ONLY (JSP_ROLLBACK_FORCE_RELAY=1, gated by JSP_ROLLBACK_ALLOW_DEBUG=1 like the other test knobs): skip the direct try, use the relay at once
         if (env_on("JSP_ROLLBACK_ALLOW_DEBUG") && env_on("JSP_ROLLBACK_FORCE_RELAY")) {
             rc.force_relay = true;
@@ -1765,6 +1862,11 @@ void conn_close()
 
 // The Training readout (jsp_game.cpp) asks before it draws: 1 while the message line or a status badge is on the shared overlay layer.
 extern "C" int jsp_net_overlay_held(void) { return g_layer_held.load() ? 1 : 0; }
+// ENHANCEMENT (lobby): 1 = the lobby start (decide_env: JSP_ROLLBACK=1, JSP_ROLLBACK_LOBBY=1, no role key). Any thread.
+extern "C" int jsp_net_boot_lobby(void) { return g_boot_lobby.load() ? 1 : 0; }
+// ENHANCEMENT (lobby): the detected kind of that native room (0 unknown or another room, 1 Friendly, 2 Ranked; jrk::RoomKind, log-only mode too). Any thread:
+// a racy plain read of main-thread state, a stale value shows for one update at most.
+extern "C" int jsp_net_room_kind(unsigned long long room) { return room && g_rk.rk.room == room ? (int)g_rk.rk.kind : 0; }
 
 extern "C" int jsp_mods_net_build(uint32_t stock, uint32_t* out);   // jsp_mods.cpp: the build word with the mod set folded in; 0 = refused
 
@@ -1791,6 +1893,12 @@ extern "C" void jsp_net_game_install(void)
             return;
         }
     }
+    if (g_boot_lobby.load()) {   // ENHANCEMENT (lobby): rollback-capable, no session: the hooks only (Phase::Off); jsp_net_lobby_open opens a session at runtime
+        install_process_wide();
+        rk_install();   // the room-kind observer (log only; JSP_ROLLBACK_RANKED_DETECT=0 installs nothing)
+        std::fprintf(stderr, "[net] rollback lobby: build %08x, hooks installed, no session until the lobby opens one\n", net_build);
+        return;
+    }
     // The start-up role (play_settings.txt keys, validated before main() by jpno::resolve_env) -> conn_open.
     char b[96] = {};
     const bool have_listen = jsp_setting_get("JSP_ROLLBACK_LISTEN", b, sizeof b) && b[0];
@@ -1805,7 +1913,7 @@ extern "C" void jsp_net_game_install(void)
         c.relay = jsp_setting_get(jpno::kKeyRelay, relay, sizeof relay) && jpno::flag_on(relay);
         c.port = have_listen ? (uint16_t)std::atoi(b) : 0;   // a fixed UDP port is optional (firewalls); 0 = any
     } else {
-        if (have_listen == have_join) { std::fprintf(stderr, "[net] BUG: the start decision (jpno::resolve_env) let JSP_ROLLBACK=1 through without exactly one role key: off\n"); return; }   // unreachable: refused before main()
+        if (have_listen == have_join) { std::fprintf(stderr, "[net] BUG: the start decision (jpno::resolve_env) let JSP_ROLLBACK=1 through without exactly one role key: off\n"); return; }   // unreachable: a lobby or refused before main()
         c.host = have_listen;
         if (c.host) c.port = (uint16_t)std::atoi(b);
         else if (!parse_endpoint(j, c.join)) { std::fprintf(stderr, "[net] JSP_ROLLBACK_JOIN is not IP:PORT: off\n"); note_off(jpno::Refusal::BadJoin); return; }
@@ -1816,6 +1924,53 @@ extern "C" void jsp_net_game_install(void)
     std::fprintf(stderr, "[net] rollback opt-in: %s, build %08x, hooks installed\n", g.host ? "host" : "client", g.caps.build);
     std::fprintf(stderr, "[net] status badge: %s\n", g.badge_on ? "on" : "off");
 }
+
+// ---- ENHANCEMENT (lobby): the runtime API (jsp_net_lobby.h). Main thread only. ----------------------------------------------------------------------------------
+static_assert((int)Phase::Off == JSP_LOBBY_OFF && (int)Phase::Handshake == JSP_LOBBY_HANDSHAKE && (int)Phase::Armed == JSP_LOBBY_ARMED
+              && (int)Phase::Running == JSP_LOBBY_RUNNING && (int)Phase::Ended == JSP_LOBBY_ENDED, "jsp_net_lobby_phase returns the Phase");
+extern "C" int jsp_net_lobby_open(const JspLobbyCfg* cfg)
+{
+    auto refuse = [](const std::string& w) { g_lobby_why = w; std::fprintf(stderr, "[net] lobby open refused: %s\n", w.c_str()); return 0; };
+    if (!g_installed) return refuse(g.bench ? "the rollback bench is running (JSP_ROLLBACK_BENCH)" : "rollback is not on in this session (JSP_ROLLBACK=1 at start, not refused)");
+    if (!cfg) return refuse("no configuration");
+    const Phase ph = g.phase.load();
+    if (ph == Phase::Handshake || ph == Phase::Armed || ph == Phase::Running) return refuse("a session is already open: close it first");
+    if ((cfg->role != JSP_LOBBY_HOST && cfg->role != JSP_LOBBY_JOIN) || (cfg->via != JSP_LOBBY_DIRECT && cfg->via != JSP_LOBBY_REPSN)) return refuse("unknown role or connection");
+    Conn c; c.host = cfg->role == JSP_LOBBY_HOST; c.repsn = cfg->via == JSP_LOBBY_REPSN; c.relay = cfg->allow_relay != 0; c.port = cfg->port;
+    if (!c.repsn) {
+        if (c.host && !c.port) return refuse("the host needs a UDP port from 1 to 65535");
+        if (!c.host && (!cfg->join || !jpno::valid_join(cfg->join) || !parse_endpoint(cfg->join, c.join))) return refuse("the host address is IP:port, for example 192.0.2.10:36200");
+    } else if (!c.host) c.room = cfg->room;
+    // ENHANCEMENT (mods, D40): a gameplay archive copy opened since start that differs: no new session (the pump checks it again before the Hello)
+    if (const char* w = jmods::rollback_gate(jsp_mods_copy_mismatch() != 0)) return refuse(std::string("rollback refused: ") + w);
+    if (ph == Phase::Ended || g.mux.is_open()) conn_close();   // an ended match's link (or a start-up one) is replaced
+    reset_match();   // includes the fight hash reset: the session arms on the NEXT fight's anchor (see the contract in jsp_net_lobby.h)
+    std::string why; jpno::Refusal code = jpno::Refusal::None;
+    if (!conn_open(c, &why, &code)) { conn_close(); return refuse(why); }
+    g_lobby_why.clear();
+    std::fprintf(stderr, "[net] lobby open: %s over %s, build %08x\n", g.host ? "host" : "client", c.repsn ? "re-psn" : "direct IP", g.caps.build);
+    return 1;
+}
+
+extern "C" void jsp_net_lobby_close(void)
+{
+    const Phase ph = g.phase.load();
+    if (ph == Phase::Off && !g.mux.is_open() && !g.ended_ms) return;
+    if (g.bench) return;   // the bench has no connection; it ends with F9
+    if (ph == Phase::Running) { g.sess.abort("left the lobby"); end_with("Left the lobby", true); }   // the peer is told by the session's disconnect
+    else if (ph == Phase::Handshake || ph == Phase::Armed) {
+        {   // the peer is told by a handshake Cancel (host) or leave (client); before the plan exists there is nobody to tell (the re-psn room is left by conn_close)
+            std::lock_guard<std::mutex> lk(g.pump.mutex());
+            if (g.plan_ready) { if (g.host && g.mh) g.mh->cancel(); else if (!g.host && g.mc) g.mc->leave(); }
+        }
+        if (g.plan_ready) Sleep(100);   // ASSUMPTION: one pump pass (10 ms) and a retransmit chance are enough for that message to leave before the socket closes
+    }
+    log("lobby closed", "");
+    conn_close();
+}
+
+extern "C" const char* jsp_net_lobby_reason(void) { return g_lobby_why.c_str(); }
+extern "C" int jsp_net_lobby_phase(void) { return (int)g.phase.load(); }
 
 // Called by jsp_online.cpp's boot when the online files and --psnr have been applied; EnvInit reports through the same rendezvous.
 extern "C" void jsp_net_env_part(int part) { g_rv.arrive(part, decide_env); }
