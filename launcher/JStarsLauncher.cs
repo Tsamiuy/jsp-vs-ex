@@ -544,7 +544,7 @@ namespace JStarsLauncher
         CheckBox hdTexBox;
         Label hdTexStatus;
         LinkLabel hdTexLink;
-        // The HD texture pack is hosted as release assets of this repo (volumes under 2 GB each, plus a .sha256 per volume), on one
+        // The HD texture pack is hosted as release assets of this repo (volumes under 2 GB each, plus one SHA256SUMS file), on one
         // release of its own that every version of the game links to. The one place for its address.
         const string HdPackRepo = "Tsamiuy/jsp-vs-ex";
         const string HdPackTag = "hd-texture-pack";

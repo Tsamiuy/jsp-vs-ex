@@ -3,7 +3,7 @@
  * (installer/launcher/launcher.c: `jsp-launcher.exe --hdtex-status`) and by the host test installer/tools/hdpak_test.cpp.
  * The builder is tools/hdtex/build_pack.py; the design is the HD textures plan, section 4.
  *
- * Files: <install>\hdtex\<name>.pak.000 .. .pak.NNN (volumes, each at most 2 GB) and <name>.sha256 (download check only).
+ * Files: <install>\hdtex\<name>.pak.000 .. .pak.NNN (volumes, each at most 2 GB) and, beside them in the release, one SHA256SUMS file (download check only, never read here).
  *
  * Crypto: SHA-256, HMAC-SHA256 and AES-256-GCM from Windows CNG (bcrypt.dll, loaded at run time; Wine/Proton implement the same
  * calls), HKDF-SHA256 (RFC 5869) built on that HMAC. No crypto primitive is implemented here. Without bcrypt.dll or GCM the pack
