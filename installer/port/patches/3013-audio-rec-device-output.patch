@@ -1,0 +1,174 @@
+Patch 3013: AUDIO_REC=<new file> records attempted WASAPI submissions (off by default).
+
+Raw 48 kHz f32le stereo in the WASAPI client stream format (ffmpeg -f f32le -ar 48000 -ac 2 -i <file> out.wav).
+The recorder queues the PCM copied after GetBuffer succeeds, including submissions whose ReleaseBuffer fails.
+The capture contains the samples before PS3_MUTE silences the device buffer.
+
+After ReleaseBuffer the mix thread enqueues frames into a fixed-size ring. A separate writer creates the file
+on the first enqueue and reports open, write and close errors. An existing file is left intact.
+A full ring drops new submissions. The exit callback waits up to 250 ms for the writer to drain and close.
+The writer can report pending frames, including any unconfirmed in-flight write, if it resumes before process teardown.
+The wake event stays valid for the process lifetime so late enqueues and the writer can still use it.
+An empty or unset AUDIO_REC disables recording.
+
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -489,6 +489,139 @@ static void wasapi_poll_default(void)
+     dev->lpVtbl->Release(dev);
+ }
+ 
++/* J-Stars patch 3013: one mix producer and one file writer for the process.
++ * Closing the queue and claiming the thread handle at exit are atomic, even
++ * if startup, a submission, file I/O or diagnostics are stalled. */
++#define AUDIO_REC_FRAMES 32768u
++#define AUDIO_REC_STOP_MS 250u
++#define AUDIO_REC_CLOSED (1u << 31)
++#define AUDIO_REC_COUNT (AUDIO_REC_CLOSED - 1)
++static float s_rec_pcm[AUDIO_REC_FRAMES * 2];
++static unsigned s_rec_read, s_rec_written;
++static unsigned long long s_rec_dropped;
++static unsigned s_rec_abandoned;   /* pending frames at timeout plus one; zero if the writer can drain */
++static HANDLE s_rec_wake, s_rec_thread;
++static SRWLOCK s_rec_submit_lock = SRWLOCK_INIT;
++
++static unsigned __stdcall audio_rec_writer(void* arg)
++{
++    char* path = (char*)arg;
++    HANDLE file = INVALID_HANDLE_VALUE;
++    unsigned read = 0;
++    DWORD open_error = 0, write_error = 0, close_error = 0, bytes = 0, written_bytes = 0;
++    int write_failed = 0;
++    while (!__atomic_load_n(&s_rec_abandoned, __ATOMIC_ACQUIRE)) {
++        const unsigned published = __atomic_load_n(&s_rec_written, __ATOMIC_ACQUIRE);
++        unsigned frames = (published - read) & AUDIO_REC_COUNT;
++        if (!frames) {
++            if (published & AUDIO_REC_CLOSED) break;
++            WaitForSingleObject(s_rec_wake, INFINITE);
++            continue;
++        }
++        if (file == INVALID_HANDLE_VALUE) {
++            file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
++            if (file == INVALID_HANDLE_VALUE) { open_error = GetLastError(); break; }
++            if (__atomic_load_n(&s_rec_abandoned, __ATOMIC_ACQUIRE)) break;
++        }
++
++        const unsigned start = read % AUDIO_REC_FRAMES;
++        if (frames > AUDIO_REC_FRAMES - start) frames = AUDIO_REC_FRAMES - start;
++        const DWORD frame_bytes = 2 * sizeof(float);
++        bytes = frames * frame_bytes;
++        written_bytes = 0;
++        const BOOL ok = WriteFile(file, s_rec_pcm + start * 2, bytes, &written_bytes, NULL);
++        read = (read + written_bytes / frame_bytes) & AUDIO_REC_COUNT;
++        __atomic_store_n(&s_rec_read, read, __ATOMIC_RELEASE);
++        if (!ok || written_bytes != bytes) {
++            write_failed = 1;
++            write_error = ok ? 0 : GetLastError();
++            break;
++        }
++    }
++    const unsigned pending = (__atomic_fetch_or(&s_rec_written, AUDIO_REC_CLOSED, __ATOMIC_ACQ_REL) - read) & AUDIO_REC_COUNT;
++    if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) close_error = GetLastError();
++    free(path);
++
++    /* Diagnostics can block on stderr. Keep them on the writer, after the file
++     * closes, so a stalled diagnostic cannot extend the exit callback. */
++    if (open_error) fprintf(stderr, "[audio-rec] could not create recording (a new file is required, error %lu)\n", (unsigned long)open_error);
++    if (write_failed) fprintf(stderr, "[audio-rec] write failed (%lu/%lu bytes, error %lu), recording stopped\n",
++                              (unsigned long)written_bytes, (unsigned long)bytes, (unsigned long)write_error);
++    if (close_error) fprintf(stderr, "[audio-rec] could not close recording (error %lu)\n", (unsigned long)close_error);
++    const unsigned abandoned = __atomic_load_n(&s_rec_abandoned, __ATOMIC_ACQUIRE);
++    if (abandoned > 1) fprintf(stderr, "[audio-rec] writer did not finish at exit, up to %u pending frames abandoned\n", abandoned - 1);
++    else if (pending) fprintf(stderr, "[audio-rec] discarded %u unwritten frames\n", pending);
++    const unsigned long long dropped = __atomic_load_n(&s_rec_dropped, __ATOMIC_RELAXED);
++    if (dropped) fprintf(stderr, "[audio-rec] queue full, dropped %llu frames\n", dropped);
++    return 0;
++}
++
++static void audio_rec_stop(void)
++{
++    const unsigned written = __atomic_fetch_or(&s_rec_written, AUDIO_REC_CLOSED, __ATOMIC_ACQ_REL);
++    const HANDLE thread = __atomic_exchange_n(&s_rec_thread, INVALID_HANDLE_VALUE, __ATOMIC_ACQ_REL);
++    if (thread && thread != INVALID_HANDLE_VALUE) {
++        SetEvent(s_rec_wake);
++        if (WaitForSingleObject(thread, AUDIO_REC_STOP_MS) != WAIT_OBJECT_0) {
++            const unsigned pending = (written - __atomic_load_n(&s_rec_read, __ATOMIC_ACQUIRE)) & AUDIO_REC_COUNT;
++            __atomic_store_n(&s_rec_abandoned, pending + 1, __ATOMIC_RELEASE);
++        }
++        CloseHandle(thread);
++    }
++}
++
++static void audio_rec_start(void)
++{
++    static int tried;
++    if (__atomic_exchange_n(&tried, 1, __ATOMIC_RELAXED)) return;
++    const char* path = getenv("AUDIO_REC");
++    if (!path || !*path) return;
++
++    char* copy = _strdup(path);
++    if (copy && atexit(audio_rec_stop) == 0) {
++        s_rec_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
++        if (s_rec_wake) {
++            const HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, audio_rec_writer, copy, 0, NULL);
++            if (thread) {
++                HANDLE expected = NULL;
++                if (!__atomic_compare_exchange_n(&s_rec_thread, &expected, thread, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                    /* Exit won before the handle was published. The writer
++                     * observes the closed queue and owns the path. */
++                    SetEvent(s_rec_wake);
++                    CloseHandle(thread);
++                }
++                /* One wake event per process. Keep it valid even if a
++                 * submission or the writer returns late during exit. */
++                return;
++            }
++            CloseHandle(s_rec_wake);
++        }
++    }
++    free(copy);
++    fprintf(stderr, "[audio-rec] could not start writer\n");
++}
++
++static void audio_rec_submit(const float* samples, unsigned frames)
++{
++    const HANDLE thread = __atomic_load_n(&s_rec_thread, __ATOMIC_ACQUIRE);
++    if (!thread || thread == INVALID_HANDLE_VALUE || !TryAcquireSRWLockExclusive(&s_rec_submit_lock)) return;
++    unsigned written = __atomic_load_n(&s_rec_written, __ATOMIC_ACQUIRE);
++    if (!(written & AUDIO_REC_CLOSED)) {
++        const unsigned read = __atomic_load_n(&s_rec_read, __ATOMIC_ACQUIRE);
++        if (frames <= AUDIO_REC_FRAMES - ((written - read) & AUDIO_REC_COUNT)) {
++            const unsigned start = written % AUDIO_REC_FRAMES;
++            const unsigned first = frames < AUDIO_REC_FRAMES - start ? frames : AUDIO_REC_FRAMES - start;
++            memcpy(s_rec_pcm + start * 2, samples, first * 2 * sizeof(float));
++            if (first < frames) memcpy(s_rec_pcm, samples + first * 2, (frames - first) * 2 * sizeof(float));
++            const unsigned next = (written + frames) & AUDIO_REC_COUNT;
++            if (__atomic_compare_exchange_n(&s_rec_written, &written, next, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) SetEvent(s_rec_wake);
++        } else {
++            __atomic_fetch_add(&s_rec_dropped, frames, __ATOMIC_RELAXED);
++        }
++    }
++    ReleaseSRWLockExclusive(&s_rec_submit_lock);
++}
++
+ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+ {
+     if (!s_wasapi_render) return;
+@@ -516,6 +649,7 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+         memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
+         hr = s_wasapi_render->lpVtbl->ReleaseBuffer(s_wasapi_render, num_samples,
+                                                mute ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
++        audio_rec_submit(stereo_samples, num_samples);
+         if (ps3r_wasapi_hr_is_device_gone((uint32_t)hr)) wasapi_mark_lost(hr, "ReleaseBuffer");
+     } else if (FAILED(hr) && ps3r_wasapi_hr_is_device_gone((uint32_t)hr)) {
+         wasapi_mark_lost(hr, "GetBuffer");
+@@ -954,6 +1088,9 @@ static int audio_start_mix_thread(void)
+ {
+     s_mix_thread_running = 1;
+ 
++#if AUDIO_BACKEND_WASAPI
++    audio_rec_start();
++#endif
+ #ifdef _WIN32
+     s_mix_thread = (HANDLE)_beginthreadex(NULL, 0, audio_mix_thread_func,
+                                            NULL, 0, NULL);

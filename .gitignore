@@ -212,6 +212,8 @@ __pycache__/
 !/installer/tools/hdtex_texpack_test.sh
 !/installer/tools/fiber_stale_test.sh
 !/installer/tools/audio_lock_test.sh
+!/installer/tools/audio_rec_test.sh
+!/installer/tools/audio_rec_test.c
 !/installer/tools/online_settings_test.cpp
 !/installer/tools/online_settings_test.sh
 !/installer/tools/port_menu_test.cpp

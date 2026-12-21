@@ -89,6 +89,8 @@ windows | installer/tools/np_nat_test.sh {toolkit} {scratch}
 windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
 # toolkit patches 3005 and 3007-3012: the tick-locked audio path is the WASAPI mix thread, so its race test is a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
+# toolkit patch 3013 (AUDIO_REC): the recorder block of the exported cellAudio.c built into audio_rec_test.c, a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/audio_rec_test.sh {toolkit} {scratch}
 # toolkit patch 7995 (HD texture dump/replacement): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
 posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
@@ -116,6 +118,7 @@ all     | installer/tools/refresh_match_test.py
 windows | installer/tools/hdpak_test.sh {scratch} {launcher}
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
+exclude | installer/tools/audio_rec_test.c | compiled and run by audio_rec_test.sh
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
 exclude | installer/tools/port_menu_test.cpp | compiled and run by port_menu_test.sh
 exclude | installer/tools/net_online_test.cpp | compiled and run by net_online_test.sh
