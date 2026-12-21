@@ -385,7 +385,7 @@ float g_yn_hole_at[2] = { 0, 0 };    /* pad thread: the frame's left and top (cl
  * from that frame on (g_yn_show 0). No frame within 120 ms: the pad thread goes on by itself. g_yn_mu: the layer's whole drawing with
  * its say (pad thread) and the render thread's clearing and filling never cross. */
 volatile int g_yn_show = 0; volatile float g_yn_show_at[2] = { 0, 0 }; volatile int g_yn_cut[4] = { 0, 0, 0, 0 };
-std::mutex g_yn_mu;
+std::mutex& g_yn_mu = *new std::mutex;   /* FIX (review): never destroyed (as PaintShared below): the render thread may still take it in a HUD draw while exit() runs */
 unsigned long long g_yn_close_at = 0;   /* when the closing was asked (g_yn_show 3) */
 volatile unsigned g_layer_gen = 0;   /* the layer's edit count after our last drawing */
 unsigned long long g_yn_closing = 0; /* pad thread: when No was pressed in the box (the place is closed at once; 0: not) */
@@ -680,7 +680,9 @@ void paint_worker()
  * then the guide strip. `part` 1: only the flame's rectangle is drawn again (jsp_overlay_begin_rect: the other sprites are cut to it), for
  * the flame's next picture; 2: only the selector's, for the next strength of its breath; 3: only `rect` (layer pixels; the caller holds
  * g_yn_mu): the Yes / No box's room filled again. */
-std::shared_ptr<const Ready> g_layer_ready;   /* the pictures of the layer's last whole drawing (g_yn_mu) */
+/* the pictures of the layer's last whole drawing (g_yn_mu). FIX (review): never destroyed (as PaintShared above): the render thread
+ * (yn_fill) may still blit them while exit() runs, and a destroyed one would free the pictures under that blit */
+std::shared_ptr<const Ready>& g_layer_ready = *new std::shared_ptr<const Ready>;
 bool compose_a(const std::shared_ptr<const Ready>& rp, int flame, int sel, int part, const int* rect = nullptr)
 {
     const Ready& r = *rp; const jptskin::FrameA& F = *r.fa; const int K = F.px;
