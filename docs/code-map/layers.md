@@ -146,6 +146,7 @@ Save, unlock, roster
 |---|---|
 | `jsp_unlock.cpp` | Opt-in `JSP_UNLOCK_ALL`: edits the in-memory save; wraps the save-update function `0x0014E898` (`:155-163`) |
 | `jsp_roster.cpp` | Opt-in roster mod: adds fighters on character select (`:165-201`) |
+| `feat_skip_logos.cpp`, `jsp_skip_logos.h` | Opt-in `SKIP_LOGOS`: the boot logo list without the four company logos (the copyright notice stays); wraps the list builder `0x00143A84` |
 | `main.cpp:680-698` | `PS3_GAMEDATA_ROOT` (default `<hdd0>_gamedata`) and the `/dev_hdd0`, `/dev_flash` mappings |
 
 Menus and settings
@@ -178,7 +179,7 @@ Training, Quick Select and Ghost Training (offline only: each returns in an onli
 
 | File | Purpose |
 |---|---|
-| `feat_training_menu.cpp` | The two-window Training pause menu (on by default, `TRAIN_MENU=0` the old pause menu): categories, rows, the Skill table and Yes / No box over the right window |
+| `feat_training_menu.cpp` | The two-window Training pause menu (off unless `REMASTER_MENUS=1`, the "Remastered menus" box; off or `TRAIN_MENU=0`: the game's own pause menu with its Training settings row): categories, rows, the Skill table and Yes / No box over the right window |
 | `feat_training_opts.cpp` | Training options (on by default, `TRAIN_OPTS=0` off): Infinite Support, Infinite Victory Burst, CPU options, position resets, no fighter intros (`TRAIN_NOINTRO`) |
 | `feat_training_swap.cpp` | Quick Select (on by default, `TRAIN_SWAP=0` hidden): new fighters, Supports and stage, and the new fight without Character Select |
 | `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, the Workshop), the match rules |
@@ -293,13 +294,14 @@ the GCM default command buffer HLE (`:709`), `ppu_sysprx_register`, `ppu_fs_regi
 | 5 | `jsp_register_autopilot_overrides` | `jsp_autopilot.cpp:193` | icall hook and pad filter, only with `AUTO_FIGHT` / `AUTO_MENU` |
 | 6 | `jsp_register_game_overrides` | `jsp_game.cpp:4553` | `g_spu_put_hook_img`, `g_tex_patch_hook`, `g_ppu_icall_hook`, `g_rsx_*`, `g_cellpad_*`, `g_pad_*` |
 | 7 | `jsp_register_unlock_overrides` | `jsp_unlock.cpp:155` | wraps `0x0014E898` (opt-in) |
-| 8 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
-| 9 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
-| 10 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
-| 11 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
-| 12 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
+| 8 | `jsp_register_skip_logos_overrides` | `feat_skip_logos.cpp:96` | wraps `0x00143A84` (opt-in) |
+| 9 | `jsp_register_roster_overrides` | `jsp_roster.cpp:165` | roster mod only |
+| 10 | `jsp_register_port_menu_overrides` | `jsp_port_menu.cpp:754` | wraps `0x001E0830`, `0x001E7238`; chained pad filter; label mask; `g_port_menu_six_rows = 1` |
+| 11 | `jsp_rollback_register_overrides` | `jsp_rollback.cpp:49`, `jsp_fight_hash.cpp:557` | `cellRtcGetCurrentTick` HLE, scene hook `0x0014EA68`, pad filter only with `JSP_PAD_TICKS` (`jsp_fight_hash.cpp:580-581`), snapshot init (rollback only) |
+| 12 | `jsp_rollback_after_table` (from `main.cpp:707`) | `jsp_rollback.cpp:41-46` | stepper (`g_cellpad_canon_hook`) and the 4 frame hooks of `jsp_net_game_install` (rollback only) |
+| 13 | `main.cpp:709` | | `cellGcmSetDefaultCommandBuffer` HLE, after `ppu_hle_init` |
 
-Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:45`).
+Registration before `ppu_hle_init` wins over the runtime's own handlers (`stubs.cpp:46`).
 
 Lift-time hooks, baked into L5 by `step_lift`:
 

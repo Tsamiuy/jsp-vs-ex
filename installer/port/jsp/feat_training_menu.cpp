@@ -1,4 +1,8 @@
-/* The two-window Training pause menu (in the style of a fighting game's practice mode menu). On by default; TRAIN_MENU=0: the old pause menu with its Training settings row.
+/* The two-window Training pause menu (in the style of a fighting game's practice mode menu). Part of the "Remastered menus" switch
+ * (REMASTER_MENUS=1, off by default: the restyled menus are an opt-in; the settings window's Display tab and
+ * the Port Settings Display page): off, Training keeps the game's own pause menu with its Training settings row (jsp_game.cpp pause_open),
+ * as with TRAIN_MENU=0 (developer switch) or a disc copy whose art could not be read. The Ghost category, its Workshop, Quick Select and
+ * the Skill table in the right window are pages of this menu, so they are there only with the switch on.
  * Does nothing in a rollback run (jsp_tr_session): Training stays offline only.
  *
  * Start in a Training fight opens the game's own pause menu as before (that is what pauses the fight), but it is not
@@ -45,6 +49,7 @@
 #include "jsp_train_skin.h"   // before windows.h (std::min / std::max)
 #include "jsp_ghost_gt.h"     // GT1: jgt::Panel (the ghost screens' data) and the explainer text
 #include "jsp_ghost_ui.h"     // creative control (lane 5): jgw::Model, the Ghost Workshop
+#include "jsp_settings.h"     // jps::remaster_menus_on / train_menu_runs (the "Remastered menus" gate, host-tested in settings_test)
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -230,7 +235,9 @@ extern "C" int jsp_train_readout_blit(const char* l1, const char* l2)
 
 namespace {
 int envi(const char* k, int d) { const char* e = std::getenv(k); return e && *e ? std::atoi(e) : d; }
-bool enabled() { static const bool v = envi("TRAIN_MENU", 1) != 0; return v; }
+/* REMASTER_MENUS=1: the "Remastered menus" switch (jsp_settings.h); read once, so a change applies at the next start */
+bool remaster_on() { static const bool v = jps::remaster_menus_on(std::getenv("REMASTER_MENUS")); return v; }
+bool enabled() { static const bool v = envi("TRAIN_MENU", 1) != 0 && remaster_on(); return v; }
 bool logon() { static const bool v = envi("TRAIN_MENU_LOG", 0) == 1; return v; }
 bool layer_free() { return !(jsp_port_menu_overlay_held && jsp_port_menu_overlay_held()) && !(jsp_net_overlay_held && jsp_net_overlay_held()); }
 
@@ -1062,13 +1069,19 @@ jgw::Key ws_key(uint16_t pressed)
 }
 }
 
-/* 1: the two-window menu replaces the pause menu's Training settings row. 0 in a rollback run (the game's pause menu keeps its own Training
- * settings row), with TRAIN_MENU=0, and when the player's disc copy did not give every piece of the game's art (never a drawn stand-in). */
+/* 1: the two-window menu replaces the pause menu's Training settings row. 0 with the "Remastered menus" switch off (the default), in a
+ * rollback run (the game's pause menu keeps its own Training settings row), with TRAIN_MENU=0, and when the player's disc copy did not give
+ * every piece of the game's art (never a drawn stand-in). The rule is jps::train_menu_runs (host-tested). */
 int train_menu_on(void)
 {
-    if (!enabled() || jsp_tr_session()) return 0;
+    if (!remaster_on()) {
+        static std::atomic<bool> said{ false };
+        if (!said.exchange(true)) { std::printf("[trainmenu] Remastered menus off (REMASTER_MENUS=1 turns them on): the game's own Training pause menu\n"); std::fflush(stdout); }
+        return 0;
+    }
+    if (!jps::train_menu_runs(true, enabled(), jsp_tr_session() != 0, 0)) return 0;
     jsp_train_art_start();
-    return g_tm_art.load(std::memory_order_acquire) == 3 ? 0 : 1;
+    return jps::train_menu_runs(true, true, false, g_tm_art.load(std::memory_order_acquire)) ? 1 : 0;
 }
 
 /* render thread: is this HUD draw the game's pause panel? (720p: x 432..848, y 192..528; the box is in -1..1, y up)
@@ -1286,7 +1299,10 @@ extern "C" void train_menu_quiet_yes(void)
 /* jsp_game.cpp game_pad_filter, before everything else of Training: 1 = the pad read is ours */
 int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
-    if (!enabled()) return 0;
+    /* the menu off ("Remastered menus" off, the default, or TRAIN_MENU=0): the pad is the game's. The game's art is still read for the
+     * Training key line, its messages and the readout (jsp_train_keyline_blit and the others above), which do not depend on the switch;
+     * the main menu's first frame starts it too, unless the two-page Main Menu is off. */
+    if (!enabled()) { if (jsp_tr_active() && !jsp_tr_session()) jsp_train_art_start(); return 0; }
     /* an online session or a re-run tick: the menu does nothing (it presses buttons for the game from the host's clock);
      * windows that are up go, the pad is the game's */
     if (jsp_tr_session()) { if (port == 0 && (g_shown || g_cover)) { hide_windows("an online session"); g_cover = false; g_goal = 0; g_sent = 0; g_owner = 0; g_owner_known = false; g_skill_mirror = false; } return 0; }
