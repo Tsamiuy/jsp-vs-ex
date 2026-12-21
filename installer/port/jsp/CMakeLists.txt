@@ -229,6 +229,7 @@ add_executable(${PROJECT_NAME}
     jsp_net_probe.cpp  # experimental default-off socket-call discovery
     jsp_online.cpp     # ENHANCEMENT: reads repsn.ini / community.ini at startup, sets the runtime's online environment
     jsp_unlock.cpp     # ENHANCEMENT: unlock-everything cheat, JSP_UNLOCK_ALL=1 (the launcher's Cheats tab)
+    feat_skip_logos.cpp # ENHANCEMENT: Skip opening logos, SKIP_LOGOS=1 (off by default): the boot logo list without the company logos; the copyright notice stays
     jsp_port_menu.cpp  # ENHANCEMENT: in-game Port Settings page, on by default, JSP_PORT_MENU=0 turns it off (needs toolkit patches 2516-2518 and 6501; US build only)
     jsp_settings.cpp   # ENHANCEMENT: settings file, live values for the in-game settings pages (jsp_settings.h)
     jsp_session_startup.cpp # ENHANCEMENT: actual startup state; no session/ACK activation
@@ -239,7 +240,7 @@ add_executable(${PROJECT_NAME}
     jsp_mods.cpp       # ENHANCEMENT: the mods folder (mods.txt, JSP_MODS_LIST/JSP_MODS_DIR, JSP_MODS=0 off): virtual CPK archives through toolkit patch 6502
     feat_menu_pages.cpp  # ENHANCEMENT: two-page main menu, on by default (MENU_PAGES=0 off); Battle Modes page with Training Mode and Impossible Mode rows
     feat_training_opts.cpp  # ENHANCEMENT: more Training options (CPU Level / Behavior, position resets and saved positions, Support cooldown, Infinite Victory Burst, key line); TRAIN_OPTS=0 off
-    feat_training_menu.cpp  # ENHANCEMENT: the two-window Training pause menu (TRAIN_MENU=0: the old Training settings row)
+    feat_training_menu.cpp  # ENHANCEMENT: the two-window Training pause menu (REMASTER_MENUS=1, off by default: the old Training settings row)
     feat_training_swap.cpp  # ENHANCEMENT: Quick Select in the Training menu: new fighters, Supports and stage without Character Select (TRAIN_SWAP=0: off)
     feat_arcade_coop.cpp  # ENHANCEMENT: Arcade for 2 Players (1 Player / 2 Players window; Player 2 plays the partner in split screen); ARC_COOP=0 off
     feat_model_preview.cpp  # ENHANCEMENT: the Model Viewer in place of the grid on the 1 Player Character Select (Gallery's viewer); MODEL_PREVIEW=0 off
