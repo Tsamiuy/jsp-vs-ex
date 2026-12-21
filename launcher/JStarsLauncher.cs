@@ -528,6 +528,7 @@ namespace JStarsLauncher
         static string HdPackPage() { return "https://github.com/" + HdPackRepo + "/releases/tag/" + HdPackTag; }
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
         CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
+        CheckBox logosBox;  // SKIP_LOGOS for the game: the company logos at start are left out, off by default
         CheckBox remasterMenusBox; // REMASTER_MENUS for the game: the restyled Training pause menu (Ghost, Quick Select), off by default
         CheckBox unlockBox;                  // ENHANCEMENT (opt-in): one start with everything unlocked; never saved to the settings file
         volatile bool unlockThisRun;
@@ -863,6 +864,15 @@ namespace JStarsLauncher
             p.Controls.Add(viewerBox);
             p.Controls.Add(new Label {
                 Text = "The fighter's 3D model on 1 Player Character Select (Left / Right to choose).",
+                Location = P(170, y + 2), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
+
+            // SKIP_LOGOS for the game: the company logos before the title are left out (the copyright notice stays). Off by default.
+            logosBox = new CheckBox { Text = "Skip opening logos", Location = P(16, y), AutoSize = true, Checked = false };
+            logosBox.CheckedChanged += delegate { SaveIfReady(); };
+            p.Controls.Add(logosBox);
+            p.Controls.Add(new Label {
+                Text = "No company logos at start; the copyright notice stays. US disc only.",
                 Location = P(170, y + 2), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
 
@@ -1949,7 +1959,7 @@ namespace JStarsLauncher
                     int eq = t.IndexOf('=');
                     if (t.Length == 0 || t.StartsWith("#") || eq <= 0) continue;
                     string k = t.Substring(0, eq).Trim(), v = t.Substring(eq + 1).Trim();
-                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" || k == "REMASTER_MENUS" || k == "HD_TEXTURES" ||
+                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" || k == "REMASTER_MENUS" || k == "SKIP_LOGOS" || k == "HD_TEXTURES" ||
                         k == "SHADOW_SCALE" || k == "SHADOW_RANGE" || k == "MODEL_DETAIL" || k == "OBJECT_DISTANCE" ||
                         k == "INPUT_MODE" || k == "MOUSE_SENS" || k.StartsWith("PAD_KEY_") || k.StartsWith("KB_KEY_") ||
                         k.StartsWith("KBM_KEY_") || k.StartsWith("PAD_BTN_"))
@@ -1996,6 +2006,8 @@ namespace JStarsLauncher
             menuBox.Checked = !(cur.TryGetValue("MENU_PAGES", out s) && s == "0");
             // The Model Viewer is off unless the file says MODEL_PREVIEW=1 (the same rule the game uses).
             viewerBox.Checked = cur.TryGetValue("MODEL_PREVIEW", out s) && s.Trim() == "1";
+            // The company logos stay unless the file says SKIP_LOGOS=1 (the same rule the game uses).
+            logosBox.Checked = cur.TryGetValue("SKIP_LOGOS", out s) && s.Trim().StartsWith("1");
             // Remastered menus are off unless the file says REMASTER_MENUS=1 (the same rule the game uses, jsp_settings.h remaster_menus_on).
             remasterMenusBox.Checked = cur.TryGetValue("REMASTER_MENUS", out s) && s.Trim() == "1";
             // Graphics tab: an unknown or missing value shows the default (Medium, Normal, Normal, Normal).
@@ -2096,6 +2108,7 @@ namespace JStarsLauncher
             if (!menuBox.Checked) lines.Add("MENU_PAGES=0");   // on is the default: nothing is written for it
             if (hdTexBox.Checked) lines.Add("HD_TEXTURES=1");   // off is the default: nothing is written for it
             lines.Add("MODEL_PREVIEW=" + (viewerBox.Checked ? "1" : "0"));
+            lines.Add("SKIP_LOGOS=" + (logosBox.Checked ? "1" : "0"));
             lines.Add("REMASTER_MENUS=" + (remasterMenusBox.Checked ? "1" : "0"));
             lines.Add("SHADOW_SCALE=" + (shadowBox.SelectedIndex + 1));
             lines.Add("SHADOW_RANGE=" + (shadowRangeBox.SelectedIndex == 1 ? "2" : "1"));

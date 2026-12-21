@@ -147,6 +147,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
     { "REMASTER_MENUS", "menus: presentation only (the Training pause menu's look and pages; the menu is off in a rollback run or session)" },
+    { "SKIP_LOGOS", "boot: presentation only (the company logos before the title; read once at start, before any session)" },
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
     { "(disc, EBOOT)", "install" }, { "(Online tab)", "network identity: never copied from the host" },
