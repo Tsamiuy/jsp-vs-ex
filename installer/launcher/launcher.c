@@ -19,9 +19,14 @@
  * line naming the rule that won to game\run\launcher_log.txt ("settings: install folder (play_settings.txt)"). Order idea from the
  * launcher of undecuple's Killzone 2 port (Project Pyrrhus); the names are this project's:
  *   1. a one-run flag:      jsp-launcher.exe --settings <file>     (that file only, this start only)
- *   2. a marker file:       <install folder>\settings_here.txt    (then only <install folder>\play_settings.txt, never AppData)
- *   3. the install folder:  <install folder>\play_settings.txt
- *   4. AppData:             %APPDATA%\JSP Fan Revival\play_settings.txt   (answers the #52 note that this copy was ignored)
+ *   2. a data folder:       JSP_DATA_DIR=<folder> in paths.txt     (then only <folder>\play_settings.txt; see below)
+ *   3. a marker file:       <install folder>\settings_here.txt    (then only <install folder>\play_settings.txt, never AppData)
+ *   4. the install folder:  <install folder>\play_settings.txt
+ *   5. AppData:             %APPDATA%\JSP Fan Revival\play_settings.txt   (answers the #52 note that this copy was ignored)
+ * Rule 2 is RecompLauncher's (installer/recomplauncher.json): its setup step, firstrun.py --prepare, writes the line when the launcher
+ * gave it a data folder (RECOMPLAUNCHER=1 and an absolute RECOMPLAUNCHER_DATA). The game then also gets PS3RECOMP_SHARED_DIR=<folder>\shared
+ * unless a value is set, and when RECOMPLAUNCHER=1 this launcher waits for the game and exits with the game's exit code (the launcher
+ * backs up saves when the game ends). paths.txt without the line, and RECOMPLAUNCHER unset: nothing changes.
  * mods.txt (the mods folder's enable list) is looked for next to the file that won, else in the install folder; a second log line says
  * "mods: N listed (<path>)" (mods_env below). No rule merges with another; paths.txt is always read first. The file that won is also put in JSP_SETTINGS_FILE for the game: the in-game
  * settings pages (jsp_settings.cpp) save to that same file.
@@ -186,10 +191,23 @@ static void use_settings(const char *f, char *exe, size_t exe_n, char *elf, size
 static void load_settings(const char *here, const char *cmd, char *exe, size_t exe_n, char *elf, size_t elf_n, char *why, size_t why_n)
 {
     char f[MAX_PATH * 2], app[MAX_PATH];
+    char data[MAX_PATH * 2];
+    DWORD dn;
     snprintf(f, sizeof f, "%s\\settings_here.txt", here);
     if (flag_settings(cmd, f, sizeof f)) {
         if (file_exists(f)) { use_settings(f, exe, exe_n, elf, elf_n); snprintf(why, why_n, "settings: command line (--settings %s)", f); }
         else snprintf(why, why_n, "settings: command line (--settings %s), file not found, defaults", f);
+        return;
+    }
+    dn = GetEnvironmentVariableA("JSP_DATA_DIR", data, sizeof data);   /* only from paths.txt: WinMain clears it before reading that */
+    if (dn > 0 && dn < sizeof data) {
+        snprintf(f, sizeof f, "%s\\play_settings.txt", data);
+        if (file_exists(f)) { use_settings(f, exe, exe_n, elf, elf_n); snprintf(why, why_n, "settings: data folder (JSP_DATA_DIR, play_settings.txt)"); }
+        else {   /* not written yet: the game's settings pages create it there (JSP_SETTINGS_FILE), mods.txt is looked for beside it */
+            SetEnvironmentVariableA("JSP_SETTINGS_FILE", f);
+            snprintf(g_settings, sizeof g_settings, "%s", f);
+            snprintf(why, why_n, "settings: data folder (JSP_DATA_DIR), no play_settings.txt yet, defaults");
+        }
         return;
     }
     snprintf(f, sizeof f, "%s\\settings_here.txt", here);
@@ -316,11 +334,52 @@ static void fail(const char *msg)
     MessageBoxA(NULL, msg, "J-Stars Victory VS-EX: Fan Revival", MB_OK | MB_ICONWARNING);
 }
 
+/* --prepare <arguments>: RecompLauncher's setup step (installer/recomplauncher.json), one program for play and setup. Runs the bundled
+ * Python on firstrun.py --prepare for this folder with the arguments given, passes its output (progress and wrong-input lines) on, waits
+ * and returns its exit code. Nothing else of this launcher runs in that mode (paths.txt does not exist before the first build). */
+static void say_out(const char *msg)
+{
+    HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD n;
+    if (o && o != INVALID_HANDLE_VALUE) { WriteFile(o, msg, (DWORD)strlen(msg), &n, NULL); WriteFile(o, "\r\n", 2, &n, NULL); }
+}
+
+static int run_prepare(const char *here, const char *args)
+{
+    char py[MAX_PATH * 2], cl[MAX_PATH * 6];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    snprintf(py, sizeof py, "%s\\toolchain\\python\\python.exe", here);
+    if (GetFileAttributesA(py) == INVALID_FILE_ATTRIBUTES) {
+        say_out("The bundled Python is missing from this folder. Install the game again, or unpack the whole zip again keeping its folders.");
+        return 2;
+    }
+    snprintf(cl, sizeof cl, "\"%s\" -X utf8 \"%s\\firstrun.py\" --prepare --root \"%s\" %s", py, here, here, args);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (si.hStdOutput && si.hStdOutput != INVALID_HANDLE_VALUE) si.dwFlags = STARTF_USESTDHANDLES;
+    if (!CreateProcessA(NULL, cl, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, here, &si, &pi)) {
+        say_out("Could not start the setup step (the bundled Python).");
+        return 2;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
 {
     char here[MAX_PATH], path[MAX_PATH * 2], exe[MAX_PATH] = "JStarsRecomp.exe", elf[MAX_PATH] = "EBOOT.elf";
     char why[MAX_PATH * 3], mods[MAX_PATH * 3] = "", run[MAX_PATH * 2], cl[MAX_PATH * 4], disc[MAX_PATH * 2], bfile[MAX_PATH * 2], boost[8], *s;
-    int boosted = 0;
+    char rl[4] = "", data[MAX_PATH * 2], shared[MAX_PATH * 2 + 8];
+    int boosted = 0, under_rl;
+    DWORD code = 0, dn;
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
@@ -330,14 +389,22 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     GetModuleFileNameA(NULL, here, sizeof here);
     if ((s = strrchr(here, '\\'))) *s = 0;
     strncpy(g_here, here, sizeof g_here - 1);
+    if (!strncmp(cmd, "--prepare", 9) && (cmd[9] == 0 || cmd[9] == ' ')) return run_prepare(here, cmd + 9 + (cmd[9] == ' '));
     snprintf(path, sizeof path, "%s\\paths.txt", here);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
         fail("The game has not been built yet (paths.txt is missing).\n\nRun \"Build again\" from the Start menu "
              "and read the newest file in the logs folder of the install folder if it stops.");
         return 1;
     }
+    under_rl = GetEnvironmentVariableA("RECOMPLAUNCHER", rl, sizeof rl) == 1 && rl[0] == '1';
+    SetEnvironmentVariableA("JSP_DATA_DIR", NULL);   /* rule 2 comes from paths.txt alone, never from an inherited value */
     load_env(path, exe, sizeof exe, elf, sizeof elf);
     load_settings(here, cmd, exe, sizeof exe, elf, sizeof elf, why, sizeof why);
+    dn = GetEnvironmentVariableA("JSP_DATA_DIR", data, sizeof data);
+    if (dn > 0 && dn < sizeof data && !GetEnvironmentVariableA("PS3RECOMP_SHARED_DIR", shared, sizeof shared)) {
+        snprintf(shared, sizeof shared, "%s\\shared", data);   /* the online files (repsn.ini, community.ini) in the data folder too */
+        SetEnvironmentVariableA("PS3RECOMP_SHARED_DIR", shared);
+    }
     mods_env(here, mods, sizeof mods);
     if (strstr(cmd, "--hdtex-status")) return hdtex_status(here, cmd);   /* HD textures P3: print the pack status, start nothing */
 
@@ -395,10 +462,11 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         return 1;
     }
     CloseHandle(pi.hThread);
-    if (boosted) {                      /* wait for the game, then put the power plan back as it was */
+    if (boosted || under_rl) {          /* wait for the game, then put the power plan back as it was */
         WaitForSingleObject(pi.hProcess, INFINITE);
-        boost_restore(bfile);
+        if (boosted) boost_restore(bfile);
+        if (under_rl && !GetExitCodeProcess(pi.hProcess, &code)) code = 1;
     }
     CloseHandle(pi.hProcess);
-    return 0;
+    return under_rl ? (int)code : 0;   /* RecompLauncher: the game's own exit code (its exit_codes); otherwise 0, as before */
 }

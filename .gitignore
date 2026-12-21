@@ -165,6 +165,7 @@ __pycache__/
 !/installer/README.md
 !/installer/VERSION
 !/installer/jsp.iss
+!/installer/recomplauncher.json
 !/installer/launcher/
 /installer/launcher/*
 !/installer/launcher/launcher.c

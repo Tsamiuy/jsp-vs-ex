@@ -258,12 +258,14 @@ namespace JStarsLauncher
             }
         }
 
-        // The shared folder: PS3RECOMP_SHARED_DIR, else <install root>\shared when jsp-install.ini says portable=1,
-        // else %APPDATA%\PS3Recomp.
+        // The shared folder: PS3RECOMP_SHARED_DIR, else <data folder>\shared when paths.txt has JSP_DATA_DIR (a RecompLauncher
+        // install, see DataDir), else <install root>\shared when jsp-install.ini says portable=1, else %APPDATA%\PS3Recomp.
         public static string SharedDir(string installRoot)
         {
             string env = Environment.GetEnvironmentVariable("PS3RECOMP_SHARED_DIR");
             if (!string.IsNullOrEmpty(env)) return env;
+            string data = DataDir(installRoot);
+            if (data.Length > 0) return Path.Combine(data, "shared");
             try
             {
                 string ini = Path.Combine(installRoot, "jsp-install.ini");   // same rule as the settings window
@@ -273,6 +275,27 @@ namespace JStarsLauncher
             }
             catch { }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PS3Recomp");
+        }
+
+        // RecompLauncher installs (installer/recomplauncher.json): its setup step, firstrun.py --prepare, writes JSP_DATA_DIR=<its data
+        // folder> into paths.txt (a path inside the install folder as @APP@/...). jsp-launcher.exe then reads <data>\play_settings.txt and
+        // gives the game <data>\shared; this window uses the same places. "" without the line: every other install, unchanged.
+        public static string DataDir(string installRoot)
+        {
+            try
+            {
+                string f = Path.Combine(installRoot, "paths.txt");
+                if (!File.Exists(f)) return "";
+                foreach (string line in File.ReadAllLines(f))
+                {
+                    if (!line.StartsWith("JSP_DATA_DIR=")) continue;
+                    string v = line.Substring("JSP_DATA_DIR=".Length).Trim();
+                    if (v.StartsWith("@APP@")) v = installRoot.TrimEnd('\\') + v.Substring(5).Replace('/', '\\');
+                    return v;
+                }
+            }
+            catch { }
+            return "";
         }
 
         static bool Alnum(char ch) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'); }
@@ -633,10 +656,17 @@ namespace JStarsLauncher
             Application.AddMessageFilter(this);   // mouse clicks become bindings on the Keyboard & Mouse page
         }
 
-        // The file jsp-launcher.exe reads (installer/launcher/launcher.c, same order): the install folder's play_settings.txt
-        // when settings_here.txt marks it, when it already exists or when the install is portable; else the per-user data folder.
+        // The file jsp-launcher.exe reads (installer/launcher/launcher.c, same order): <data folder>\play_settings.txt when paths.txt
+        // has JSP_DATA_DIR (a RecompLauncher install); the install folder's play_settings.txt when settings_here.txt marks it, when it
+        // already exists or when the install is portable; else the per-user data folder.
         static string InstalledSettingsFile(string dir)
         {
+            string rl = OnlineIni.DataDir(dir);
+            if (rl.Length > 0)
+            {
+                try { Directory.CreateDirectory(rl); } catch { }
+                return Path.Combine(rl, "play_settings.txt");
+            }
             string local = Path.Combine(dir, "play_settings.txt");
             bool portable = false;
             try

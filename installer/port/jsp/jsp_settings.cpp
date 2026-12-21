@@ -5,7 +5,7 @@
  *
  * The file: JSP_SETTINGS_FILE (set by jsp-launcher.exe and both settings windows to the file they loaded), else the first existing
  * of <exe folder>\..\play_settings.txt (installer layout: the exe is in game\), <exe folder>\play_settings.txt,
- * %APPDATA%\JSP Fan Revival\play_settings.txt; none exists: the AppData one is created (launcher.c's fourth rule reads it).
+ * %APPDATA%\JSP Fan Revival\play_settings.txt; none exists: the AppData one is created (launcher.c's fifth rule reads it).
  * ASSUMPTION: the launcher that started this process read that same file; JSP_SETTINGS_FILE makes it certain.
  * Size limit 64 KB (a larger file is neither read nor overwritten). Save: temp file beside it, then renamed over it.
  */
