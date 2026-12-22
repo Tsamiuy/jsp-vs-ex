@@ -1,0 +1,195 @@
+Patch 8103: VPULL triangle strips are drawn as native strips with cut markers (NATIVE_STRIPS, on by default).
+
+VPULL triangle strips (not fans) go to the index ring as strips with cut markers (0xFFFFFFFF) instead of being expanded
+to triangle lists on the CPU, and those records are drawn with TRIANGLESTRIP; every guest-FP pipeline gets the cut value
+(IBStripCutValue 0xFFFFFFFF, part of the pipeline key). A record that starts in the middle of a strip gets the one or two
+entries before it. Batches the sparse / gather rule takes stay lists; every other VP draw is set back to TRIANGLELIST.
+Four helpers that can run in the middle of the VP pass set TRIANGLELIST themselves (ds_convert, aa_pass,
+jov_gpu_present, tintrects_draw); each clears the remembered strip topology after its own call (without that, later
+strips drew as separate triangles: spiky broken models where a depth texture copy or edge smoothing ran in the middle
+of the pass). The native path keeps the strip's pos / tris for the next FIFO word the way the list path does.
+NATIVE_STRIPS=0: off. The first run builds new pipelines (a few extra hitches once). Measured on replays: FIFO thread
+-12 to -15 %, pictures bit-exact.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 558b255..8d13d6b 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -179,6 +179,7 @@ typedef struct {
+      * vertex shader keyed by SV_VertexID. Its attribute table is slot cb_slot
+      * of the table buffer. Cleared with `indexed` at the end of a batch. */
+     int   vpull;
++    int   vp_strip;     /* NATIVE_STRIPS: a VPULL record drawn as a native strip (cut index 0xFFFFFFFF) */
+     int   aa_after;     /* 2511: smooth this target after this draw (the game's scene copy), aa_pass */
+     u32   vpull_base;
+     ID3D12PipelineState* pso_pre;   /* 2912 PIPE=1: the pipeline the prepare half found for this draw */
+@@ -512,6 +513,16 @@ typedef struct RfFrame {
+     u32 vpull_bytes, ib_count;   /* 7942: this batch's used VPULL ring bytes and indices (for VPULL_VRAM) */
+     double pc_take, pc_req, pc_pad;   /* 8031 PACE_LOG / PACE: when the frame clock took this present, the guest's flip request, its last pad read (QPC ms; 0 = not known) */
+ } RfFrame;
++/* NATIVE_STRIPS (=0 off, read at start): VPULL strips drawn as native strips with cut markers. */
++static int native_strips_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("NATIVE_STRIPS"); on = (e && *e == '0') ? 0 : 1;
++                  if (on) fprintf(stderr, "[STRIP] native VPULL strips, cut index in the guest-FP pipelines%c", 10); }
++    return on;
++}
++static int s_vpull_native;   /* NATIVE_STRIPS: the record being written / joined is a native strip */
++static int s_strip_set;      /* NATIVE_STRIPS: the VP pass's topology is STRIP right now */
+ static void render_frame_submit(const RfFrame* f);
+ static void pipe_thread_tune(void);   /* 2921 */
+ static struct {
+@@ -5397,6 +5408,7 @@ static HRESULT vp_fp_make_pso(ID3DBlob* vsb, ID3DBlob* pb, u32 blend, int nrt, D
+     pd.SampleDesc.Count = 1;
+ 
+     ID3D12PipelineState* pso = NULL; HRESULT hr;
++    if (native_strips_on()) pd.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF;   /* NATIVE_STRIPS */
+     hr = sc_pipeline_warm(&pd, &pso);   /* pso_cache.bin when on (51a4e57); patch 2068: warmed pipelines first */
+     *ppso = pso;
+     return hr;
+@@ -8012,6 +8024,7 @@ static void ds_convert(int i, int rt)
+     gh.ptr += (u64)(DS_SRV_BASE + i * 2) * s_d3d.srv_inc;
+     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
+     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    s_strip_set = 0;   /* NATIVE_STRIPS fix 2: the VP pass must set STRIP again */
+     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+     off_ds_transition(i, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+     s_d3d.off_ds[i].conv_gen = s_d3d.off_ds[i].gen;
+@@ -8431,6 +8444,7 @@ static int aa_pass(int rt, int mode, D3D12_GPU_DESCRIPTOR_HANDLE gh_base)
+     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
+     s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &sc);
+     s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    s_strip_set = 0;   /* NATIVE_STRIPS fix 2: the VP pass must set STRIP again */
+     aa_samplers();
+     D3D12_GPU_DESCRIPTOR_HANDLE gh = gh_base;
+     gh.ptr += (u64)AA_SRV_BASE * s_d3d.srv_inc;
+@@ -8881,6 +8895,7 @@ draw:;
+     gh.ptr += (u64)fi * s_d3d.srv_inc;
+     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
+     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    s_strip_set = 0;   /* NATIVE_STRIPS fix 2: the VP pass must set STRIP again */
+     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+     static int logged;
+     if (PS3_LOG_FIRST(logged, 2)) fprintf(stderr, "[OVERLAY] first present with the layer %dx%d -> %ux%u%c", jov.w, jov.h, s_d3d.bb_w, s_d3d.bb_h, 10);
+@@ -9887,6 +9902,7 @@ static void tintrects_draw(u32 fi)
+     s_tint_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_tint_heap, &gh);
+     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gh);
+     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    s_strip_set = 0;   /* NATIVE_STRIPS fix 2: the VP pass must set STRIP again */
+     for (int i = 0; i < m; i++) {
+         struct { int off[2]; float pad[2]; float want[4]; } k = { { tx[i] - (int)sc[i].left, -(int)sc[i].top }, { 0, 0 },
+                                                                  { c[i][0], c[i][1], c[i][2], 1.0f } };
+@@ -11359,6 +11375,7 @@ static void render_frame_submit(const RfFrame* f)
+             s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
+             s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, vpso);
+             s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++            s_strip_set = 0;   /* NATIVE_STRIPS */
+             s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
+                 s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb));
+             ID3D12DescriptorHeap* heaps[] = { s_d3d.srv_heap, s_d3d.samp_heap };
+@@ -11757,6 +11774,8 @@ static void render_frame_submit(const RfFrame* f)
+                       s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
+                           s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
+                   } }
++                if (s_strip_set && !(dr->indexed && dr->vpull && dr->vp_strip)) {   /* NATIVE_STRIPS: every other VP draw is a list */
++                    s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); s_strip_set = 0; }
+                 if (dr->indexed) {
+                     if (!ib_bound) {
+                         D3D12_INDEX_BUFFER_VIEW ibv;
+@@ -11779,6 +11798,7 @@ static void render_frame_submit(const RfFrame* f)
+                                 VPULL_RP_LUT, vpull_lut_va);
+                             s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list,
+                                 VPULL_RP_TAB, vpull_tab_va + (u64)dr->cb_slot * RSX_VPULL_TAB_BYTES);
++                            if (dr->vp_strip && !s_strip_set) { s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); s_strip_set = 1; }   /* NATIVE_STRIPS */
+                             s_d3d.cmd_list->lpVtbl->DrawIndexedInstanced(s_d3d.cmd_list,
+                                 dr->index_count, 1, dr->ib_first, 0, 0);
+                             gput_draw();   /* 7941 */
+@@ -13777,7 +13797,7 @@ static int vpull_can_continue(u32 first)
+     if (s_vpull.rec_draw != s_d3d.draw_count - 1) return 0;
+     const D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
+     const rsx_state* st = s_d3d.current_rsx_state;
+-    return pv->indexed && pv->vpull && s_d3d.merge_first_end == first &&
++    return pv->indexed && pv->vpull && pv->vp_strip == s_vpull_native && s_d3d.merge_first_end == first &&
+            pv->fp_addr == (st ? st->shader_program : 0) &&
+            pv->begin_epoch == (st ? st->begin_epoch : 0) &&
+            pv->ib_first + pv->index_count == s_d3d.vp_ib_offset &&
+@@ -13939,11 +13959,14 @@ static u32 upload_vpull(const rsx_state* st, u32 first, u32 count, u32 prim)
+     if (!vpull_layout()) { s_vpull.fb_layout++; return VPULL_NO; }
+     const int strip = prim != RSX_PRIMITIVE_TRIANGLES;
+     const int fan = prim == RSX_PRIMITIVE_TRIANGLE_FAN;
++    int native = strip && !fan && native_strips_on();   /* NATIVE_STRIPS */
++    s_vpull_native = native;
+     const int cont = s_vpull.nstr > 1 ? 0 : vpull_can_continue(first);
+     u32 pre[2] = {0, 0}; int scont = 0; u32 npre = 0;
+     if (strip) npre = strip_cont_prefix(&s_sc_indexed, st, first, fan, pre, &scont);
+     const u32 total = count + npre;
+-    const u32 max_out = strip ? (total > 2 ? (total - 2) * 3 : 0) : count;
++    const u32 lmax = strip ? (total > 2 ? (total - 2) * 3 : 0) : count;   /* the list (also when the sparse rule turns native off) */
++    const u32 max_out = native ? (lmax > total + 3u ? lmax : total + 3u) : lmax;
+     if (s_d3d.vp_ib_offset + max_out > VP_MAX_INDICES) { s_vpull.fb_full++; return VPULL_NO; }
+     if (total > s_vpull.raw_cap) {
+         u32* n = (u32*)realloc(s_vpull.raw, (size_t)total * sizeof(u32));
+@@ -14024,6 +14047,36 @@ static u32 upload_vpull(const rsx_state* st, u32 first, u32 count, u32 prim)
+     /* Pass 2: the list, in guest indices (upload_strip_vp_ix's loop). */
+     const u32* tri = raw;
+     u32 out = count, pos = 0, t = 0, seg0_abs = first;
++    if (native) {   /* NATIVE_STRIPS: not for a batch the gather / sparse rule below would take */
++        static int sp_n = -1;
++        if (sp_n < 0) { const char* ev = getenv("VPULL_SPARSE"); sp_n = ev ? atoi(ev) : 8; if (sp_n < 0) sp_n = 0; }
++        const u32 span0 = vmax >= vmin ? vmax - vmin + 1u : 0u;
++        if (!cont && sp_n && span0 > 4096u && (u64)span0 > (u64)sp_n * count) { native = 0; s_vpull_native = 0; }
++    }
++    if (native) {
++        /* The ring gets the strip itself: restarts (VPULL_NO) are the cut. Extending a record: the word's own entries
++         * (the GPU continues the strip and its parity). A new record that starts in the middle of a strip: the one or
++         * two entries before it, with the first doubled when an odd number of triangles came before. */
++        u32* tl = s_vpull.tri;
++        if (!tl || s_vpull.tri_cap < total + 3u) {
++            u32* n2 = (u32*)realloc(s_vpull.tri, (size_t)(total + 3u) * sizeof(u32));
++            if (!n2) return VPULL_NO;
++            s_vpull.tri = n2; s_vpull.tri_cap = total + 3u; tl = n2;
++        }
++        out = 0;
++        const u32 k_from = cont ? npre : 0u;
++        if (!cont && scont && npre == 2 && (s_sc_indexed.tris & 1u)) tl[out++] = raw[0];
++        for (u32 k = k_from; k < total; k++) tl[out++] = raw[k];
++        /* the strip state for the next word (and the CPU paths): entries after the last cut, its triangles */
++        u32 last_cut = 0xFFFFFFFFu;
++        for (u32 k = total; k-- > 0;) if (raw[k] == VPULL_NO) { last_cut = k; break; }
++        /* NATIVE_STRIPS fix 3: pos and tris as the list expansion keeps them (pos: this word's entries, prefix included;
++         * tris: every triangle of the strip so far, the parity a later mid-strip record needs) */
++        if (last_cut == 0xFFFFFFFFu) { pos = total; t = (scont ? s_sc_indexed.tris : 0u) + (total >= 2u ? total - 2u : 0u); }
++        else { pos = total - 1u - last_cut; t = pos >= 2u ? pos - 2u : 0u; }
++        seg0_abs = first;
++        tri = tl;
++    } else
+     if (strip) {
+         u32* tl = s_vpull.tri;
+         u32 seg0 = 0;
+@@ -14063,7 +14116,7 @@ static u32 upload_vpull(const rsx_state* st, u32 first, u32 count, u32 prim)
+         }
+         tri = tl;
+     }
+-    if (!out) {   /* a word with no whole triangle: keep the strip's state, copy nothing */
++    if (!out || (native && !cont && total < 3u)) {   /* a word with no whole triangle: keep the strip's state, copy nothing */
+         strip_cont_save(&s_sc_indexed, st, first + count, pos, t, seg0_abs, fan);
+         s_vpull.last_cont = cont;
+         return 0;
+@@ -14207,6 +14260,8 @@ static u32 upload_vpull(const rsx_state* st, u32 first, u32 count, u32 prim)
+     }
+     u32* ib = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
+     const u32 k0 = seg_k - seg_lo;   /* index = seg_k + (v - seg_lo), mod 2^32 */
++    if (native) { for (u32 i = 0; i < out; i++) ib[i] = tri[i] == VPULL_NO ? 0xFFFFFFFFu : k0 + tri[i]; }   /* NATIVE_STRIPS */
++    else
+     for (u32 i = 0; i < out; i++) ib[i] = k0 + tri[i];
+     if (strip) strip_cont_save(&s_sc_indexed, st, first + count, pos, t, seg0_abs, fan);
+     s_vpull.rec_base = rec_base;
+@@ -14925,6 +14980,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
+             dr->index_count    = emitted;
+         }
+         dr->vpull      = vp_pulled;
++        dr->vp_strip   = vp_pulled ? s_vpull_native : 0;   /* NATIVE_STRIPS */
+         dr->vpull_base = vp_pulled ? s_vpull.rec_base : 0u;
+         dr->topology       = RSX_TOPOLOGY_TRIANGLES;
+         dr->textured       = s_d3d.tex_bound;
