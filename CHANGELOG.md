@@ -23,6 +23,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - The picture is no longer stretched in a window or on a screen that is not 16:9 (16:10, ultrawide): it keeps its shape, with black bars.
 - Text that scrolls inside a window (long descriptions, lists) no longer runs over the edge of the window.
 - No more crash at start when the game is held to only a few processor threads (for example with a tool that sets which processors it may use).
+- On a processor without AVX2 and FMA the game now says so at start instead of closing without a word.
 
 ### Technical changes
 
@@ -45,6 +46,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics (window shapes):** toolkit patch 8104 draws into a child window kept at 16:9 and centred in the game's window; the bars are the window itself, black. A 16:9 window is unchanged; `ASPECT_BARS=0` stretches as before. Tested on a Windows PC in 16:9, 16:10, 21:9 and 32:9, fight and pause. (#381)
 - **Graphics (scissor):** toolkit patch 8105 applies the game's scissor rectangle to draws, with the same transform as the draw for a HUD piece scaled by the Fight HUD size (`GUEST_SCISSOR=0` off). Tested on a Windows PC: the Hint window in Arcade keeps its text inside. (#382)
 - **Graphics (pipeline warm-up):** toolkit patch 8107 counts the logical processors the process may use, not the PC's, for the pipeline builders; a process held to 4 processors got 8 builders and crashed at start in 12 of 43 starts, 0 of 15 with 2. It also reuses a texture unit resolved earlier in a batch (`TEXU_CACHE=0` off). Tested on a Windows PC with an affinity mask on a test build. (#384)
+- **Game (start):** new `installer/port/jsp/jsp_cpu_check.c` shows a message on a processor without AVX2 or FMA. Tested on a Windows PC under an emulated processor without AVX2; a normal start is unchanged. (#385)
 
 #### Changed
 
