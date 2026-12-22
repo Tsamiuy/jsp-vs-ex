@@ -295,12 +295,12 @@ int main(int argc, char** argv)
         CHECK(l.find("lines.Add(\"REMASTER_MENUS=\" + (remasterMenusBox.Checked ? \"1\" : \"0\"));") != std::string::npos);
         CHECK(l.find("k == \"REMASTER_MENUS\"") != std::string::npos);
         CHECK(l.find("remasterMenusBox = new CheckBox { Text = \"Remastered menus\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
-        // FPS_60 (the "60 FPS" box): the settings window reads it with the game's rule (a value starting with 1 is on), writes 1 or 0,
+        // FPS_60 (the "60 FPS (experimental)" box): the settings window reads it with the game's rule (a value starting with 1 is on), writes 1 or 0,
         // keeps it among its own keys, starts unticked; the game reads it once, before anything reads a switch, and not in a run for rollback play
         CHECK(l.find("fps60Box.Checked = cur.TryGetValue(\"FPS_60\", out s) && s.Trim().StartsWith(\"1\");") != std::string::npos);
         CHECK(l.find("lines.Add(\"FPS_60=\" + (fps60Box.Checked ? \"1\" : \"0\"));") != std::string::npos);
         CHECK(l.find("k == \"FPS_60\"") != std::string::npos);
-        CHECK(l.find("fps60Box = new CheckBox { Text = \"60 FPS\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
+        CHECK(l.find("fps60Box = new CheckBox { Text = \"60 FPS (experimental)\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
         { const jps::Item* f6 = jps::find_item("FPS_60");
           CHECK(f6 && f6->group == jps::G_DISPLAY && f6->apply == jps::NEXT_START && f6->def == 0 && f6->reader_def == 0 && f6->n == 2
                 && !std::strcmp(f6->values[0], "0") && !std::strcmp(f6->values[1], "1")); }
