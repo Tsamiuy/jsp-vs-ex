@@ -401,22 +401,26 @@ LONG CALLBACK six_so_veh(EXCEPTION_POINTERS* e)
  * fighter-slot messages instead: A {kind, arg, slot}, B {2, arg, 0}, rewritten at the first receiver call. */
 struct SixMsg { bool active, done; int slot; uint32_t kind; };
 static thread_local SixMsg t_six_msg = { false, false, -1, 0 };
+static std::atomic<int> g_six_msg_live{0};   /* threads whose next indirect call six_msg_fix must see (jsp_game.cpp training_icall's filter) */
+extern "C" __attribute__((weak)) void jsp_icall_wake(void);
+int six_icall_any(void) { return g_six_msg_live.load(std::memory_order_relaxed) > 0 ? 1 : 0; }
 extern "C" void jsp_six_slotmsg_enter(ppu_context* ctx)
 {
     static const bool on_env = std::getenv("SIX_CSEL") != nullptr && std::getenv("SIX_CSNOMSG") == nullptr; const bool on = on_env && six_live();
+    if (t_six_msg.active && !t_six_msg.done) g_six_msg_live.fetch_sub(1);
     t_six_msg = { false, false, -1, 0 };
     if (!on) return;
     const uint32_t rec = (uint32_t)ctx->gpr[3] + 0x58u, tab = vm_read32(rec + 4), ci = vm_read32(rec + 8);
     if (tab < 0x10000u || tab >= 0x30000000u || ci > 64u) return;
     const int sl = (int8_t)vm_base[tab + ci * 5u + 4u];
     { static int n = 0; if (std::getenv("SIX_CSLOG") && n++ < 40) { std::printf("[sixmsg] enter ctl %08X tab %08X kind %u arg %d cell %u slot %d\n", (uint32_t)ctx->gpr[3], tab, (uint32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], ci, sl); std::fflush(stdout); } }
-    if (sl == 4 || sl == 5) t_six_msg = { true, false, sl, (uint32_t)ctx->gpr[4] };
+    if (sl == 4 || sl == 5) { t_six_msg = { true, false, sl, (uint32_t)ctx->gpr[4] }; g_six_msg_live.fetch_add(1); if (jsp_icall_wake) jsp_icall_wake(); }
 }
-extern "C" void jsp_six_slotmsg_leave(ppu_context* ctx) { (void)ctx; t_six_msg.active = false; }
+extern "C" void jsp_six_slotmsg_leave(ppu_context* ctx) { (void)ctx; if (t_six_msg.active && !t_six_msg.done) g_six_msg_live.fetch_sub(1); t_six_msg.active = false; }
 static void six_msg_fix(uint64_t* gpr)
 {
     if (!t_six_msg.active || t_six_msg.done) return;
-    t_six_msg.done = true;
+    t_six_msg.done = true; g_six_msg_live.fetch_sub(1);
     const uint32_t a = (uint32_t)gpr[4], b = a + 0x20u;
     if (a < 0x10000u || a >= 0x30000000u) return;
     const uint32_t a0 = vm_read32(a), a8 = vm_read32(a + 8), b0 = vm_read32(b), b8 = vm_read32(b + 8);
@@ -3014,9 +3018,12 @@ extern "C" void jsp_six_binder_leave(ppu_context* ctx)
 }
 static thread_local uint32_t t_six_calc_layout = 0;
 
+extern "C" __attribute__((weak)) void jsp_kow_layout_pre(ppu_context* ctx, uint32_t layout);     /* feat_ko_window.cpp: Stage Select's windows */
+extern "C" __attribute__((weak)) void jsp_kow_layout_frame(ppu_context* ctx, uint32_t layout);
 extern "C" void jsp_six_calc_enter(ppu_context* ctx)
 {
     t_six_calc_layout = (uint32_t)ctx->gpr[3];
+    if (jsp_kow_layout_pre) jsp_kow_layout_pre(ctx, t_six_calc_layout);
 
     if (!six_live()) return;
     if (!g_six_cs.layout || t_six_calc_layout != g_six_cs.layout || !g_six_rest_ok || g_six_hold_gen != g_six_cs_gen) return;
@@ -3614,6 +3621,7 @@ static void vs_layout_frame(ppu_context* ctx, uint32_t lay)
 }
 extern "C" void jsp_six_calc_leave(ppu_context* ctx)
 {
+    if (jsp_kow_layout_frame) jsp_kow_layout_frame(ctx, t_six_calc_layout);
     vs_dump(t_six_calc_layout);
     vs_layout_frame(ctx, t_six_calc_layout);
     /* the names part goes before the portraits part (the X flash): vs_layout_frame stops there, but the copied boxes
@@ -3997,6 +4005,11 @@ void six_pad_watch(uint32_t port, uint16_t* b)
               }
           } }
 }
+/* jsp_game.cpp's indirect-call filter: only calls to these targets reach the hook below, unless a mode or a test switch
+ * asks for every call. A new "target == ..." in this file needs its address in this list. */
+extern "C" __attribute__((weak)) void jsp_icall_watch(uint32_t target);
+namespace { const uint32_t k_icall_watch[] = { 0x00085CECu };
+            const struct IcallReg { IcallReg() { if (jsp_icall_watch) for (uint32_t t : k_icall_watch) jsp_icall_watch(t); } } k_icall_reg; }
 /* called from the indirect-call hook (training_icall): the message fix and the fight start stamp */
 void six_icall(uint32_t target, uint64_t* gpr)
 {

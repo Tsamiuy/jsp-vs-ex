@@ -218,6 +218,7 @@ struct RewardSpan { uint32_t off, len; };
 constexpr RewardSpan kRewardSpans[] = { { 0x29A88u, 0x58u }, { 0x29B54u, 0xBCu }, { 0x49810u, 0x3Cu } };
 constexpr uint32_t kRewardBytes = 0x58u + 0xBCu + 0x3Cu;
 uint8_t g_reward_copy[kRewardBytes];
+extern "C" __attribute__((weak)) void jsp_icall_wake(void);   // jsp_game.cpp (the indirect-call filter)
 std::atomic<uint32_t> g_reward_buf{0};   // the live save buffer the copy is of (0: the guard is off)
 std::atomic<int> g_reward_restores{0};
 uint32_t save_buf()
@@ -232,6 +233,7 @@ void reward_guard_on()
     uint32_t k = 0;
     for (const RewardSpan& s : kRewardSpans) for (uint32_t i = 0; i < s.len; i++) g_reward_copy[k++] = vm_read8(b + s.off + i);
     g_reward_buf.store(b);
+    if (jsp_icall_wake) jsp_icall_wake();   // jsp_game.cpp's filter: every indirect call comes to reward_guard_icall from the next one on
     std::printf("[ghostgt] rewards guarded for this ghost match (J-Points %u / %u)\n", vm_read32(b + 0x29A88u), vm_read32(b + 0x29A8Cu)); std::fflush(stdout);
 }
 void reward_guard_off(const char* why)
@@ -1151,6 +1153,13 @@ int model_row(int type) { jgw::Model& m = model(); m.refresh(); for (int r = 0; 
 }  // namespace
 
 /* ---- jsp_game.cpp ---- */
+/* jsp_game.cpp's indirect-call filter: only calls to these targets reach the hook below, unless a mode or a test switch
+ * asks for every call. A new "target == ..." in this file needs its address in this list. */
+extern "C" __attribute__((weak)) void jsp_icall_watch(uint32_t target);
+namespace { const uint32_t k_icall_watch[] = { 0x00085CECu, 0x001015E4u /* jgt::kRuleUpdate */ };
+            const struct IcallReg { IcallReg() { if (jsp_icall_watch) for (uint32_t t : k_icall_watch) jsp_icall_watch(t); } } k_icall_reg; }
+// 1 while the reward guard is on: reward_guard_icall looks at the save buffer at every indirect call
+extern "C" int jsp_gt_icall_any(void) { return g_reward_buf.load(std::memory_order_relaxed) != 0 ? 1 : 0; }
 // GT1: every indirect call of the game in Training (jsp_game.cpp training_icall): the fight's time rule object is its update's r3
 extern "C" void jsp_gt_icall(uint32_t target, const uint64_t* gpr)
 {
