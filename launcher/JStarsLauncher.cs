@@ -908,7 +908,7 @@ namespace JStarsLauncher
             y += 30;
 
             // FPS_60 for the game: the 60 FPS mode (feat_fps_probe.cpp). Off by default: off = the game's own 30.
-            fps60Box = new CheckBox { Text = "60 FPS", Location = P(16, y), AutoSize = true, Checked = false };
+            fps60Box = new CheckBox { Text = "60 FPS (experimental)", Location = P(16, y), AutoSize = true, Checked = false };
             fps60Box.CheckedChanged += delegate { SaveIfReady(); };
             p.Controls.Add(fps60Box);
             p.Controls.Add(new Label {
