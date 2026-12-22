@@ -1,0 +1,122 @@
+Patch 8104: a window or screen that is not 16:9 shows the picture at 16:9 with black bars (ASPECT_BARS, on by default).
+
+The game draws a 16:9 picture. In a window of another shape (16:10, 21:9, 32:9, 4:3) it was stretched to the window.
+The picture now lives in a child window of the game's window, kept at 16:9 and centred; the bars are the game's
+window itself, black. The mouse still belongs to the game's window. ASPECT_BARS=0: stretch as before. A 16:9
+window is unchanged.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8d13d6b..33ec511 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1169,12 +1169,12 @@ static void win_set_fullscreen(HWND h, int on)
+         MONITORINFO mi = { sizeof mi };
+         GetWindowPlacement(h, &s_win_place);
+         if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+-        SetWindowLongPtrA(h, GWL_STYLE, WS_POPUP | WS_VISIBLE);
++        SetWindowLongPtrA(h, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+         SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                      mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                      SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+     } else {
+-        SetWindowLongPtrA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
++        SetWindowLongPtrA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+         SetWindowPlacement(h, &s_win_place);
+         SetWindowPos(h, NULL, 0, 0, 0, 0,
+                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+@@ -1215,6 +1215,45 @@ static void win_close(HWND hwnd)
+     }
+ }
+ 
++/* 8104: black bars. The picture has one shape (16:9); a window of another shape (fullscreen on a 16:10 or ultrawide
++ * monitor, a maximised window) showed it stretched, because DXGI stretches the swap chain to the client area. Now the
++ * swap chain presents to a child window, kept at the largest rectangle of the picture's shape centred in the game's
++ * window, and the game's window paints itself black around it. The child takes no mouse hits and no focus, so input
++ * goes to the game's window as before. ASPECT_BARS=0: no child window, the stretch as before. */
++static HWND s_view_hwnd = NULL;
++static u32  s_view_w = 16, s_view_h = 9;
++static HWND d3d_view(void);
++static void view_place(HWND parent)
++{
++    RECT rc;
++    if (!s_view_hwnd || !GetClientRect(parent, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
++    const LONG w = rc.right, h = rc.bottom;
++    LONG vw = w, vh = (LONG)((long long)w * s_view_h / s_view_w);
++    if (vh > h) { vh = h; vw = (LONG)((long long)h * s_view_w / s_view_h); }
++    if (w - vw <= 2 && h - vh <= 2) { vw = w; vh = h; }   /* the picture's shape but for rounding: all of it */
++    SetWindowPos(s_view_hwnd, NULL, (w - vw) / 2, (h - vh) / 2, vw, vh, SWP_NOZORDER | SWP_NOACTIVATE);
++}
++static LRESULT CALLBACK view_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
++{
++    if (msg == WM_NCHITTEST) return HTTRANSPARENT;   /* the mouse belongs to the game's window */
++    if (msg == WM_ERASEBKGND) return 1;
++    return DefWindowProcA(hwnd, msg, wp, lp);
++}
++static void view_create(HWND parent, u32 w, u32 h)
++{
++    const char* e = getenv("ASPECT_BARS");
++    if (e && e[0] == '0') { fprintf(stderr, "[D3D12] ASPECT_BARS=0: the picture is stretched to the window%c", 10); return; }
++    WNDCLASSEXA wc; memset(&wc, 0, sizeof wc);
++    wc.cbSize = sizeof wc; wc.lpfnWndProc = view_wndproc; wc.hInstance = GetModuleHandle(NULL);
++    wc.lpszClassName = "ps3recomp_d3d12_view";
++    RegisterClassExA(&wc);
++    if (w && h) { s_view_w = w; s_view_h = h; }
++    s_view_hwnd = CreateWindowExA(WS_EX_NOPARENTNOTIFY, "ps3recomp_d3d12_view", "", WS_CHILD | WS_VISIBLE,
++                                  0, 0, 16, 9, parent, NULL, GetModuleHandle(NULL), NULL);
++    if (s_view_hwnd) view_place(parent);
++    else fprintf(stderr, "[D3D12] no picture window (error %lu): the picture is stretched to the window%c", (unsigned long)GetLastError(), 10);
++}
++
+ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+     /* While the text panel is up, the keyboard types into it (and Esc cancels
+@@ -1262,6 +1301,10 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+             win_close(hwnd);   /* 7937 */
+         if (wp == VK_F11 && !(lp & 0x40000000)) win_set_fullscreen(hwnd, !s_win_full);
+         return 0;
++    case WM_SIZE: view_place(hwnd); break;   /* 8104 */
++    case WM_ERASEBKGND:                       /* 8104: the bars are the game's window itself, black */
++        if (s_view_hwnd) { RECT rc; GetClientRect(hwnd, &rc); FillRect((HDC)wp, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH)); return 1; }
++        break;
+     case WM_SIZING: {   /* 2500: keep the game's aspect ratio while the frame is dragged */
+         RECT* r = (RECT*)lp;
+         RECT fr = {0, 0, 0, 0};
+@@ -1327,10 +1370,11 @@ static HWND create_window(u32 width, u32 height, const char* title)
+     HWND h = CreateWindowExA(
+         0, "ps3recomp_d3d12",
+         title ? title : "ps3recomp (D3D12)",
+-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
++        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,   /* 8104 */
+         CW_USEDEFAULT, CW_USEDEFAULT,
+         wr.right - wr.left, wr.bottom - wr.top,
+         NULL, NULL, GetModuleHandle(NULL), NULL);
++    if (h) view_create(h, width, height);   /* 8104 */
+     { const char* fs = getenv("FULLSCREEN");   /* 2500 */
+       if (h && fs && fs[0] == '1') win_set_fullscreen(h, 1); }
+     if (h) refresh_report(h, s_win_full);   /* 8051 */
+@@ -1699,7 +1743,7 @@ static void ds_present(u32 fi)
+ {
+     u32 ww = s_ds_sc_w, wh = s_ds_sc_h;   /* minimised (client 0x0) or no filter: the size it has */
+     RECT rc;
+-    if (s_ds_pso && s_ds_follow && GetClientRect(s_d3d.hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {   /* 8003: GRADE alone keeps the render size */
++    if (s_ds_pso && s_ds_follow && GetClientRect(d3d_view(), &rc) && rc.right > 0 && rc.bottom > 0) {   /* 8003: GRADE alone keeps the render size */
+         /* smaller than the render in either direction: the client size, filtered; else the render size, stretched by DXGI */
+         const int smaller = (u32)rc.right < s_d3d.bb_w || (u32)rc.bottom < s_d3d.bb_h;
+         ww = smaller ? (u32)rc.right : s_d3d.bb_w; wh = smaller ? (u32)rc.bottom : s_d3d.bb_h;
+@@ -1794,6 +1838,7 @@ static void ds_shutdown(void)
+     s_ds_noresize = 0; s_ds_fv = 0;
+ }
+ 
++static HWND d3d_view(void) { return s_view_hwnd ? s_view_hwnd : s_d3d.hwnd; }   /* 8104 */
+ static int init_d3d12(u32 width, u32 height)
+ {
+     HRESULT hr;
+@@ -1891,7 +1936,7 @@ static int init_d3d12(u32 width, u32 height)
+     IDXGISwapChain1* swap_chain1 = NULL;
+     hr = factory->lpVtbl->CreateSwapChainForHwnd(
+         factory, (IUnknown*)s_d3d.cmd_queue,
+-        s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
++        d3d_view(), &sc_desc, NULL, NULL, &swap_chain1);   /* 8104: the picture window */
+     if (FAILED(hr)) {
+         printf("[D3D12] ERROR: CreateSwapChainForHwnd failed (0x%08lX)\n", hr);
+         factory->lpVtbl->Release(factory);
