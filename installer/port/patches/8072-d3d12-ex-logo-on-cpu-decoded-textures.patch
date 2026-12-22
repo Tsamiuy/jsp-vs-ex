@@ -1,0 +1,100 @@
+Patch 8072 (applied last, after patch 2067 it builds on): the title logo's "+" becomes "EX" also when the logo texture was decoded on the CPU.
+
+Patch 2013 replaces a region of the title logo (a DXT5 1024 x 531 layer pair and a 241 x 136 copy) with art that is supplied
+separately. It decodes the BC3 blocks of its region, draws the art over them and encodes them again. Since patch 2067 a
+DXT texture whose height is not a multiple of 4 (531) is decoded to RGBA8 on the CPU before it is uploaded, so the buffer holds
+pixel rows, not BC3 blocks. The hook was still called as if it held blocks: the re-encoded blocks landed in the picture as raw
+bytes at pixel (748, 104), a strip of coloured dots about 156 x 22 pixels right of the logo's top, and the "+" stayed.
+
+jex_apply and jex_apply_small now get the buffer's form (the caller passes !bc_cpu): for RGBA8 they read and write their region
+as pixels and log "[EXLOGO] ... patched, N pixels (RGBA8)". The BC3 path is unchanged (BC_NATIVE=1 keeps it). JSP_EX_LOGO=0
+leaves the logo alone, as before.
+
+Tested on a Windows PC (US disc): "EX" shows and the strip is gone, log [EXLOGO] logo layer patched, 9939 pixels (RGBA8);
+with BC_NATIVE=1 the BC3 path gives the same title (691 of 858 blocks re-encoded); JSP_EX_LOGO=0 leaves the logo alone.
+Not tested: the 241 x 136 copy (the game did not upload it in these runs), the EU disc.
+
+diff --git a/libs/video/jsp_ex_logo.h b/libs/video/jsp_ex_logo.h
+index 1088d2a..3c0b0d2 100644
+--- a/libs/video/jsp_ex_logo.h
++++ b/libs/video/jsp_ex_logo.h
+@@ -123,14 +123,15 @@ static void jex_bc3_encode(const uint8_t* px, uint8_t* b) {
+ /* Called after level 0 of a texture was copied to dst (rows of `pitch` bytes, one row per block row); src is the guest
+  * texture. Returns 1 when the logo was patched. */
+ static int jex_apply(const uint8_t* src, uint32_t w, uint32_t h, int is_bc3_linear, uint8_t* dst, uint32_t pitch) {
+-    if (!is_bc3_linear || w != 1024 || (h != 531 && h != 532) || !jex_enabled()) return 0;
++    if (w != 1024 || (h != 531 && h != 532) || !jex_enabled()) return 0;   /* is_bc3_linear 0: dst holds RGBA8 pixel rows (decoded on the CPU, patch 2067) */
+     uint64_t hh = jex_fnv64(src, JEX_BYTES);
+     int layer = hh == 0x8103875aa670528cull ? 1 : hh == 0x716bb472d9e1e9ecull ? 2 : 0;   /* ef, logo */
+     if (!layer) return 0;
+     const uint8_t* art = jex_art();
+     if (!art) return 0;
+     static uint8_t rgba[JEX_W * JEX_H * 4];
+-    for (int by = 0; by < JEX_H / 4; by++) for (int bx = 0; bx < JEX_W / 4; bx++) {
++    if (!is_bc3_linear) { for (int y = 0; y < JEX_H; y++) memcpy(rgba + (size_t)y * JEX_W * 4, dst + (size_t)(JEX_Y0 + y) * pitch + (size_t)JEX_X0 * 4, JEX_W * 4); }
++    else for (int by = 0; by < JEX_H / 4; by++) for (int bx = 0; bx < JEX_W / 4; bx++) {
+         uint8_t px[64]; jex_bc3_decode(dst + (size_t)(JEX_Y0 / 4 + by) * pitch + (size_t)(JEX_X0 / 4 + bx) * 16, px);
+         for (int i = 0; i < 16; i++) memcpy(rgba + ((by * 4 + i / 4) * JEX_W + bx * 4 + i % 4) * 4, px + i * 4, 4);
+     }
+@@ -148,6 +149,13 @@ static int jex_apply(const uint8_t* src, uint32_t w, uint32_t h, int is_bc3_line
+             p[3] = (uint8_t)((oa + 127) / 255);
+         }
+     }
++    if (!is_bc3_linear) {   /* RGBA8: the region goes back as pixels */
++        int npx = 0;
++        for (int i = 0; i < JEX_W * JEX_H; i++) npx += memcmp(rgba + i * 4, orig + i * 4, 4) != 0;
++        for (int y = 0; y < JEX_H; y++) memcpy(dst + (size_t)(JEX_Y0 + y) * pitch + (size_t)JEX_X0 * 4, rgba + (size_t)y * JEX_W * 4, JEX_W * 4);
++        fprintf(stderr, "[EXLOGO] %s layer patched, %d pixels (RGBA8)%c", layer == 1 ? "ef" : "logo", npx, 10);
++        return 1;
++    }
+     int changed = 0;
+     for (int by = 0; by < JEX_H / 4; by++) for (int bx = 0; bx < JEX_W / 4; bx++) {
+         uint8_t px[64], po[64];
+@@ -169,13 +177,16 @@ static int jex_apply(const uint8_t* src, uint32_t w, uint32_t h, int is_bc3_line
+  * ASSUMPTION: same bytes on every region). The same cross clear and art, box-filtered into that grid. */
+ #define JEXS_SC 0.2755
+ static int jex_apply_small(const uint8_t* src, uint32_t w, uint32_t h, int is_bc3_linear, uint8_t* dst, uint32_t pitch) {
+-    if (!is_bc3_linear || w != 241 || h != 136 || !jex_enabled()) return 0;
++    if (w != 241 || h != 136 || !jex_enabled()) return 0;
+     if (jex_fnv64(src, 61u * 34u * 16u) != 0xdcd2950bec4ee40eull) return 0;
+     const uint8_t* art = jex_art();
+     if (!art) return 0;
+     enum { X0 = 188, Y0 = 108, BW = 14, BH = 7, PW = BW * 4, PH = BH * 4 };
+     static uint8_t rgba[PW * PH * 4], orig[PW * PH * 4];
+-    for (int by = 0; by < BH; by++) for (int bx = 0; bx < BW; bx++) {
++    const int cw = (int)w - X0 < PW ? (int)w - X0 : PW;   /* RGBA8: the pixels the texture really has in the region */
++    if (!is_bc3_linear) { memset(rgba, 0, sizeof rgba);
++        for (int y = 0; y < PH; y++) memcpy(rgba + (size_t)y * PW * 4, dst + (size_t)(Y0 + y) * pitch + (size_t)X0 * 4, (size_t)cw * 4); }
++    else for (int by = 0; by < BH; by++) for (int bx = 0; bx < BW; bx++) {
+         uint8_t px[64]; jex_bc3_decode(dst + (size_t)(Y0 / 4 + by) * pitch + (size_t)(X0 / 4 + bx) * 16, px);
+         for (int i = 0; i < 16; i++) memcpy(rgba + ((by * 4 + i / 4) * PW + bx * 4 + i % 4) * 4, px + i * 4, 4);
+     }
+@@ -198,6 +209,13 @@ static int jex_apply_small(const uint8_t* src, uint32_t w, uint32_t h, int is_bc
+         for (int k = 0; k < 3; k++) { double sc = ps[k] / as; p[k] = (uint8_t)((sc * sa + p[k] * da * (1 - sa)) / oa + 0.5); }
+         p[3] = (uint8_t)(oa * 255 + 0.5);
+     }
++    if (!is_bc3_linear) {
++        int npx = 0;
++        for (int y = 0; y < PH; y++) for (int x = 0; x < cw; x++) npx += memcmp(rgba + (y * PW + x) * 4, orig + (y * PW + x) * 4, 4) != 0;
++        for (int y = 0; y < PH; y++) memcpy(dst + (size_t)(Y0 + y) * pitch + (size_t)X0 * 4, rgba + (size_t)y * PW * 4, (size_t)cw * 4);
++        fprintf(stderr, "[EXLOGO] 241x136 title logo patched, %d pixels (RGBA8)%c", npx, 10);
++        return 1;
++    }
+     int changed = 0;
+     for (int by = 0; by < BH; by++) for (int bx = 0; bx < BW; bx++) {
+         uint8_t px[64], po[64];
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8efebe2..1b8a5e1 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -6827,8 +6827,8 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+     /* Patch 2013: the title logo's "+" becomes "EX" (JSP_EX_LOGO=0 = off). */
+     int jex_hit = 0;
+     if (!cube && tl.fmt == RSX_TEXFMT_BC3 && !tl.swizzled)
+-        { jex_hit  = jex_apply(vm_base + off, w, h, 1, (u8*)mapped, pitch);
+-          jex_hit |= jex_apply_small(vm_base + off, w, h, 1, (u8*)mapped, pitch); }
++        { jex_hit  = jex_apply(vm_base + off, w, h, !bc_cpu, (u8*)mapped, pitch);
++          jex_hit |= jex_apply_small(vm_base + off, w, h, !bc_cpu, (u8*)mapped, pitch); }
+     s_jml_hit = (!cube && tl.fmt == RSX_TEXFMT_BC3 && !tl.swizzled)
+               ? jml_apply(vm_base + off, w, h, (u8*)mapped, pitch) : 0;
+     /* Patch 7995 (TEX_DUMP): a key seen for the first time: decode level 0 again from guest memory into a buffer of our
