@@ -116,6 +116,7 @@ static const Item k_items[] = {
     { "REMASTER_MENUS",  G_DISPLAY,  "Remastered menus", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "feat_training_menu.cpp remaster_on(), static (unset = off: the game's own Training pause menu; the settings window's box; never in a rollback run)" },
     { "TITLE_STATS",     G_DISPLAY,  "FPS in the window title", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "toolkit 2500/0007 (the launchers set 0 when unset)" },
     { "SKIP_LOGOS",      G_DISPLAY,  "Skip opening logos", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "feat_skip_logos.cpp, once at start (unset = off; the copyright notice, the opening movie and the title stay)" },
+    { "FPS_60",          G_DISPLAY,  "60 FPS", k_off_on_v, k_off_n, 2, 0, 0, NEXT_START, "feat_fps_probe.cpp jsp_fps60_env(), once at the start of main (unset = off: the game's own 30; offline only, off in a run for rollback play)" },
     { "SHADOW_SCALE",    G_GRAPHICS, "Shadows", k_shadow_v, k_shadow_n, 4, 1, 1, NEXT_START, "toolkit 2502, static cache" },
     { "SHADOW_RANGE",    G_GRAPHICS, "Shadow distance", k_srange_v, k_srange_n, 2, 0, 0, LIVE, "jsp_game.cpp shadow_range_tick" },
     { "MODEL_DETAIL",    G_GRAPHICS, "Model detail", k_mdetail_v, k_mdetail_n, 3, 0, 0, LIVE, "jsp_game.cpp lod_select_hook" },

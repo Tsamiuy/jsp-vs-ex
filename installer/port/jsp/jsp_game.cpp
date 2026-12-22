@@ -169,6 +169,10 @@ __attribute__((weak)) void model_preview_icall(uint32_t target, uint64_t* gpr);
 /* feat_arcade_coop.cpp (Arcade for 2 Players: a 1 Player / 2 Players window, Player 2 plays the partner in split screen); weak: absent = Arcade as before */
 __attribute__((weak)) void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void arc_coop_icall(uint32_t target, uint64_t* gpr);   /* a test switch of that file */
+/* feat_fps_probe.cpp (the 60 FPS mode, off unless its switches are set; weak: absent = nothing) */
+__attribute__((weak)) void fps_probe_icall(uint32_t target, uint64_t* gpr);
+__attribute__((weak)) int fps_probe_icall_skip(uint32_t target, uint64_t* gpr);   /* 1: leave this call out (test switches of that file, off by default) */
+extern "C" __attribute__((weak)) void fps_probe_pad(uint32_t port, uint16_t b);
 int mp_page_now();   /* feat_menu_pages.cpp: 0 the top page, 1 Battle Modes */
 
 namespace {
@@ -2820,6 +2824,8 @@ static __attribute__((noinline)) int training_icall_full(uint32_t target, uint64
     if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
     if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
     if (model_preview_icall) model_preview_icall(target, gpr);   /* feat_model_preview.cpp */
+    if (fps_probe_icall) fps_probe_icall(target, gpr);   /* feat_fps_probe.cpp */
+    if (fps_probe_icall_skip && fps_probe_icall_skip(target, gpr)) return 1;
     if (target == 0x003959C8u) {
         if (!JSP_LOD_ENTRY_HOOKS_VERIFIED || !jsp_lod_hooks_active()) lod_select_hook((uint32_t)gpr[3]);
         return 0; // the verified entry wrapper applies it exactly once
@@ -4524,6 +4530,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     /* after the Arcade file: on the partner's box of Arcade for 2 Players that file adds Player 2's pad to Player 1's, and the
      * viewer's list must see (and keep from the hidden grid) those presses too */
     if (model_preview_pad) model_preview_pad(port, b, lx, ly);   /* feat_model_preview.cpp */
+    if (fps_probe_pad) fps_probe_pad(port, *b);   /* feat_fps_probe.cpp */
     if (port == 1 && g_tb_running && !pause_up()) { *b = g_tb_buttons[1]; *lx = g_tb_lx[1]; *ly = g_tb_ly[1]; }
     else if (port == 1 && !g_two_players) {
         static const bool always = [] { const char* e = std::getenv("PAD_P2_ALWAYS"); return e && *e == '1'; }();

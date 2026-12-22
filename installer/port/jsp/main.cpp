@@ -204,13 +204,56 @@ extern "C" unsigned ppu_boot_frames_presented(void)
     return (unsigned)g_frames_presented;
 }
 
+extern "C" void (*g_rsx_prep_gate)(void);   /* cellGcmSys.c: set by the D3D12 backend once prepare runs on the drawing thread */
+/* STALL_EXIT_MS=<ms> (test switch, off by default; from Experiments): once 600 frames have been presented, the game
+ * ends itself (exit code 98) when no frame was presented for <ms>: a test run must not keep feeding a graphics card
+ * that stopped answering. */
+static DWORD WINAPI stall_exit_main(LPVOID arg)
+{
+    const DWORD limit = (DWORD)(uintptr_t)arg;
+    LONG last = 0; ULONGLONG t_last = GetTickCount64();
+    for (;;) {
+        Sleep(50);
+        const LONG now = g_frames_presented;
+        const ULONGLONG t = GetTickCount64();
+        if (now != last) { last = now; t_last = t; continue; }
+        if (now < 600 || t - t_last < limit) continue;
+        fprintf(stderr, "[stall] no frame presented for %llu ms after %ld frames: the game ends itself (STALL_EXIT_MS)\n", (unsigned long long)(t - t_last), (long)now);
+        fflush(stderr); fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 98);
+    }
+    return 0;
+}
+/* The 60 FPS mode's frame end (feat_fps_probe.cpp, FPS_FLIP_SYNC; from Experiments): the frame clock says which flips it
+ * has served, that is presented (the frame's guest memory is read) and then walked on to `put`. g_flip_served is a flip
+ * request count (cellGcm_flip_request_count, one per flip marker the walker reaches). Nothing reads it at 30. */
+extern "C" { volatile LONG g_flip_served = 0; HANDLE g_flip_served_ev = nullptr; }
+static int s_flip_owed = 0; static unsigned s_flip_owed_req = 0;
+static inline void flip_served_mark(void)
+{
+    if (!s_flip_owed) return;
+    s_flip_owed = 0;
+    if (g_rsx_prep_gate) g_rsx_prep_gate();
+    InterlockedExchange(&g_flip_served, (LONG)s_flip_owed_req);
+    if (g_flip_served_ev) SetEvent(g_flip_served_ev);
+}
 static void present_guest_frame(void)
 {
+    static int stall = -1;
+    const unsigned flip_req = cellGcm_flip_request_count();   /* the flips reached so far: this present shows the last of them */
+    if (stall < 0) {
+        const char* w = getenv("STALL_EXIT_MS"); const int ms = (w && *w) ? atoi(w) : 0; stall = 0;
+        if (ms >= 200) { HANDLE h = CreateThread(nullptr, 0, stall_exit_main, (LPVOID)(uintptr_t)ms, 0, nullptr); if (h) CloseHandle(h);
+                         fprintf(stderr, "[stall] STALL_EXIT_MS: the game ends itself when no frame is presented for %d ms\n", ms); }
+    }
     rsx_backend_present();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
     InterlockedIncrement(&g_frames_presented);
+    s_flip_owed = 1; s_flip_owed_req = flip_req;
 }
+extern "C" double fps_probe_gap(void) __attribute__((weak));   /* feat_fps_probe.cpp (the 60 FPS mode): vblanks per flip, the game's 2 */
+extern "C" int jsp_fps60_env(void) __attribute__((weak));   /* feat_fps_probe.cpp: the setting "60 FPS" (FPS_60=1) puts the mode's switches into the environment */
 
 #ifdef _WIN32
 /* ENHANCEMENT (hybrid CPUs, test10): a laptop with 4 performance and 4 efficiency cores under Windows 10 (no Thread Director) ran every
@@ -318,6 +361,8 @@ static DWORD WINAPI frame_clock(LPVOID)
     unsigned  last_flip = 0;
     ULONGLONG next_tick = GetTickCount64();
 
+    g_flip_served_ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);   /* the 60 FPS mode: wakes the game thread waiting at its frame end */
+
     /* VBLANK_QPC (on by default, VBLANK_QPC=0 = the old tick): the 60 Hz vblank/flip tick off
      * QueryPerformanceCounter at exactly 1000/60 ms, and the idle wait never runs past the next tick.
      * GetTickCount64 only advances in 15-16 ms steps, even with timeBeginPeriod(1), so with
@@ -350,7 +395,12 @@ static DWORD WINAPI frame_clock(LPVOID)
             const double qms = (double)qn.QuadPart * 1000.0 / (double)qf.QuadPart;
             const double left = q_next - qms;
             unsigned w = left <= 0.0 ? 0u : (unsigned)(left + 0.999);
-            if (w > 4) w = 4;
+            /* FRAME_IDLE_MS=<1..4> (default 4; from Experiments): the longest idle wait of this loop. Nothing wakes the
+             * wait when the game asks for a flip, so the drain of a finished frame started up to 4 ms after the request. */
+            static unsigned idle_cap = 0;
+            if (!idle_cap) { const char* e = getenv("FRAME_IDLE_MS"); const int v = e && *e ? atoi(e) : 4; idle_cap = v < 1 ? 1u : v > 4 ? 4u : (unsigned)v;
+                             if (idle_cap != 4) fprintf(stderr, "[rsx] FRAME_IDLE_MS: the frame clock's idle wait is at most %u ms\n", idle_cap); }
+            if (w > idle_cap) w = idle_cap;
             /* LATE_FLIP (experiment 2026-11-13, default on, LATE_FLIP=0 off). J-Stars paces itself by the vblank ticks and
              * waits for a vblank after each flip. A frame that took a little over 33.3 ms had its flip completed by the
              * overdue tick as soon as the drain and the present were through, but the vblank the game waits for after
@@ -366,7 +416,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             static int late = -1, late_dbg = 0, q_held = 0;
             static double q_last_done = 0.0, late_vb = 2.5, q_t0 = 0.0;
             static unsigned n_late = 0, n_gate = 0, n_dbg = 0;
-            const double q_gap = 2.0 * q_period;   /* one flip per 33.3 ms */
+            const double q_gap = (fps_probe_gap ? fps_probe_gap() : 2.0) * q_period;   /* one flip per 33.3 ms */
             if (turbo_reset) { turbo_reset = 0; q_last_done = 0.0; q_held = 0; }   /* after a rollback replay (JSP_STEP_TURBO) */
             if (late < 0) { const char* e = getenv("LATE_FLIP"); late = (e && *e == '0') ? 0 : 1;
                             const char* v = getenv("LATE_VBLANK_MS"); if (v && *v) late_vb = atof(v);
@@ -386,7 +436,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                         present_guest_frame();
                         last_flip = cellGcm_flip_request_count();
                     }
-                    if (rsx_ok) cellGcm_rsx_process_fifo();
+                    if (rsx_ok) { cellGcm_rsx_process_fifo(); flip_served_mark(); }
                     if (late_vb > 0.0) q_next = qms + late_vb;
                     else if (late_now) q_next = qms + q_period;
                     if (gate_done) { if ((++n_gate % 600) == 1) fprintf(stderr, "[rsx] LATE_FLIP: %u early flips held to 33.3 ms so far\n", n_gate); }
@@ -430,7 +480,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                     present_guest_frame();
                     last_flip = cellGcm_flip_request_count();
                 }
-                if (rsx_ok) cellGcm_rsx_process_fifo();
+                if (rsx_ok) { cellGcm_rsx_process_fifo(); flip_served_mark(); }
                 q_next += q_period;
                 qfired++;
                 if (was_late && late_vb > 0.0) {   /* rule 1: the vblank the game waits for after this flip comes soon */
@@ -462,7 +512,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
-            if (rsx_ok) cellGcm_rsx_process_fifo();
+            if (rsx_ok) { cellGcm_rsx_process_fifo(); flip_served_mark(); }
             next_tick += 16;             /* ~60 Hz */
             fired++;
         }
@@ -479,7 +529,7 @@ outer_cadence:
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
-            cellGcm_rsx_process_fifo();
+            { cellGcm_rsx_process_fifo(); flip_served_mark(); }
 
             if (rsx_backend_pump() != 0) {
                 rsx_ok = 0;              /* window closed */
@@ -713,6 +763,7 @@ int main(int argc, char** argv)
         return 2;
     }
     if (parse_paths(argc, argv) != 0) return 2;
+    if (jsp_fps60_env) jsp_fps60_env();   /* before anything reads a switch (an --env FPS_60=1 above counts too) */
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")

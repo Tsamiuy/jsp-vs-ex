@@ -146,6 +146,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "SHADOW_SCALE", "video: presentation only" }, { "UI_SCALE", "video: HUD size" }, { "AA_MODE", "video" },
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
+    { "FPS_60", "frame rate (offline only): read once at start and left alone in a run for rollback play; its switches (FPS_RATE, FPS_WAIT_N, LATE_FLIP) are debug switches, so a session refuses to start while they are set" },
     { "REMASTER_MENUS", "menus: presentation only (the Training pause menu's look and pages; the menu is off in a rollback run or session)" },
     { "SKIP_LOGOS", "boot: presentation only (the company logos before the title; read once at start, before any session)" },
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
@@ -190,6 +191,7 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump
     { "TEX_HD_DIR", Trigger::NonEmpty },   // toolkit 7995 (hdtex P1, dev-only): replacement folder
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
+    { "FPS_RATE", Trigger::NonZero }, { "FPS_WAIT_N", Trigger::NonZero }, { "FPS_VBLANK_X", Trigger::NonEmpty },   // feat_fps_probe.cpp: the 60 FPS mode keeps another engine frame rate (offline only; the file itself does nothing in a session). The setting FPS_60=1 sets these at start, except in a run for rollback play.
     { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
     { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s
     { "JSP_GHOST_SLOT", Trigger::NotEqual, "2" },   // jsp_ghost_core.h (ghost P1 test layout): the ghost drives Player 1's port
