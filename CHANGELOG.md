@@ -20,6 +20,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 **Fixed**
 
 - The picture is no longer stretched in a window or on a screen that is not 16:9 (16:10, ultrawide): it keeps its shape, with black bars.
+- Text that scrolls inside a window (long descriptions, lists) no longer runs over the edge of the window.
 
 ### Technical changes
 
@@ -40,6 +41,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Rollback (experimental):** the game's sound archive (`partition_op_sound_ps3.cpk`) is held in RAM during a rollback session (`jsp_sound_preload.cpp`, started from `jsp_net_game_install`, the pure rules in `jsp_sound_preload_rule.h`), so the sound library's file reads, which the tick-boundary wait stops for, come from memory instead of the disk. The archive is preloaded when the game first opens it (the hdd0 install copy is preferred over the disc copy), each session start logs how much is still resident and reads the rest again, and the size is budgeted by `JSP_SOUND_PRELOAD_MB` (default 512, 0 = off; never more than half of the free RAM above a 1 GB reserve, and a quarter of the RAM on a PC under 12 GB). Only with `JSP_ROLLBACK=1`; nothing else changes. From jamesdwise45-spec's community build. Tested: `installer/tools/sound_preload_test.sh` passes with the pure rules alone and with the toolkit exported from the pinned toolkit (189 patches), where it builds the glue itself and preloads a synthetic file (the preload log lines and two session starts checked); `tools/ci/repo_checks.py` reports 0 problems. Not tested: the real 381 MB archive, a game run or a rollback session with this change, the Windows build of the glue, whether the hitches are gone.
 - **Training menu:** the Yes / No box's lock (`g_yn_mu`) and the layer's last pictures (`g_layer_ready`) in `installer/port/jsp/feat_training_menu.cpp` are never destroyed, as the paint worker's state (`PaintShared`) already is. The port leaves through `exit()` (the quit after a closed window, or the game's own exit) without stopping the render thread, which may still refill the box's room from those pictures in a HUD draw while the statics are torn down.
 - **Graphics (window shapes):** toolkit patch 8104 draws into a child window kept at 16:9 and centred in the game's window; the bars are the window itself, black. A 16:9 window is unchanged; `ASPECT_BARS=0` stretches as before. Tested on a Windows PC in 16:9, 16:10, 21:9 and 32:9, fight and pause. (#381)
+- **Graphics (scissor):** toolkit patch 8105 applies the game's scissor rectangle to draws, with the same transform as the draw for a HUD piece scaled by the Fight HUD size (`GUEST_SCISSOR=0` off). Tested on a Windows PC: the Hint window in Arcade keeps its text inside. (#382)
 
 #### Changed
 
