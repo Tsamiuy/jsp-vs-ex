@@ -26,6 +26,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - Text that scrolls inside a window (long descriptions, lists) no longer runs over the edge of the window.
 - No more crash at start when the game is held to only a few processor threads (for example with a tool that sets which processors it may use).
 - On a processor without AVX2 and FMA the game now says so at start instead of closing without a word.
+- **The K.O. portrait stays in one piece at a smaller Fight HUD size.** With the Fight HUD size below 100%, the portrait that appears under the win gauge when a fighter is knocked out came apart: its ring and its "K.O.!!" text kept their place and size while the face and the bars shrank. They now shrink together.
 
 ### Technical changes
 
@@ -51,6 +52,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 - **Graphics (scissor):** toolkit patch 8105 applies the game's scissor rectangle to draws, with the same transform as the draw for a HUD piece scaled by the Fight HUD size (`GUEST_SCISSOR=0` off). Tested on a Windows PC: the Hint window in Arcade keeps its text inside. (#382)
 - **Graphics (pipeline warm-up):** toolkit patch 8107 counts the logical processors the process may use, not the PC's, for the pipeline builders; a process held to 4 processors got 8 builders and crashed at start in 12 of 43 starts, 0 of 15 with 2. It also reuses a texture unit resolved earlier in a batch (`TEXU_CACHE=0` off). Tested on a Windows PC with an affinity mask on a test build. (#384)
 - **Game (start):** new `installer/port/jsp/jsp_cpu_check.c` shows a message on a processor without AVX2 or FMA. Tested on a Windows PC under an emulated processor without AVX2; a normal start is unchanged. (#385)
+- **Game (HUD):** the K.O. slots under the win gauge's left end (the knocked-out fighter's round portrait, its ring, its face and the "K.O.!!" text, and a second row 0.333 lower for a second K.O.) follow the Fight HUD size. `ui_scale` in `installer/port/jsp/jsp_game.cpp` now tells these pieces by span: a bar piece at the top (off the centre, 0.3 wide or more) starts it and the next full-screen pass ends it; in the span a piece goes with the top cluster by how far left its centre is (full at -0.6, none at 0), so the big "K.O.!!" that flies in from the centre keeps its size there and arrives at the slot's. At 100% nothing changes; the portrait's own burn at a K.O. is the game's effect (seen in the same way in RPCS3). Fixes the size part of #261 and #360. Tested on a Windows PC (US disc): Fight HUD size 75%, 50% and 100%, Free Battle K.O.s. Not tested: 2 Players split screen, 3 vs 3, a Victory Burst running at the moment of a K.O., the EU disc. (#389)
 
 #### Changed
 
