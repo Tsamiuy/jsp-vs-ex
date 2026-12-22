@@ -14,6 +14,7 @@ all     | installer/tools/recomplauncher_test.py {scratch}
 all     | installer/tools/lan_discover_test.py
 all     | installer/tools/online_option_test.py
 all     | installer/tools/quote_arg_test.py
+all     | installer/tools/prepare_args_test.py {scratch}
 all     | installer/tools/support_bundle_test.py
 all     | installer/tools/unlock_option_test.py
 all     | installer/tools/repsn_app_bundle_test.py
