@@ -32,9 +32,13 @@
 //     a card up by hash skips it: only the character select grid is meant, other screens are unverified. ASSUMPTION: the donor's card is in the
 //     shared set on every screen that shows the grid; a per-id pak (chara_256_ico_%03d_ALL_m.pak, func_0043521C, no static caller seen) might
 //     mean the donor's card is not in the set on some screen. Both go on the GPU-run checklist.
+//   * The select screen's name bubble (func_0018BAB4) and the displayed name (func_0033A1A0) look the fighter id up in tables that have no
+//     row for an added id (a blank bubble, no name). Both take the donor (card_as, else logo_as) instead; the name then switches to the
+//     added id's own row of A_CharacterName_<LANG>.pak when a mod serves it populated (hooks at the end of the US branch below).
 // ASSUMPTION: the free areas below are never used by the game or the runtime: no pointer in the image refers to them and the runtime
 // allocators keep elsewhere (checked by reading the image and the allocator ranges, not by a memory trace).
 // A fight with an added fighter is untested: nothing here serves model, voice or card data.
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -44,7 +48,7 @@
 #include "ppu_recomp.h"
 #include "jsp_region.h"
 #include "jsp_hook_chain.h"
-#include "jsp_mods_core.h"   // pure rules (the card name redirect)
+#include "jsp_mods_core.h"   // pure rules (the card name redirect, the name bubble and name row)
 
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 extern "C" int jsp_mods_roster_fighters(int* id, int* logo_as, int* owned, int cap);   /* jsp_mods.cpp: the applied mods' fighters */
@@ -207,6 +211,74 @@ extern "C" void jsp_card_as_leave(ppu_context*)
     jmods::card_redirect_leave([](uint32_t a, uint8_t v) { vm_write8(a, v); }, t_card);
 }
 
+// The stock fighter an added id stands in for on the name bubble and the displayed name: its card donor ("card_as"), else its "logo_as"
+// (a mod with its own card has no card_as). The pure rule is jmods::roster_name_donor (jsp_mods_core.h, host test test_name_bubble).
+static int donor_of(int id)
+{
+    return jmods::roster_name_donor(id, g_card_ids, g_card_donors, g_card_n, [](int a) {
+        for (int i = 0; i < g_added_n; ++i) if (g_added[i].id == a && g_added[i].logo_as >= 0) return g_added[i].logo_as;
+        return -1;
+    });
+}
+
+// ENHANCEMENT (roster): func_0018BAB4 @0x0018BAB4 (r3, r4 = fighter id) looks the id up in a fixed 53-pair table (0x00757108, {id, bubble
+// style 0..2}; -1 on a miss) for the select screen's name bubble ("chip_hukidashi_%03d.png", func_0018D7BC @0x0018D7BC, its only caller, at
+// 0x0018D878). Added ids 19..21 are not in it (-1: a blank white box). Redirect r4 to the fighter's donor; r4 is an argument register the
+// callee only reads, and r3 is overwritten by the result, so nothing has to be put back.
+extern "C" void jsp_bubble_as_enter(ppu_context* c)
+{
+    if (g_added_n <= 0 || !g_live) return;
+    const int d = donor_of((int)(int32_t)c->gpr[4]);
+    if (d >= 0) c->gpr[4] = (uint64_t)(int64_t)d;
+}
+extern "C" void jsp_bubble_as_leave(ppu_context*) {}
+
+// ENHANCEMENT (roster): display name for added fighters. func_0033A1A0 @0x0033A1A0 (text, r4 = fighter id) looks up the id's record
+// (func_00442F68 @0x00442F68: a list at +0x34, count at +0x1C8, id at record +4, name row at +0xC, 0 on a miss; added ids have none) and
+// fetches that row of text table 0xB (A_CharacterName_<LANG>.pak) via func_0033A4C0 @0x0033A4C0 -> func_0033A464 @0x0033A464, which returns
+// the table; func_0033A4C0 keeps the row in r29 across that call and reads table + 0x10 + row * 0x30 after it. For an added id the record
+// is resolved via its donor, then the row is switched to the added id's own when jmods::name_row_for finds it populated (its ASSUMPTIONs
+// are in jsp_mods_core.h), else the donor's name shows.
+// The redirect is on the callee, so it applies at every caller of func_0033A1A0, not only Character Select: 0x00114A3C, 0x0018F518,
+// 0x00198A08, 0x002A76C8 and 0x003FF688 (the five direct calls in the US 1.00 image). Only an added id with a donor is changed at any of them.
+namespace {
+thread_local int t_name_id = -1;
+thread_local bool t_name_fetch = false;
+std::atomic<uint64_t> g_name_said{0};   // added ids whose first name lookup was logged (hooks run on several guest threads)
+}  // namespace
+
+extern "C" void jsp_name_as_enter(ppu_context* c)
+{
+    t_name_id = -1;
+    if (g_added_n <= 0 || !g_live) return;
+    const int id = (int)(int32_t)c->gpr[4];
+    const int d = donor_of(id);
+    if (d >= 0) { t_name_id = id; c->gpr[4] = (uint64_t)(int64_t)d; }
+}
+extern "C" void jsp_name_as_leave(ppu_context* c)
+{
+    if (t_name_id >= 0 && t_name_id < 64) {
+        const uint64_t bit = 1ull << (unsigned)t_name_id;
+        if (!(g_name_said.fetch_or(bit, std::memory_order_relaxed) & bit))
+            std::fprintf(stderr, "[roster] name: id %d -> text %08X\n", t_name_id, (uint32_t)c->gpr[3]);
+    }
+    t_name_id = -1;
+    t_name_fetch = false;
+}
+extern "C" void jsp_name_fetch_enter(ppu_context* c)
+{
+    t_name_fetch = t_name_id >= 0 && (int)(int32_t)c->gpr[4] == 0xB;   // table 0xB = A_CharacterName
+}
+extern "C" void jsp_name_fetch_leave(ppu_context*) { t_name_fetch = false; }
+extern "C" void jsp_name_table_enter(ppu_context*) {}
+extern "C" void jsp_name_table_leave(ppu_context* c)
+{
+    if (!t_name_fetch) return;
+    t_name_fetch = false;
+    const int row = jmods::name_row_for([](uint32_t a) { return (uint32_t)vm_read32(a); }, (uint32_t)c->gpr[3], t_name_id);
+    if (row >= 0) c->gpr[29] = (uint64_t)(int64_t)row;   // func_0033A4C0 reads row r29 after this returns
+}
+
 // The unlock cheat's wrapper calls this itself when it owns the save-update hook (one registration either way).
 extern "C" void jsp_roster_after_save_update(ppu_context* c) { owned_after_update(c); }
 
@@ -265,6 +337,14 @@ extern "C" void jsp_register_roster_overrides(void)
 #else   // !JSP_US_CODE: the symbols the rest of the port links to, doing nothing
 extern "C" void jsp_card_as_enter(ppu_context*) {}
 extern "C" void jsp_card_as_leave(ppu_context*) {}
+extern "C" void jsp_bubble_as_enter(ppu_context*) {}
+extern "C" void jsp_bubble_as_leave(ppu_context*) {}
+extern "C" void jsp_name_as_enter(ppu_context*) {}
+extern "C" void jsp_name_as_leave(ppu_context*) {}
+extern "C" void jsp_name_fetch_enter(ppu_context*) {}
+extern "C" void jsp_name_fetch_leave(ppu_context*) {}
+extern "C" void jsp_name_table_enter(ppu_context*) {}
+extern "C" void jsp_name_table_leave(ppu_context*) {}
 extern "C" void jsp_roster_after_save_update(ppu_context*) {}
 extern "C" void jsp_register_roster_overrides(void)
 {

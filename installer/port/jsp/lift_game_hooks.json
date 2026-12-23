@@ -131,6 +131,10 @@
     {"addr": "0x00164478", "end": "0x00164628", "enter": "fps_tick_help_enter", "leave": "fps_tick_help_leave"},
     {"addr": "0x00100F80", "end": "0x001012E8", "enter": "fps_clock_tick_enter", "leave": "fps_noop_leave"},
     {"addr": "0x0026FEE8", "end": "0x00270094", "enter": "kow_open_enter", "leave": "kow_noop_leave"},
-    {"addr": "0x002701D4", "end": "0x00270720", "enter": "kow_screen_enter", "leave": "kow_noop_leave"}
+    {"addr": "0x002701D4", "end": "0x00270720", "enter": "kow_screen_enter", "leave": "kow_noop_leave"},
+    {"addr": "0x0018BAB4", "end": "0x0018BB04", "enter": "jsp_bubble_as_enter", "leave": "jsp_bubble_as_leave"},
+    {"addr": "0x0033A1A0", "end": "0x0033A22C", "enter": "jsp_name_as_enter", "leave": "jsp_name_as_leave"},
+    {"addr": "0x0033A4C0", "end": "0x0033A540", "enter": "jsp_name_fetch_enter", "leave": "jsp_name_fetch_leave"},
+    {"addr": "0x0033A464", "end": "0x0033A4C0", "enter": "jsp_name_table_enter", "leave": "jsp_name_table_leave"}
   ]
 }

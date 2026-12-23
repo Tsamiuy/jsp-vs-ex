@@ -1564,6 +1564,43 @@ static void test_card_as(MemIo& io)
     }
 }
 
+// ---------------------------------------------------------------------------------------------------- name bubble and name row (ENHANCEMENT)
+// The pure parts of jsp_roster.cpp's bubble and name hooks: which donor an added id takes, and when its own text row replaces the donor's.
+static void test_name_bubble()
+{
+    const int card_ids[2] = { 19, 21 }, card_donors[2] = { 18, -1 };
+    const auto logo = [](int id) { return id == 20 ? 5 : id == 21 ? 7 : -1; };
+    CHECK(jmods::roster_name_donor(19, card_ids, card_donors, 2, logo) == 18);   // card_as first
+    CHECK(jmods::roster_name_donor(20, card_ids, card_donors, 2, logo) == 5);    // no card_as: logo_as
+    CHECK(jmods::roster_name_donor(21, card_ids, card_donors, 2, logo) == 7);    // a card row without a donor falls through to logo_as
+    CHECK(jmods::roster_name_donor(3, card_ids, card_donors, 2, logo) == -1);    // a stock id: untouched
+    CHECK(jmods::roster_name_donor(19, card_ids, card_donors, 0, logo) == -1);   // card_as not live yet (g_card_n 0), no logo_as for 19
+    CHECK(jmods::roster_name_donor(19, nullptr, nullptr, 0, [](int) { return -1; }) == -1);   // no donor at all: the game's own lookup
+
+    // A fake STPK: rows at table + 0x10, 0x30 bytes each, the text size at + 4; the row count at table + 8.
+    std::map<uint32_t, uint32_t> w;
+    bool oob = false;
+    const auto rd32 = [&](uint32_t a) { auto it = w.find(a); if (it == w.end()) { oob = true; return 0u; } return it->second; };
+    const uint32_t t = 0x30000000u;
+    const auto row_size = [&](int r, uint32_t n) { w[t + 0x10u + 0x30u * (uint32_t)r + 4u] = n; };
+    w[t + 8u] = 22;
+    for (int r = 0; r < 22; ++r) row_size(r, 4);   // empty rows: BOM + NUL
+    row_size(19, 26);
+    row_size(20, 5);
+    CHECK(jmods::name_row_for(rd32, t, 19) == 19);   // populated: its own name
+    CHECK(jmods::name_row_for(rd32, t, 20) == 20);   // one byte more than empty counts
+    CHECK(jmods::name_row_for(rd32, t, 21) == -1);   // 4 bytes: empty, the donor's name stays
+    row_size(21, 0);
+    CHECK(jmods::name_row_for(rd32, t, 21) == -1);
+    CHECK(!oob);
+    CHECK(jmods::name_row_for(rd32, t, 22) == -1 && !oob);   // past the row count: the row is never read
+    w[t + 8u] = 20;
+    CHECK(jmods::name_row_for(rd32, t, 20) == -1 && jmods::name_row_for(rd32, t, 19) == 19 && !oob);
+    CHECK(jmods::name_row_for(rd32, t, -1) == -1 && jmods::name_row_for(rd32, t, 64) == -1 && !oob);   // no id / out of the roster range
+    CHECK(jmods::name_row_for(rd32, 0u, 19) == -1 && jmods::name_row_for(rd32, 0xFFF0u, 19) == -1 && !oob);   // no table
+    CHECK(jmods::name_row_for(rd32, 0xE0000000u, 19) == -1 && !oob);
+}
+
 // ---------------------------------------------------------------------------------------------------- loose files (ENHANCEMENT)
 static void test_loose()
 {
@@ -1803,6 +1840,7 @@ int main()
     test_glue(io, chara);
     test_roster(io);
     test_card_as(io);
+    test_name_bubble();
     test_loose();
     test_grown_archives();
 #ifdef MODS_GLUE_FILES
