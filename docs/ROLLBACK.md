@@ -421,7 +421,7 @@ comes up well within that time, so the match runs direct even with the relay all
   that endpoint is the one the other player's datagrams come from (a router that maps the port differently per destination
   cannot be punched either). A lost server connection or a failed request before a room exists ends the start with a reason.
   `JSP_ROLLBACK_LISTEN`, if set, must be a port from 1 to 65535, or the start is refused.
-- The client is the re-psn v0.8.0 C client, which replaces the vendored copy in the toolkit (toolkit patch 7918). The
+- The client is the open-net (formerly re-psn) v0.18.1 C client (moved up from v0.8.0), which replaces the vendored copy in the toolkit (toolkit patch 7918). The
   callers in the runtime keep their function signatures (compared by declaration text); the game's own Online Battle goes
   through the same client; the rollback runs above did not exercise that path.
 - Tests (no game, no GPU, native Linux, loopback only): `bash installer/tools/net_repsn_test.sh TOOLKIT_DIR` runs the
@@ -497,7 +497,7 @@ texts are host-tested (`installer/tools/net_online_test.sh`); the notice was see
   7915: a delivered-vblank counter.
 - 7917: one call, one address compare, one counter increment and one NULL check per RSX store, row or word run into guest
   memory, and one counter increment per FIFO drain pass.
-- 7918: the toolkit's psnr client (used by the game's own Online Battle) is the re-psn v0.8.0 one; with no re-psn online
+- 7918: the toolkit's psnr client (used by the game's own Online Battle) is the open-net (formerly re-psn) v0.18.1 one; with no re-psn online
   configured it is not used. The UDP mux has two optional hooks (a null test per datagram received and per send) and a
   64-byte larger receive buffer.
 - The port: one call and one relaxed atomic load per frame-clock pass (about every 4 ms), a NULL check per setting read,

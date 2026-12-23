@@ -1,5 +1,5 @@
 // jsp_net_repsn_client.h -- ENHANCEMENT (rollback over re-psn, direct or hole-punched): the real IPsnrTransport,
-// over the re-psn C client (toolkit patch 7918: libs/network/psnr, re-psn v0.8.0, MIT). It opens its OWN client connection (the game's sceNp client stays off: JSP_ROLLBACK and the
+// over the open-net (formerly re-psn) C client (toolkit patch 7918: libs/network/psnr, open-net v0.18.1, MIT). It opens its OWN client connection (the game's sceNp client stays off: JSP_ROLLBACK and the
 // game's own online exclude each other, jpno::resolve_env), speaks the room messages of re-psn docs/api.md "Rooms" and "UDP", and makes the UdpMux socket THE P2P socket.
 //
 // Wire format, transcribed from re-psn docs/api.md at v0.8.0 (every integer big-endian; request payload = u32 req + body, written by psnr_send; replies/pushes arrive in psnr_msg.data
