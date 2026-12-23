@@ -127,6 +127,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 3012 | fix | the tick-locked audio's output follows the level at once when it falls well under the cushion (fast pace; AUDIO_LOCK_FAST=0 turns it off). | cellAudio.c, test_audio_lock_race.c | lk_slow_burst, lk_begin, lk_report, test_time_stretch, main | AUDIO_LOCK_FAST | J-Stars |
 | 3013 | fix | AUDIO_REC=<new file> records attempted WASAPI submissions (off by default). | cellAudio.c | wasapi_poll_default, audio_backend_submit, audio_start_mix_thread | AUDIO_REC | J-Stars |
 | 3900 | experiment | AUDIO_SILENCE=1 counts the mixed cellAudio blocks that are all zero (diagnostic, off by default). | cellAudio.c | audio_mix_thread_func | AUDIO_SILENCE | J-Stars |
+| 3901 | experiment | HANG_WATCH=<seconds> prints where every guest thread is when the guest stops requesting flips (diagnostic, off by default). | ppu_hle.cpp | ps3_hle_unresolved, ps3_hle_call, ppu_hle_init | HANG_WATCH | J-Stars |
 | 6001 | fix | export the registered guest thread contexts so the port can print guest call stacks. (Upstream candidate.) | ppu_loader.cpp | ppu_resv_register |  | J-Stars |
 | 6002 | fix | g_hle_inflight is cleared after every table-dispatched HLE call, and the last call is kept apart. (Upstream candidate.) | ppu_hle.cpp | ps3_hle_call |  | J-Stars |
 | 6003 | fix | PAD_SCRIPT takes an optional hold length, "<t>:<mask>:<polls>". (Upstream candidate.) | cellPad.c |  |  | J-Stars |
