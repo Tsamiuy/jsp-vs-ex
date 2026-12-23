@@ -274,7 +274,7 @@ Over re-psn instead of a typed address (with an optional relay): see "Rollback o
    park within 1.5 s at the start), or the sound library's file threads or SPU jobs are still busy after 500 ms before or after a cycle. The
    screen shows *Rollback session ended: ...* (or *could not start*), and the other PC is told the reason by a Cancel that repeats every
    100 ms over the same 5 s as before. Everyday stalls of that size can therefore end a match: an audio device change or re-open, the
-   PC going to sleep, a starved audio thread, a long disk stall. The re-run ticks after a rollback run the same parts and cycles (their
+   PC going to sleep, a starved audio thread, a long disk stall, and now a file loader or file thread that is not idle within the limit of up to 3 s. The re-run ticks after a rollback run the same parts and cycles (their
    cost has not been measured), and the idle check counts a notify queue whose lock is contended as busy. Rollback audio locking is Windows
    only (as the tick-locked audio always was): other systems' mix thread never acknowledges a lock. Host-tested (the allowance rules, the
    game-side loop against the patch's header, the stalled sound server and file threads); built and run on no machine yet, not run in a
@@ -314,8 +314,8 @@ none has run in a real match from this code yet.
   that was **idle** at the save (its save-time wait is the file loader's, the job server's, the job workers' or the video server's idle wait)
   and is inside a job now: it comes back to that wait when the job ends, so it gets the long wait too, not the early refusal
   (`JSP_SNAPSHOT_SITE_IDLE=0` removes this). The opposite case (busy at the save, idle now) cannot come back and is still refused at once; the
-  later loader work that makes the saves see the loader idle is not part of this change, so a fight can still end that way. A desync is
-  possible too: a job the loader started and finished after the save is not undone by the restore. When the restore
+  loader barrier below makes the saves see the loader idle, so this case is rare, but it can still end a fight. A desync is
+  possible too if a job the loader started and finished after the save is not undone by the restore. When the restore
   is refused, no memory is touched (`[snap] site ... REFUSED after N ms`, with the reason), the fight ends with "rollback refused", the
   snapshot is not marked failed (the next match in the same process can roll back), and the other PC is told by the failure message and
   re-arms as after any failure. The refuse time is one of the settings both PCs compare before a match: two PCs with different values are
@@ -330,14 +330,51 @@ none has run in a real match from this code yet.
   a refusal, not as a snapshot failure: memory and the ring are untouched, the threads run again, and the next match in the same process
   starts with a fresh baseline. A bad target is skipped (register 3 untouched, as the toolkit's unresolved path leaves it) so the toolkit's
   own "stuck calling" exit cannot end the process first. **The guard only ends the match: it does not repair anything, and the cause of the
-  loop (a thread working on a job queue that was rewound under it) is still there.** A later change in the community build fixes that cause;
-  it is not part of this one. The guard keeps the game's own indirect-call hook as its chain and installs itself again at each match start
+  loop (a thread working on a job queue that was rewound under it) is still there.** The register hold below fixes the cause found so far
+  (the sound library's threads); the guard stays as the net under it. The guard keeps the game's own indirect-call hook as its chain and installs itself again at each match start
   if another hook replaced it (it logs this); a hook that replaced ours must not chain back to ours.
 - **A desync is named on every PC.** A Desync in the same batch of session events as a Disconnected is handled first, and the session is
   polled once before the abort so every peer receives this PC's checksum while it is still connected and logs the same DESYNC line with
   both hashes.
 - **Skipped helper-thread register write-backs are logged** per thread (tick, thread, the wait it was in then and now).
   `JSP_NET_REGS_SKIP_FAIL=1` (off) ends the fight on one.
+- **The helper threads are held while their registers are saved and written back** (`jsp_thread_hold.h`, Windows; on in a rollback
+  match). The sound library's threads run on other host threads while the main thread copies their registers, so a save could read a
+  half-updated set and a write-back could land on a thread that had moved on: that was the cause of the "stuck calling 0x0000000F" loop.
+  Both now run with those threads suspended. A write-back is also skipped when a thread's stack depth (r1) is not the one it had at the
+  save, as well as its wait site (`[net] helper thread registers NOT written back: ... parked at the same call site at another stack depth`). A thread that could not be suspended is counted, its write-back is
+  skipped and logged (`NotHeld`), and the match goes on unless `JSP_NET_REGS_SKIP_FAIL=1`. `JSP_NET_REGS_HOLD=0` (hold off) and
+  `JSP_NET_REGS_RACE_US` (a test delay inside the copy) are test switches: honoured only with `JSP_ROLLBACK_ALLOW_DEBUG=1`.
+- **The file loader is at its idle wait at every tick boundary** (`JSP_NET_LOADER_WAIT`, on in a rollback match; `0` turns it off). The
+  game's loader thread (`sp_file_server_load_thread`) runs its jobs on its own time, so one PC could finish a job a tick before the other,
+  or in the middle of a save. At the top of each boundary, before the session update where a tick is saved or a rollback restored, the
+  game **waits in place** (1 ms sleeps, the session polled) until the loader is back at its idle wait with no job posted **and** the sound
+  library's file threads and SPU jobs are idle, in the same pass (the loader is looked at once more after the file wait). **A tick is never run
+  or saved with any of them busy, and there is never a frame without a tick because of it**: such a frame would flip and move the game's
+  vblank count, and a slow PC would drift from the other. The limit is for the whole boundary, hold included (a loader that is idle for one look and busy again does not restart it), and the file wait inside it is shortened to what is left of it. The wait ends at the limit, then the match ends for both players
+  (`Rollback session ended: the file loader stayed busy for N s (at 0x...)`, the peer told as for an audio failure). The limit is 3 s at most
+  and 1.5 s under the match's grace time (`JSP_NET_GRACE_S`, default 5 s, agreed by both PCs), never below 0.5 s. The peer's disconnect
+  timer is reset by any packet it receives; this PC keeps polling during the wait and its keepalive thread sends the same health packets, so
+  the peer does not time out. The peer predicts up to 8 ticks ahead and then waits; the frame clock's own no-flip failure is 60 s. A closing
+  window, an already failed session or the cancel key (F9 held) stops the wait; events that arrive meanwhile (a disconnect, a desync, a KO)
+  are handled once, right after it. The window itself keeps answering during the wait (its own thread pumps its messages, toolkit patch 7937,
+  on by default); the picture stands still for at most the limit. A slow disk gives a hitch; a hang ends the match, and the end line names
+  where the loader stood (its call site, wait kind and job word). A wait over 250 ms is logged once per match with the longest time. The
+  loader thread is looked up again whenever its id is gone or renamed (an ended loader waits for nothing), and the file threads are looked up
+  again when a thread appears that the last scan did not see. **Not ruled out:** a job that waits for something only the held main thread
+  provides (the game's loader state machine is stepped by the main thread): the wait would then run to the limit and end the match. The value
+  is compared before the match like the other settings.
+- **The sound barrier tests exactly whether the file threads are idle** (`JSP_NET_FS_EXACT`, on in a rollback match; `0` = the earlier
+  test). The sound library's file threads may sit in their wait with a request already posted (the toolkit polls that wait every 1 ms), so
+  "in the wait" is not "idle". Toolkit patch 7950 counts every lwcond signal and the count each wait went in with, patch 7951 counts SPU
+  job starts; a thread counts as idle only if no signal came after its wait began and no SPU job started during the barrier. The wait
+  before a sound-server cycle and the one after it keep the 500 ms bound and end the match like the other audio waits. The same wait also runs
+  once before the session update (in the in-place wait above), where a tick is saved or a rollback restored, so that a save of tick T cannot
+  catch a file thread still working on what tick T - 1 posted (the wait after the update alone left that open). With the exact
+  test on, the wait right after the first of two cycles in a tick is skipped (`JSP_NET_FS_MID=1` keeps it): the wait before the second
+  cycle covers it. `PS3_LWCOND_WAKE=1` (off) makes a waiting thread wake on its signal instead of after its 1 ms sleep (patch 7952).
+  `JSP_NET_FS_EXACT`, `JSP_NET_FS_MID`, `PS3_LWCOND_WAKE` and `JSP_NET_LOADER_WAIT` are tick modes: two PCs with different values (or a
+  PC on a build without them, which reports the off values) are refused with the key named.
 - **The freeze leaves GPU driver threads running** (`JSP_SNAPSHOT_SKIP_DRIVER`, on; `0` freezes them). A thread whose start address is in
   a GPU user-mode driver or the D3D runtime, or whose description is "D3D Background Thread", waits long to be suspended at idle priority
   and held a freeze for tens of milliseconds. The graphics backend copies guest memory into D3D's own buffers on its own threads and never

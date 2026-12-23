@@ -75,6 +75,7 @@ posix   | installer/tools/stepper_test.sh
 posix   | installer/tools/snapshot_ring_test.sh
 posix   | installer/tools/snapshot_hostthr_test.sh
 posix   | installer/tools/rb_guard_test.sh
+posix   | installer/tools/fs_idle_test.sh
 posix   | installer/tools/thread_audit_test.sh
 posix   | installer/tools/host_abort_test.sh
 posix   | installer/tools/net_debug_gate_test.sh
@@ -91,6 +92,10 @@ windows | installer/tools/np_nat_test.sh {toolkit} {scratch}
 windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
 # toolkit patches 3005, 3007-3012 and 3014: the tick-locked audio path is the WASAPI mix thread, so its race test is a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
+# jth::Hold (the register save and write-back suspend the CRI threads): real threads and SuspendThread, a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/thread_hold_test.sh
+# toolkit patches 7950 and 7952 (the lwcond signal counters and the WaitOnAddress wake, with 7951's job counter): the toolkit's own test_lwcond_track.c on a patched export, a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/lwcond_track_test.sh {toolkit} {scratch}
 # toolkit patch 3014: the allowance rules of the split tick (portable C), and the game side (audio_lock_wait, audio_lock_start, audio_cri_tick, end_on_audio_error
 # cut out of jsp_net_game.cpp) against the patch's real audio_lock_tick.h
 posix   | installer/tools/audio_lock_test.sh {toolkit} {scratch} --tick-end
@@ -152,6 +157,8 @@ exclude | installer/tools/stepper_test.cpp | compiled and run by stepper_test.sh
 exclude | installer/tools/snapshot_ring_test.cpp | compiled and run by snapshot_ring_test.sh
 exclude | installer/tools/snapshot_hostthr_test.cpp | compiled and run by snapshot_hostthr_test.sh
 exclude | installer/tools/rb_guard_test.cpp | compiled and run by rb_guard_test.sh
+exclude | installer/tools/thread_hold_test.cpp | compiled and run by thread_hold_test.sh
+exclude | installer/tools/fs_idle_test.cpp | compiled and run by fs_idle_test.sh
 exclude | installer/tools/thread_audit_test.cpp | compiled and run by thread_audit_test.sh
 exclude | installer/tools/host_abort_test.cpp | compiled and run by host_abort_test.sh
 exclude | installer/tools/net_debug_gate_test.cpp | compiled and run by net_debug_gate_test.sh

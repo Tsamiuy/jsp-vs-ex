@@ -373,6 +373,8 @@ def check_tick_modes(exe, deadline):
         "fs_exact": "JSP_NET_FS_EXACT differs (host 0, peer slot 1 = 1)",
         "fs_mid": "JSP_NET_FS_MID differs (host 0, peer slot 1 = 1)",
         "lwcond_wake": "PS3_LWCOND_WAKE differs (host 0, peer slot 1 = 1)",
+        "loader_wait": "JSP_NET_LOADER_WAIT differs (host 1, peer slot 1 = 0)",
+        "barrier_defaults": "started",
         "snapshot_ls": "JSP_SNAPSHOT_LS differs (host 0, peer slot 1 = 1)",
         "snapshot_site": "JSP_SNAPSHOT_SITE differs (host 0, peer slot 1 = 1)",
         "snapshot_site_ms": "JSP_SNAPSHOT_SITE_MS differs (host 1000, peer slot 1 = 50)",

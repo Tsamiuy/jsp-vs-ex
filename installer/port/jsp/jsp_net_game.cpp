@@ -25,6 +25,7 @@
 
 #ifndef JSP_ROLLBACK_BUILD
 extern "C" void jsp_net_game_install(void) {}
+extern "C" void jsp_net_quitting(void) {}
 extern "C" void jsp_net_env_part(int) {}
 extern "C" int jsp_net_notice(char*, int, char*, int) { return 0; }
 extern "C" unsigned jsp_net_notice_gen(void) { return 0; }
@@ -67,7 +68,9 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_snapshot_sync.h"
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
-#include "jsp_rb_guard.h"     // NULL-call loop count, desync-first order, register write-back skips (pure, host-tested)
+#include "jsp_thread_hold.h"  // jth::Hold: suspend the helper threads around the register save / write-back (FIX, the CRI threads)
+#include "jsp_rb_guard.h"     // NULL-call loop count, desync-first order, register write-back skips, the loader boundary wait rules (pure, host-tested)
+#include "jsp_fs_idle.h"      // FIX: the sound barrier's exact idle test, its causes and the middle-wait switch (pure, host-tested)
 
 extern "C" {
 void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
@@ -563,6 +566,10 @@ void print_clock_readers()
 // it for exactly one cycle, with the clock at the tick's time, and waits until it sleeps again before the tick runs.
 extern "C" int (*g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
 uint64_t g_regs_saved = 0, g_regs_restored = 0, g_regs_skipped = 0, g_regs_allow = 0;
+uint64_t g_regs_hold_fail = 0, g_regs_raced = 0;   // FIX: helper threads that could not be held; DIAGNOSTIC: copies during which the marker changed (only without the hold)
+bool regs_hold_on();   // below
+std::atomic<bool> g_net_quit{false};   // FIX: the window is closing (jsp_net_quitting): the waits that keep the PCs in step stop at once
+void regs_prime();    // below
 double g_hold_ms = 0; uint64_t g_holds = 0, g_hold_renders = 0;   // FIX (hold at the boundary while no tick may run): totals for the end line   // helper thread registers (regs_save / regs_restore below)
 std::atomic<bool> g_cri_on{false}; std::atomic<uint32_t> g_cri_go{0}, g_cri_ack{0}; std::atomic<int> g_cri_parked{0}; std::atomic<DWORD> g_cri_tid{0};
 HANDLE g_cri_ev = nullptr; uint64_t g_cri_cycles = 0, g_cri_timeouts = 0; double g_cri_wait_ms = 0;
@@ -603,39 +610,145 @@ bool cri_wait(uint32_t want, double budget_ms)
 // the server's cycle, the game waits until each of them sits in its idle wait (lr 0x004D3D4C, the lwcond wait of the CRI servers) on two samples in a row:
 // a read started in one tick is always finished before the next one runs.
 uint32_t g_fs_tids[16]; int g_fs_n = 0; uint64_t g_fs_waits = 0, g_fs_timeouts = 0; double g_fs_wait_ms = 0, g_fs_wait_max = 0;
-void fs_find_threads()
+// FIX (rollback determinism, JSP_NET_FS_EXACT=0 turns it off; jsp_fs_idle.h): the exact idle test. A file thread in its wait may already have a
+// request posted (sys_lwcond_wait is a 1 ms poll in the toolkit and the CRI event set signals its lwcond, lr 0x004D3EBC); patch 7950 counts every lwcond
+// signal and records the counter each wait went in with, patch 7951 counts SPU job starts. DIAGNOSTIC (always): what held each wait, passes that found a
+// request already posted, late pickups (one line per match).
+jfi::Mode fs_mode() { static const jfi::Mode m = [] { char e[8] = {}, d[8] = {}; jsp_setting_get("JSP_NET_FS_EXACT", e, sizeof e); jsp_setting_get("JSP_NET_FS_MID", d, sizeof d); return jfi::resolve(e, d); }(); return m; }
+jfi::Stats g_fs_stats; jfi::PassMark g_fs_pass;
+uint64_t g_fs_lwc0[3] = {}; uint32_t g_fs_push0 = 0;   // the lwcond totals and SPU job starts at the match start (the end line prints the match's share)
+uint64_t g_fs_seen = 0;   // the guest thread ids that existed at the last scan (a new one means a rescan, jrg::new_threads)
+void fs_scan(bool first)
 {
-    g_fs_n = 0;
-    g_regs_allow = 0;
-    for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (!ps3_ppu_thread_view(t, o, nm)) continue;
-        if (!std::strncmp(nm, "CRI", 3)) g_regs_allow |= jtb::thread_bit(t);   // the register save / restore covers the sound library's threads only (a shared wait wrapper)
-        if (!std::strncmp(nm, "CRI FS", 6) && g_fs_n < 16) g_fs_tids[g_fs_n++] = t; }
-    std::fprintf(stderr, "[net] sound library file threads: %d (guest tids", g_fs_n);
+    uint32_t found[16] = {};
+    static char nmb[65][64];
+    const int n = jrg::find_threads_with_prefix([](uint32_t t) -> const char* { uint64_t o[5] = {}; nmb[t][0] = 0; return ps3_ppu_thread_view(t, o, nmb[t]) ? nmb[t] : nullptr; }, "CRI FS", found, 16);
+    bool changed = n != g_fs_n; for (int i = 0; i < n && !changed; i++) changed = found[i] != g_fs_tids[i];
+    if (first) g_regs_allow = 0;
+    g_fs_seen = 0;
+    for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (!ps3_ppu_thread_view(t, o, nm)) continue; g_fs_seen |= jtb::thread_bit(t); if (!std::strncmp(nm, "CRI", 3)) g_regs_allow |= jtb::thread_bit(t); }   // the register save / restore covers the sound library's threads only (a shared wait wrapper); a thread that came back is added, none is removed
+    g_fs_n = n; for (int i = 0; i < n; i++) g_fs_tids[i] = found[i];
+    if (!first && !changed) return;
+    if (first) std::fprintf(stderr, "[net] sound library file threads: %d (guest tids", g_fs_n);
+    else std::fprintf(stderr, "[net] sound library file threads changed at tick %u: now %d (guest tids", g.done_now, g_fs_n);
     for (int i = 0; i < g_fs_n; i++) std::fprintf(stderr, " %u", g_fs_tids[i]);
     std::fprintf(stderr, ")\n");
 }
+void fs_find_threads()
+{
+    g_fs_n = 0;
+    regs_prime();   // FIX (review): the hold's settings are read here, never first inside a hold
+    fs_scan(true);
+}
+// FIX: a file thread that ended and came back (another guest id) or an id reused by another thread: the list is looked up again before a wait that finds one of them
+// gone or renamed (a thread that is not alive counts as idle, so the stale id would have passed the barrier for good).
+void fs_recheck()
+{
+    bool stale = g_fs_n == 0;
+    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
+    if (!stale) {
+        ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
+        uint64_t now_alive = 0; for (uint32_t t = 1; t < 65; t++) if (alive[t]) now_alive |= jtb::thread_bit(t);
+        stale = jrg::new_threads(now_alive, g_fs_seen) != 0;   // a thread that was not there at the last scan: a CRI file thread may have come back next to the old ones
+    }
+    for (int i = 0; i < g_fs_n && !stale; i++) { uint64_t o[5] = {}; char nm[64] = {}; stale = !alive[g_fs_tids[i]] || !ps3_ppu_thread_view(g_fs_tids[i], o, nm) || std::strncmp(nm, "CRI FS", 6) != 0; }
+    if (stale) fs_scan(false);
+}
 extern "C" uint32_t jsp_snapshot_spu_busy(void);   // jsp_snapshot.cpp: SPU jobs in flight (job chains, HLE queue, the job server's dispatched records)
+extern "C" void jsp_snapshot_spu_busy_parts(uint32_t* out3);   // jsp_snapshot.cpp: the same, in its three parts
+extern "C" int ps3_lwcond_thread_view(uint32_t tid, uint32_t* out, int64_t* woke_qpc);   // patch 7950: a thread's latest lwcond wait record
+extern "C" int ps3_lwcond_thread_wakes(uint32_t tid, int64_t* out, int max, uint32_t* total);   // patch 7950: its latest signalled-wake times, newest first
+extern "C" void ps3_lwcond_bump(uint32_t lwcond_ea);   // patch 7950: a host-side signal (after a restore rewrote the guest's predicate)
+extern "C" void ps3_lwcond_totals(uint64_t* out);   // patch 7950: signals, waits entered, signalled wakes (all lwconds, since start)
+extern "C" int ps3_lwcond_wake_on(void);            // patch 7952: PS3_LWCOND_WAKE=1 (a real wake instead of the 1 ms poll)
+extern "C" unsigned ps3_spu_job_push_count(void);   // patch 7951: SPU jobs started since start
+extern "C" volatile uint32_t g_vm_layout_gen;        // vm.h: bumped by every guest commit or protection change
+// FIX (review): the CRI event's flag word is read from the port thread while the guest runs, so only from a committed, readable guest page. The
+// answer is cached per page with the guest layout generation (VirtualQuery on the guest reservation costs about 0.2 ms; the events are long-lived).
+bool guest_word_readable(uint32_t ea)
+{
+    struct Ent { uint32_t page = 0xFFFFFFFFu, gen = 0; bool ok = false; };
+    static Ent cache[16];
+    const uint32_t pg = ea >> 12, gen = g_vm_layout_gen;
+    if ((ea & 0xFFFu) > 0xFFCu) return false;   // the word straddles a page: not read
+    Ent& e = cache[pg & 15u];
+    if (e.page == pg && e.gen == gen) return e.ok;
+    MEMORY_BASIC_INFORMATION mi{};
+    const bool ok = VirtualQuery(vm_base + ((uint64_t)pg << 12), &mi, sizeof mi) && mi.State == MEM_COMMIT && mi.Protect && !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+    e.page = pg; e.gen = gen; e.ok = ok;
+    return ok;
+}
 // FIX (rollback determinism): SPU jobs (the sound library decodes on them) also finish on the PC's timing: the barrier waits for them too (two copies were
 // still 2 ticks apart on the camera cut with the file threads idle at every boundary).
-bool fs_idle_once()
+// One look: the SPU job counter, the SPU parts (a busy SPU ends the look there, as before: no census), then the census, the file threads' wait records and,
+// for a thread in the CRI event wait, the event's flag word (jsp_fs_idle.h).
+void fs_look(jfi::Look* l)
 {
-    if (jsp_snapshot_spu_busy() != 0) return false;
+    l->spu_push = ps3_spu_job_push_count();
+    uint32_t sp[3] = {}; jsp_snapshot_spu_busy_parts(sp);
+    l->spu_chain = sp[0]; l->spu_jq = sp[1]; l->spu_js = sp[2]; l->n = g_fs_n; l->threads = false;
+    if (jfi::spu_busy(*l)) return;
     static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
     ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
-    for (int i = 0; i < g_fs_n; i++) { const uint32_t t = g_fs_tids[i]; if (alive[t] && !(kind[t] != 0 && lr[t] == 0x004D3D4Cu)) return false; }
-    return true;
-}
-bool fs_wait()   // patch 3014: false = still busy after 500 ms (the caller ends the match; a cycle must not run over unfinished reads)
-{
-    const int64_t t0 = qpc_now();
-    bool idle = false;
-    for (int spins = 0; qpc_ms(t0, qpc_now()) < 500.0; spins++) {
-        if (fs_idle_once()) { YieldProcessor(); if (fs_idle_once()) { idle = qpc_ms(t0, qpc_now()) < 500.0; break; } }
-        if (spins > 20) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
+    for (int i = 0; i < g_fs_n; i++) {
+        const uint32_t t = g_fs_tids[i]; jfi::Thr& x = l->t[i];
+        x.alive = alive[t] != 0; x.kind = kind[t]; x.lr = lr[t]; x.obj = obj[t];
+        uint32_t v[5] = {}; int64_t wt = 0;   // read after the marker: a signal since the thread's entry shows here (jsp_fs_idle.h, stale records)
+        x.rec = ps3_lwcond_thread_view(t, v, &wt) && v[2] != 0; x.rec_ea = v[0]; x.rec_seq = v[1]; x.sig_now = v[4];
+        x.flag_known = false; x.flag = 0;
+        if (jfi::in_wait(x) && x.obj >= 0x10000u && guest_word_readable(x.obj + jfi::kCriEventFlag)) { x.flag = vm_read32(x.obj + jfi::kCriEventFlag); x.flag_known = true; }
     }
-    const double ms = qpc_ms(t0, qpc_now()); g_fs_waits++; g_fs_wait_ms += ms; if (ms > g_fs_wait_max) g_fs_wait_max = ms;
-    if (!idle && g_fs_timeouts++ < 5) std::fprintf(stderr, "[net] file threads or SPU jobs still busy after 500 ms at tick %u\n", g.done_now);
-    return idle;
+    l->threads = true;
+}
+// DIAGNOSTIC (late pickups): each file thread's signalled-wake count and the times of its latest ones (patch 7950 keeps 16 per thread)
+struct FsWakes { uint32_t n[16] = {}; int64_t ring[16][jfi::kWakeRing] = {}; int nring[16] = {}; };
+void fs_wakes(FsWakes* w)
+{
+    for (int i = 0; i < g_fs_n; i++) w->nring[i] = ps3_lwcond_thread_wakes(g_fs_tids[i], w->ring[i], jfi::kWakeRing, &w->n[i]);
+}
+int64_t fs_pickup_window() { static const int64_t w = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (int64_t)(f.QuadPart / 500); }(); return w; }   // 2 ms in QPC ticks
+void fs_check_pickups()   // DIAGNOSTIC: signalled wakes within 2 ms after the latest pass (a pass before the tick is checked at the next boundary)
+{
+    if (!g_fs_pass.valid) return;
+    static FsWakes w; fs_wakes(&w);
+    jfi::check_pickups(g_fs_pass, g_fs_stats.pick, w.n, w.ring, w.nring, g_fs_n, fs_pickup_window());
+}
+// FIX (review, rollback determinism): a restore rewrites guest memory, so a CRI event's flag can come back set with no signal (a read posted in the
+// saved tick's last millisecond). Every file thread's lwcond counter is bumped: each counts as "posted" until it went through its flag check again.
+void fs_after_restore()
+{
+    if (!g_cri_on.load()) return;
+    uint32_t done[16]; int nd = 0;
+    for (int i = 0; i < g_fs_n; i++) {
+        uint32_t v[5] = {}; int64_t wt = 0;
+        if (!ps3_lwcond_thread_view(g_fs_tids[i], v, &wt) || !v[0]) continue;
+        bool seen = false; for (int j = 0; j < nd; j++) seen |= done[j] == v[0];
+        if (!seen) { ps3_lwcond_bump(v[0]); done[nd++] = v[0]; }
+    }
+    g_fs_stats.restores++;
+}
+// A wait that does not reach idle within bound_ms (500 ms; the boundary wait shortens it to what is left of its limit) returns false: the caller ends the match (patch 3014; a cycle must not run over unfinished reads, and the
+// tick must not run with a file thread that may still pick up a request on another tick on the other PC). The wait never goes on after the bound.
+bool fs_wait(double bound_ms = 500.0)
+{
+    fs_recheck();
+    const int64_t t0 = qpc_now();
+    fs_check_pickups();   // the previous pass's pickups
+    jfi::Look a, b; bool timed_out = false;   // the loop is jfi::run_wait (host-tested): two looks in a row pass, 500 ms at most whichever test
+    double held[jfi::kMaxFs] = {};
+    const jfi::Verdict last = jfi::run_wait([](jfi::Look* l) { fs_look(l); }, [t0] { return qpc_ms(t0, qpc_now()); }, [] { YieldProcessor(); },
+                                            [](int spins) { if (spins > 20) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); } }, fs_mode().exact, bound_ms, a, b, &timed_out, held);
+    if (timed_out && g_fs_timeouts++ < 5) std::fprintf(stderr, "[net] file threads or SPU jobs still busy after %.0f ms at tick %u (%s)\n", bound_ms, g.done_now, jfi::cause_name(last.cause));
+    const int64_t t1 = qpc_now();
+    const double ms = qpc_ms(t0, t1); g_fs_waits++; g_fs_wait_ms += ms; if (ms > g_fs_wait_max) g_fs_wait_max = ms;
+    g_fs_stats.add(last, timed_out, ms, held);
+    if (!timed_out) {   // DIAGNOSTIC: a pass that found a thread with a request already posted (the leaky test only), and the mark for the pickups
+        const int pend = jfi::pending_at_pass(b);
+        if (pend) { g_fs_stats.pending_passes++; g_fs_stats.pending_threads += (uint64_t)pend; }
+        static FsWakes w; fs_wakes(&w);
+        jfi::mark_pass(g_fs_pass, t1, b, w.n, g_fs_n);
+    }
+    return !timed_out;
 }
 // FIX (choppy fight audio, JSP_NET_CRI_PER_TICK, default 2): CRI's manual says its server must run at least server_frequency times a second (60 by
 // default) or playing sound cuts out, and buffers are sized from that rate. Once per 30 Hz tick is half
@@ -648,8 +761,10 @@ int cri_per_tick()
     static const int v = [] { char b[8] = {}; return (int)jpsm::read_tick_mode(TickMode::CriPerTick, jsp_setting_get("JSP_NET_CRI_PER_TICK", b, sizeof b) && b[0] ? b : nullptr); }();
     return v;
 }
-// Returns nullptr, or the reason the match ends (patch 3014; the base logged the timeout and went on).
-const char* cri_cycle(int64_t sub_tb = 0)   // boundary, before a tick runs (live or re-run): one server cycle at this tick's time (+ sub_tb, 0 or negative)
+// wait_after = false (JSP_NET_FS_MID=0, the default with the exact test): a middle cycle skips its second file wait; the wait before the next cycle covers it (only
+// the host audio target and the audio wait run in between: no guest work, no notify queue). The skipped wait is counted. Returns nullptr, or the reason the match
+// ends (patch 3014; the base logged the timeout and went on).
+const char* cri_cycle(int64_t sub_tb = 0, bool wait_after = true)   // boundary, before a tick runs (live or re-run): one server cycle at this tick's time (+ sub_tb, 0 or negative)
 {
     if (!g_cri_on.load()) return nullptr;
     if (!fs_wait()) return "Rollback session ended: sound file or SPU work did not finish before the sound server cycle";   // reads started in the tick before are done
@@ -658,7 +773,8 @@ const char* cri_cycle(int64_t sub_tb = 0)   // boundary, before a tick runs (liv
     g_cri_go.store(want); SetEvent(g_cri_ev);
     if (!cri_wait(want, 250.0)) return "Rollback session ended: sound server wait timed out";
     g_cri_cycles++;
-    if (!fs_wait()) return "Rollback session ended: sound file or SPU work did not finish after the sound server cycle";   // reads the cycle started are done
+    if (wait_after) { if (!fs_wait()) return "Rollback session ended: sound file or SPU work did not finish after the sound server cycle"; }   // reads the cycle started are done
+    else g_fs_stats.mid_skipped++;
     return nullptr;
 }
 // FIX (split audio/CRI tick, patch 3014): the tick's blocks in parts (see cri_cycle), a server cycle after each. A part the mixer did not finish within its
@@ -679,7 +795,7 @@ const char* audio_cri_tick(bool replay)
             if (!audio_lock_wait()) return "Rollback session ended: audio block wait timed out";
         }
         g_jsp_main_stage = 4;   // DIAGNOSTIC
-        if (const char* why = cri_cycle(-(int64_t)(kTbPerTick * (uint64_t)(parts - k) / (uint64_t)parts))) return why;   // FIX (sound server lock): a cycle at this part's time, after its audio blocks
+        if (const char* why = cri_cycle(-(int64_t)(kTbPerTick * (uint64_t)(parts - k) / (uint64_t)parts), jfi::wait_after_cycle(k, parts, fs_mode().mid))) return why;   // FIX (sound server lock): a cycle at this part's time, after its audio blocks
     }
     return nullptr;
 }
@@ -690,6 +806,10 @@ const char* cri_lock_start()   // nullptr, or the reason the match does not star
     g_cri_sub_tb.store(0); g_cri_go.store(0); g_cri_ack.store(0xFFFFFFFFu); g_cri_parked.store(0); g_cri_cycles = g_cri_timeouts = 0; g_cri_wait_ms = 0;
     g_ps3_usleep_hook = cri_usleep_hook;
     fs_find_threads(); g_fs_waits = g_fs_timeouts = 0; g_fs_wait_ms = g_fs_wait_max = 0;
+    g_fs_stats = jfi::Stats{}; g_fs_pass = jfi::PassMark{}; ps3_lwcond_totals(g_fs_lwc0); g_fs_push0 = ps3_spu_job_push_count();
+    std::fprintf(stderr, "[net] sound barrier: %s idle test (JSP_NET_FS_EXACT), middle file wait %s (JSP_NET_FS_MID), lwcond wake %s (PS3_LWCOND_WAKE); %s\n",
+                 fs_mode().exact ? "exact" : "leaky (old)", fs_mode().mid ? "kept" : "skipped", ps3_lwcond_wake_on() ? "on" : "off (1 ms poll)",
+                 jfi::switch_text(fs_mode(), ps3_lwcond_wake_on() != 0, cri_per_tick()).c_str());
     g_cri_on.store(true);
     if (!cri_wait(0, 1500.0)) return "Rollback session could not start: sound server did not park";   // its current sleep (at most 1 s) ends, and the next one is ours
     std::fprintf(stderr, "[net] sound server runs %d cycle%s per game tick\n", cri_parts(), cri_parts() > 1 ? "s" : "");
@@ -700,9 +820,17 @@ void cri_lock_end()
     if (!g_cri_on.load()) return;
     g_cri_on.store(false); SetEvent(g_cri_ev);
     std::fprintf(stderr, "[net] sound server lock ended: %llu cycles, mean wait %.2f ms, %llu timeouts\n", (unsigned long long)g_cri_cycles, g_cri_cycles ? g_cri_wait_ms / g_cri_cycles : 0.0, (unsigned long long)g_cri_timeouts);
-    std::fprintf(stderr, "[net] helper thread registers: saved at %llu ticks, written back %llu times, %llu not (not parked in the same wait, or no save)\n", (unsigned long long)g_regs_saved, (unsigned long long)g_regs_restored, (unsigned long long)g_regs_skipped);
+    std::fprintf(stderr, "[net] helper thread registers: saved at %llu ticks, written back %llu times, %llu not (not parked in the same wait, or no save); hold %s, %llu could not be held, %llu raced (moved during a copy)\n", (unsigned long long)g_regs_saved, (unsigned long long)g_regs_restored, (unsigned long long)g_regs_skipped, regs_hold_on() ? "on" : "off", (unsigned long long)g_regs_hold_fail, (unsigned long long)g_regs_raced);
     std::fprintf(stderr, "[net] waits for a tick at the boundary: %llu, %.0f ms in all, %llu render-only frames after 400 ms\n", (unsigned long long)g_holds, g_hold_ms, (unsigned long long)g_hold_renders);
     std::fprintf(stderr, "[net] file thread waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts\n", (unsigned long long)g_fs_waits, g_fs_waits ? g_fs_wait_ms / g_fs_waits : 0.0, g_fs_wait_max, (unsigned long long)g_fs_timeouts);
+    fs_check_pickups();
+    uint32_t eas[16] = {};   // DIAGNOSTIC: which file threads share an lwcond (a shared CRI event)
+    for (int i = 0; i < g_fs_n; i++) { uint32_t v[5] = {}; int64_t wt = 0; if (ps3_lwcond_thread_view(g_fs_tids[i], v, &wt) && v[2]) eas[i] = v[0]; }
+    std::fprintf(stderr, "[net] file thread lwconds: %s\n", jfi::lwcond_groups(g_fs_tids, eas, g_fs_n).c_str());
+    uint64_t lw[3] = {}; ps3_lwcond_totals(lw);
+    std::fprintf(stderr, "[net] %s (%s test); lwcond signals %llu, waits entered %llu, signalled wakes %llu, SPU job starts %u in the match\n",
+                 g_fs_stats.line(g_fs_tids, g_fs_n).c_str(), fs_mode().exact ? "exact" : "leaky", (unsigned long long)(lw[0] - g_fs_lwc0[0]),
+                 (unsigned long long)(lw[1] - g_fs_lwc0[1]), (unsigned long long)(lw[2] - g_fs_lwc0[2]), ps3_spu_job_push_count() - g_fs_push0);
 }
 int64_t guest_tb_shift(uint64_t real)
 {
@@ -743,53 +871,104 @@ struct TickRegs { uint32_t tick = 0xFFFFFFFFu; uint64_t mask = 0; ThrRegs t[65];
 constexpr int kRegRing = 16;
 TickRegs* g_regs = nullptr;
 bool thread_regs_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_NET_THREAD_REGS", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
+// FIX (root cause of a game thread stuck calling 0x0000000F after a rollback; JSP_NET_REGS_HOLD=0 = the old way, only with
+// JSP_ROLLBACK_ALLOW_DEBUG=1): the save and the write-back ran while the CRI threads were running. Their wait is the toolkit's 1 ms lwcond poll, so a "parked"
+// thread leaves it and runs guest code about 1000 times a second; a thread that left between the census and the copy got registers of another frame (r31 of
+// the CRI wait in the server loop: it called through the event's lwmutex owner word, 0x0000000F). Now the threads to save / write back are suspended first
+// (jth::Hold), the census is read with them stopped, the copy is done, and only then do they run again; "the same wait" also needs the same r1 (jrg::regs_skip_kind).
+bool regs_hold_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_NET_REGS_HOLD", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
+// TEST (repro, only with JSP_ROLLBACK_ALLOW_DEBUG=1): JSP_NET_REGS_RACE_US=N waits N us between the census and the copy (save and write-back). With the hold off
+// a CRI thread can leave its wait inside the gap (the race behind that crash); with the hold on it cannot move.
+uint32_t regs_race_us() { static const uint32_t v = [] { char b[16] = {}; const char* g = gated_get("JSP_NET_REGS_RACE_US", b, sizeof b); const long n = g && *g ? std::atol(g) : 0; return (uint32_t)(n < 0 ? 0 : n > 20000 ? 20000 : n); }(); return v; }
+// FIX (blocker found in review): every setting is read BEFORE the hold. The two above are function-local statics whose first call reads a setting (settings
+// mutex, heap, getenv); a held CRI thread can own one of those locks, and the sim thread would then wait forever inside the hold. regs_prime() runs them at
+// the match start (fs_find_threads), and regs_save / regs_restore read them again into locals before jth::Hold; the hold region uses only those locals,
+// the toolkit's lock-free tables (ps3_ppu_thread_view / _ctx, ps3_hle_thread_census), QueryPerformanceCounter and static PODs.
+void regs_prime() { (void)regs_hold_on(); (void)regs_race_us(); (void)thread_regs_on(); (void)qpc_ms(0, 0); }
+void regs_race_gap(uint32_t us) { if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
+// Suspends the alive guest threads of `mask` (bit tid - 1 set in *held for each one held). No stdio, no allocation.
+void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held, bool hold_on)
+{
+    *held = 0;
+    for (uint32_t t = 1; t < 65; t++) {
+        if (!jtb::has_thread(mask, t)) continue;
+        uint64_t o[5] = {}; char nm[64];
+        if (!ps3_ppu_thread_view(t, o, nm)) continue;
+        if (!hold_on) { *held |= jtb::thread_bit(t); continue; }   // the old way: counted as held, nothing suspended
+        if (h.add((DWORD)o[0])) *held |= jtb::thread_bit(t); else g_regs_hold_fail++;
+    }
+}
+struct RegsCensus { uint32_t kind[65], id[65], obj[65], lr[65]; uint8_t alive[65], unrel[65]; };
+void regs_census(RegsCensus* c) { uint32_t ov = 0, ub = 0; ps3_hle_thread_census(c->kind, c->id, c->obj, c->lr, c->alive, c->unrel, &ov, &ub); }
 void regs_save(uint32_t tick)
 {
     if (g.bench || !thread_regs_on()) return;
     if (!g_regs) g_regs = new TickRegs[kRegRing];
     TickRegs& R = g_regs[tick % kRegRing]; R.tick = tick; R.mask = 0;
-    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
-    ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
+    static RegsCensus C, C2; uint64_t held = 0;
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // settings are read before the hold, never inside it
+    jth::Hold h; regs_hold(h, g_regs_allow, &held, hold_on);   // nothing below may print, allocate, lock or read a setting until h.release()
+    regs_census(&C);
+    regs_race_gap(race_us);
     for (uint32_t t = 1; t < 65; t++) {
-        if (!jtb::has_thread(g_regs_allow, t) || !alive[t] || kind[t] == 0 || unrel[t]) continue;   // running guest code (or an unreliable marker): nothing safe to take
+        if (!jtb::has_thread(g_regs_allow, t) || !jrg::regs_save_ok(jtb::has_thread(held, t), C.alive[t] != 0, C.kind[t], C.unrel[t] != 0)) continue;   // running guest code, unreliable or not held: nothing safe to take
         ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
-        ThrRegs& r = R.t[t]; r.kind = kind[t]; r.lr = lr[t];
+        ThrRegs& r = R.t[t]; r.kind = C.kind[t]; r.lr = C.lr[t];
         std::memcpy(r.gpr, c->gpr, sizeof r.gpr); std::memcpy(r.fpr, c->fpr, sizeof r.fpr); std::memcpy(r.vr, c->vr, sizeof r.vr);
         r.cr = c->cr; r.xer = c->xer; r.fpscr = c->fpscr; r.vscr = c->vscr; r.lrr = c->lr; r.ctr = c->ctr;
         R.mask |= jtb::thread_bit(t);
     }
+    regs_census(&C2);   // DIAGNOSTIC: a marker that changed while its registers were copied (never with the hold): that save is dropped
+    for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(R.mask, t) && (C2.kind[t] != C.kind[t] || C2.lr[t] != C.lr[t])) { R.mask &= ~jtb::thread_bit(t); g_regs_raced++; }
+    h.release();
     g_regs_saved++;
 }
-// DIAGNOSTIC: every skipped write-back is logged (the first kRegsSkipLines of a match, then a count) with the tick, the depth, the thread and its marker kind and
-// caller lr at the save and now, so a split after a rollback can be matched to the thread that was not put back.
+// DIAGNOSTIC (three PCs each skipped one write-back at the rollback that preceded a desync, and the log could not say which thread): every skip
+// is logged (the first kRegsSkipLines of a match, then a count) with the tick, the depth, the thread and its marker kind, caller lr and r1 at the save and now.
 constexpr uint32_t kRegsSkipLines = 16;
 uint32_t g_regs_skip_lines = 0;
-void regs_skip_line(uint32_t tick, uint32_t t, jrg::RegSkip why, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now)
+void regs_skip_line(uint32_t tick, uint32_t t, jrg::RegSkip why, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now, uint64_t sp_was = 0, uint64_t sp_now = 0)
 {
     if (g_regs_skip_lines++ >= kRegsSkipLines) { if (g_regs_skip_lines == kRegsSkipLines + 1) std::fprintf(stderr, "[net] helper thread registers: further skips in this match not shown (count in the end line)\n"); return; }
     char nm[64] = "-"; uint64_t o[5] = {};
     if (t && !ps3_ppu_thread_view(t, o, nm)) std::snprintf(nm, sizeof nm, "(gone)");
-    std::fprintf(stderr, "[net] helper thread registers NOT written back: rollback to tick %u (session tick %u, %u deep), tid %u \"%s\": %s; at the save kind %u lr 0x%08X, now kind %u lr 0x%08X\n",
-                 tick, tick - g.base, g.done_now - tick, t, nm, jrg::regs_skip_name(why), kind_was, lr_was, kind_now, lr_now);
+    std::fprintf(stderr, "[net] helper thread registers NOT written back: rollback to tick %u (session tick %u, %u deep), tid %u \"%s\": %s; at the save kind %u lr 0x%08X sp 0x%08X, now kind %u lr 0x%08X sp 0x%08X\n",
+                 tick, tick - g.base, g.done_now - tick, t, nm, jrg::regs_skip_name(why), kind_was, lr_was, (uint32_t)sp_was, kind_now, lr_now, (uint32_t)sp_now);
 }
 uint32_t regs_restore(uint32_t tick)   // returns the write-backs skipped by this rollback (JSP_NET_REGS_SKIP_FAIL acts on it)
 {
     if (!g_regs || g.bench) return 0;
     TickRegs& R = g_regs[tick % kRegRing];
     if (R.tick != tick) { g_regs_skipped++; regs_skip_line(tick, 0, jrg::RegSkip::NoSave, 0, 0, 0, 0); return 1; }
-    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
-    uint32_t skipped = 0;
-    ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
-    for (uint32_t t = 1; t < 65; t++) {
-        if (!jtb::has_thread(R.mask, t)) continue;
-        const ThrRegs& r = R.t[t];
-        const jrg::RegSkip why = jrg::regs_skip_kind(true, alive[t] != 0, r.kind, r.lr, kind[t], lr[t]);   // not parked in the same wait: leave it
-        if (why != jrg::RegSkip::None) { g_regs_skipped++; skipped++; regs_skip_line(tick, t, why, r.kind, r.lr, kind[t], lr[t]); continue; }
-        ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
-        std::memcpy(c->gpr, r.gpr, sizeof r.gpr); std::memcpy(c->fpr, r.fpr, sizeof r.fpr); std::memcpy(c->vr, r.vr, sizeof r.vr);
-        c->cr = r.cr; c->xer = r.xer; c->fpscr = r.fpscr; c->vscr = r.vscr; c->lr = r.lrr; c->ctr = r.ctr;
-        g_regs_restored++;
+    static RegsCensus C, C2; uint64_t held = 0;
+    struct Skip { uint32_t t, kind, lr; uint64_t sp; jrg::RegSkip why; };
+    static Skip sk[65]; int nsk = 0; uint64_t wrote = 0; uint32_t raced = 0;
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // settings are read before the hold, never inside it
+    {
+        jth::Hold h; regs_hold(h, R.mask, &held, hold_on);   // nothing below may print, allocate, lock or read a setting until h.release()
+        regs_census(&C);
+        regs_race_gap(race_us);
+        for (uint32_t t = 1; t < 65; t++) {
+            if (!jtb::has_thread(R.mask, t)) continue;
+            const ThrRegs& r = R.t[t];
+            ppu_context* c = ps3_ppu_thread_ctx(t);
+            const uint64_t sp_now = c ? c->gpr[1] : 0;
+            jrg::RegSkip why = hold_on ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
+                                              : jrg::regs_skip_kind(true, C.alive[t] != 0, r.kind, r.lr, C.kind[t], C.lr[t]);   // the old rule (JSP_NET_REGS_HOLD=0)
+            if (why == jrg::RegSkip::None && !c) why = jrg::RegSkip::Ended;
+            if (why != jrg::RegSkip::None) { if (nsk < 65) sk[nsk++] = {t, C.kind[t], C.lr[t], sp_now, why}; continue; }   // not parked in the same wait: leave it
+            std::memcpy(c->gpr, r.gpr, sizeof r.gpr); std::memcpy(c->fpr, r.fpr, sizeof r.fpr); std::memcpy(c->vr, r.vr, sizeof r.vr);
+            c->cr = r.cr; c->xer = r.xer; c->fpscr = r.fpscr; c->vscr = r.vscr; c->lr = r.lrr; c->ctr = r.ctr;
+            wrote |= jtb::thread_bit(t);
+        }
+        regs_census(&C2);   // DIAGNOSTIC: a thread whose marker changed during its write-back got registers of another frame (never with the hold)
+        for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(wrote, t) && (C2.kind[t] != C.kind[t] || C2.lr[t] != C.lr[t])) { raced++; g_regs_raced++; }
+        h.release();
     }
+    uint32_t skipped = 0;
+    for (int i = 0; i < nsk; i++) { const ThrRegs& r = R.t[sk[i].t]; g_regs_skipped++; skipped++; regs_skip_line(tick, sk[i].t, sk[i].why, r.kind, r.lr, sk[i].kind, sk[i].lr, r.gpr[1], sk[i].sp); }
+    for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(wrote, t)) g_regs_restored++;
+    if (raced) std::fprintf(stderr, "[net] helper thread registers: %u thread(s) left their wait DURING the write-back at the rollback to tick %u (registers of another frame)\n", raced, tick);
     return skipped;
 }
 // JSP_NET_REGS_SKIP_FAIL=1 (off by default): a skipped write-back ends the fight (as a refused restore) instead of going on with a helper thread that keeps
@@ -885,6 +1064,75 @@ bool nullcall_tick()
     nullcall_say();
     return true;
 }
+
+// FIX (JSP_NET_LOADER_WAIT, on by default in a rollback match; compared between the PCs as TickMode::LoaderWait): the file loader thread (guest
+// "sp_file_server_load_thread") is in no other boundary barrier. A loader job that spans a tick boundary finishes on the PC's timing, so its result lands on different
+// ticks on the two PCs (a desync at the camera, after "loader still busy" on both PCs), and a rollback found it inside a job that the restored memory had not yet given
+// it. At the top of the boundary (before the session iteration, where a tick is saved or a rollback restored) the game waits IN PLACE (Sleep(1), poll, the stop checks)
+// until the loader sits in its idle wait (lr 0x0052E658) with no job posted AND the file threads and SPU jobs are idle, in the same pass (boundary_wait). There is never a
+// frame without a tick because of the loader: a render-only frame flips and moves the vblank count (see the hold below). At jrg::loader_limit_ms (3 s at most, 1.5 s under
+// the match's grace) the match ends through the failure path, the end line naming the loader's call site; there is no run-anyway or off switch after misses. A failed
+// session, a closing window or the cancel key stops the wait. Whether a loader job can wait for something only the held main thread provides (the game's loader state
+// machine is stepped by the main thread) is NOT ruled out (no lift source here); the end line shows where the loader stood if that happens.
+extern "C" int ps3_ppu_thread_regs(uint32_t tid, uint64_t* io, int set);   // patch 7916: io[0..17] = r14..r31, io[18] lr, io[19] ctr, io[20] cr, io[21] r1
+double g_grace_ms = 5000.0;   // the match's grace time (the disconnect timeout, start_session): the loader wait stays under it
+bool g_ld_on = false; uint32_t g_ld_tid = 0; jrg::LoaderGate g_ld; 
+uint64_t g_ld_word_unknown = 0, g_ld_posted = 0;   // DIAGNOSTIC: looks at the idle site without a readable job word; looks that found a job posted in the idle wait
+uint32_t g_ld_last_lr = 0, g_ld_last_kind = 0, g_ld_last_word = 0; bool g_ld_last_alive = false, g_ld_last_known = false;   // the latest look (the end line names it)
+const char* const kLoaderName = "sp_file_server_load_thread";
+bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return jpsm::read_tick_mode(TickMode::LoaderWait, jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] ? b : nullptr) != 0; }(); return v; }
+uint32_t loader_find()
+{
+    static char nm[65][64];
+    return jrg::find_thread([](uint32_t t) -> const char* { uint64_t o[5] = {}; nm[t][0] = 0; return ps3_ppu_thread_view(t, o, nm[t]) ? nm[t] : nullptr; }, kLoaderName);
+}
+// The loader (or its id) can change during a match: looked up again whenever the remembered id is gone or no longer has the loader's name (jrg::thread_needs_lookup).
+void loader_recheck()
+{
+    uint64_t o[5] = {}; char nm[64] = {}; const bool have = g_ld_tid && ps3_ppu_thread_view(g_ld_tid, o, nm);
+    if (!jrg::thread_needs_lookup(g_ld_tid, have ? nm : nullptr, kLoaderName)) return;
+    const uint32_t t = loader_find();
+    if (t != g_ld_tid) { g_ld.relooks++; std::fprintf(stderr, "[net] loader thread: guest tid %u -> %u (%s) at tick %u\n", g_ld_tid, t, t ? "found again" : "none now, nothing to wait for", g.done_now); }
+    g_ld_tid = t;
+}
+void loader_start()
+{
+    g_ld_on = false; g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_word_unknown = g_ld_posted = 0;
+    g_ld_last_lr = g_ld_last_kind = g_ld_last_word = 0; g_ld_last_alive = g_ld_last_known = false;
+    if (!loader_wait_on() || g.bench) return;
+    g_ld_on = true; g_ld_tid = loader_find();
+    std::fprintf(stderr, "[net] loader boundary wait (on; JSP_NET_LOADER_WAIT=0 turns it off): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found yet, looked up again at every wait");
+}
+bool loader_idle_once()
+{
+    if (!g_ld_tid) return true;   // no loader thread: nothing to wait for
+    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
+    ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
+    // the exact test (jrg::loader_idle_exact): the job word [r24 + 0x34] of a loader in its idle wait (r24 = io[10]: io[0..17] = r14..r31, patch 7916)
+    bool known = false; uint32_t word = 0; const bool at_idle = alive[g_ld_tid] && kind[g_ld_tid] != 0 && lr[g_ld_tid] == jrg::kLoaderIdleLr;
+    if (at_idle) {
+        uint64_t io[22] = {};
+        if (ps3_ppu_thread_regs(g_ld_tid, io, 0)) {
+            const uint32_t obj24 = (uint32_t)io[10];
+            if (obj24 >= 0x10000u && guest_word_readable(obj24 + jrg::kLoaderJobWord)) { word = vm_read32(obj24 + jrg::kLoaderJobWord); known = true; }
+        }
+    }
+    if (at_idle && !known) g_ld_word_unknown++;   // only a look at the idle site that could not read the word (busy looks never read it)
+    if (known && word) g_ld_posted++;
+    g_ld_last_alive = alive[g_ld_tid] != 0; g_ld_last_kind = kind[g_ld_tid]; g_ld_last_lr = lr[g_ld_tid]; g_ld_last_known = known; g_ld_last_word = word;
+    return jrg::loader_idle_exact(alive[g_ld_tid] != 0, kind[g_ld_tid], lr[g_ld_tid], known, word);
+}
+// Two idle looks in a row (the second after a yield).
+bool loader_idle_pair() { if (!loader_idle_once()) return false; YieldProcessor(); return loader_idle_once(); }
+void loader_end()
+{
+    if (!g_ld_on) return;
+    std::fprintf(stderr, "[net] loader boundary waits: %llu, %llu passes, %llu failed, stopped (session failed / quitting / cancel) %llu, thread looked up again %llu; max %.1f ms; job posted in the idle wait %llu looks, job word unreadable at the idle site %llu looks\n",
+                 (unsigned long long)g_ld.waits, (unsigned long long)g_ld.passes, (unsigned long long)g_ld.failed, (unsigned long long)g_ld.stopped, (unsigned long long)g_ld.relooks,
+                 g_ld.longest_ms, (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
+    if (g_ld.longest_ms > 250.0) std::fprintf(stderr, "[net] boundary wait: the longest was %.0f ms (over 250 ms; the limit is %.0f ms); a slow disk can do this, a hang ends the match at the limit\n", g_ld.longest_ms, jrg::loader_limit_ms(g_grace_ms));
+    g_ld_on = false; g_ld_tid = 0;
+}
 // DIAGNOSTIC (JSP_NET_PAGE_DUMP=N, test runs only): every N session ticks of a CONFIRMED tick (a save of a final frame, hash_only), a fingerprint of every committed
 // 4 KB guest page below 0x40000000 is appended to pagedump-<host|join>.bin in the run folder: u32 tick, u32 count, then count x (u32 page index, u64 hash).
 // Comparing two copies' files (tools: build/bench/pagediff.py) names the first pages that stop matching, long before the checksum's parts show it.
@@ -974,7 +1222,7 @@ void reset_match()
     g_ad = jpdr::State();   // ENHANCEMENT (adaptive input delay): per match
     g_audio_waits = g_audio_timeouts = 0; g_audio_wait_ms = 0;
     g_hold_ms = 0; g_holds = g_hold_renders = 0;
-    g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0;
+    g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0; g_regs_hold_fail = g_regs_raced = 0;
     if (g_regs) for (int i = 0; i < kRegRing; i++) { g_regs[i].tick = 0xFFFFFFFFu; g_regs[i].mask = 0; }   // tick numbers repeat in the next fight
     g_ko_track = 0;   // the offline game as before (set again by start_session)
     // The fight that ended is forgotten: the next fight anchors again from done = 0 (without this a second fight never anchors and done stays where it was),
@@ -992,6 +1240,7 @@ void end_with(const std::string& text, bool quiet = false)
     cri_lock_end();
     guest_clock_end();
     nullcall_end();
+    loader_end();   // its end line (only when it ran)
     save_replay();   // before the stepper is torn down; the session object still holds the recording after a failure
     if (g.glue) std::fprintf(stderr, "[net] saves %llu, of which without a snapshot (final frame) %llu\n", (unsigned long long)g.glue->commits(), (unsigned long long)g.glue->skipped());
     if (g.glue) std::fputs(g.glue->arrival_summary().c_str(), stderr);   // DIAGNOSTIC: how fast predicted frames became final
@@ -1024,6 +1273,11 @@ void end_on_audio_error(const char* why)
     send_failure_cancel();
     g.sess.abort(why);
     end_with(why);
+}
+// A boundary wait that cannot be confirmed (the loader barrier): same failure path as an audio failure, named for what it is.
+void end_on_barrier_error(const char* why)
+{
+    end_on_audio_error(why);
 }
 bool m2_cancelled_within(int ms, std::string* text)
 {
@@ -1249,6 +1503,7 @@ public:
         if (!ok) { log("snapshot rollback failed", std::to_string(tick)); return false; }
         jpnb::note_rollback(g.bv, (int64_t)g.done_now - (int64_t)tick);
         adapt_note_rollback((int64_t)g.done_now - (int64_t)tick);   // ENHANCEMENT (adaptive input delay, rule 2): the depth trigger
+        fs_after_restore();   // the restored CRI events count as posted until each file thread checked its flag again
         // the audio goes back with the tick (the mix thread is idle here). FIX (audio rewind dropped blocks): the save of tick T is taken at the boundary BEFORE that boundary raises
         // the audio to blocks_at(T), so the snapshot holds the guest's audio at blocks_at(T - 1): rewinding to blocks_at(T) dropped 6-7 blocks per rollback
         // (voices ended later on the copy with more rollbacks). The boundary that follows mixes them again.
@@ -1489,6 +1744,7 @@ void start_session(ppu_context* c)
     cfg.max_prediction = (uint8_t)kMaxPrediction; cfg.ring_depth = kRingDepth;
     cfg.local_delay.assign(g.plan.local_count, (uint8_t)vals.v[static_cast<size_t>(jpsm::Id::InputDelay)]);          // from the manifest: both peers agree
     g.bv.delay = (int)vals.v[static_cast<size_t>(jpsm::Id::InputDelay)];   // status badge: the match's input delay (the same on both PCs)
+    g_grace_ms = (double)vals.v[static_cast<size_t>(jpsm::Id::GraceSeconds)] * 1000.0;   // the loader wait stays under it (jrg::loader_limit_ms)
     cfg.disconnect_timeout_ms = vals.v[static_cast<size_t>(jpsm::Id::GraceSeconds)] * 1000u;                          // the grace window = the disconnect timeout
     cfg.limited_saving = g.caps.tick_modes[TickMode::SparseSaving];
     if (cfg.limited_saving) std::fprintf(stderr, "[net] TEST: sparse saving on (JSP_ROLLBACK_LIMITED_SAVING=1)\n");
@@ -1541,8 +1797,10 @@ void start_session(ppu_context* c)
     }
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
+    regs_prime();   // the register hold's settings, read before any hold (also when the sound barrier is off)
     if (const char* why = cri_lock_start()) { end_on_audio_error(why); return; }
     nullcall_start();   // the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
+    loader_start();     // the loader boundary wait (on unless JSP_NET_LOADER_WAIT=0)
     jsp_sound_preload_fight_start();   // FIX (sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
 }
@@ -1622,6 +1880,61 @@ void ui_and_cancel()
     }
     if (ph == Phase::Ended) { const std::string t = take_text(); if (!t.empty()) show(t); }
 }
+// FIX (the saves and restores see an idle machine): everything that must be quiet before the session iteration, which is where a tick is saved or a rollback restored,
+// waited for in place. One pass looks at the loader, then runs fs_wait (the sound library's file threads and SPU jobs: the same idle test the sound barrier uses after the
+// iteration, which alone left a save of tick T able to catch a file thread still working on what tick T - 1 posted), then looks at the loader again: the tick runs only when
+// all of them were idle in the same pass (jrg::barrier_step). The loop ends at jrg::loader_limit_ms; fs_wait's own 500 ms bound ends the match as the other sound waits do.
+// Events (a disconnect, a desync, a KO) that arrive meanwhile stay queued in the session and are taken once, right after, by the iteration and the event loop below, as after
+// the hold. carried_ms = what the earlier waits of the same boundary and hold already spent (a loader idle for one look and busy again cannot keep the boundary forever: the limit is for the sum). Returns true = go on; false = the match was ended here (or the window is closing) and the boundary returns. *waited_ms = the time spent here.
+bool boundary_wait(double carried_ms, double* waited_ms)
+{
+    if (waited_ms) *waited_ms = 0.0;
+    if (g.bench) return true;
+    const bool ld = g_ld_on, fs = g_cri_on.load();
+    if (!ld && !fs) return true;
+    const int64_t t0 = qpc_now(); const double limit = jrg::loader_limit_ms(g_grace_ms);   // the limit counts the time of earlier waits of the same hold (carried_ms)
+    bool cleared = false; const char* why = nullptr;
+    for (;;) {
+        const double waited = jrg::barrier_waited_ms(carried_ms, qpc_ms(t0, qpc_now()));
+        const bool cancel = jpno::cancel_held(cancel_key(), GetTickCount64(), g.cancel_since);
+        const bool quitting = g_net_quit.load(std::memory_order_relaxed);
+        const bool stopped = cancel || jrg::loader_wait_stop(g.sess.failed(), quitting);
+        bool a = true, b = true, fs_ok = true;
+        if (!stopped) {
+            g_ld.passes++;
+            if (ld) { loader_recheck(); a = loader_idle_pair(); }
+            if (a && fs) fs_ok = fs_wait(jrg::fs_bound_ms(waited, limit));   // never past the limit by another 500 ms
+            b = a && fs_ok && (!ld || loader_idle_pair());   // the loader once more, after the file wait
+        }
+        const jrg::BarrierStep st = !fs_ok ? jrg::BarrierStep::End : jrg::barrier_step(a, b, waited, limit, stopped);
+        if (st == jrg::BarrierStep::Wait) {
+            if (!cleared) { g_ps3_audio_lock_stretch_us = 0; cleared = true; }   // the stretch of the last update is stale for the whole wait (the next update sets it again)
+            Sleep(1); g.sess.poll();
+            continue;
+        }
+        const double ms = qpc_ms(t0, qpc_now()); if (waited_ms) *waited_ms = ms;
+        if (cleared || ms > 0.0) g_ld.done(st, ms);
+        if (st == jrg::BarrierStep::Go) return true;
+        if (st == jrg::BarrierStep::Stop) {
+            if (cancel) { g.sess.abort("match ended by the player"); end_with("Match ended"); }
+            else if (g.sess.failed()) { send_failure_cancel(); end_with("Rollback session ended: " + g.sess.failure()); }
+            else { g.skip_sim = true; g.skip_pad = true; }   // the window is closing: no tick runs
+            return false;
+        }
+        // the match ends: the file threads did not idle within the sound wait's bound, or the loader did not within the limit
+        if (!fs_ok) why = "Rollback session ended: sound file or SPU work did not finish before the tick was saved";
+        else {
+            static char reason[200];
+            const double total = jrg::barrier_waited_ms(carried_ms, ms);
+            std::snprintf(reason, sizeof reason, "Rollback session ended: the file loader stayed busy for %.1f s (at 0x%08X)", total / 1000.0, g_ld_last_lr);
+            std::fprintf(stderr, "[net] loader barrier: not idle in the same pass after %.0f ms in all (limit %.0f ms) at tick %u; the match ends (its load would land on a different tick on the other PC). Loader tid %u: %s, kind %u, lr 0x%08X, job word %s%08X\n",
+                         total, limit, g.done_now, g_ld_tid, g_ld_last_alive ? "alive" : "not alive", g_ld_last_kind, g_ld_last_lr, g_ld_last_known ? "0x" : "unreadable 0x", g_ld_last_word);
+            why = reason;
+        }
+        end_on_barrier_error(why);
+        return false;
+    }
+}
 
 // DIAGNOSTIC (loading, JSP_NET_LOAD_DIAG=1): while the fight loads, one line per boundary: the tick, the game's task count and the HLE marker of threads 10-17
 // (the CRI servers and its polling thread: kind 0 = running guest code, else the HLE call it is inside and the call site). Racy reads, log only.
@@ -1699,6 +2012,7 @@ void boundary(ppu_context* c)
     if (g.path_until && GetTickCount64() > g.path_until) { g.path_until = 0; if (g.shown == g.path_line) show(""); }   // never blanks a later message (a reconnect or an end line)
     // a guest thread loops on NULL calls (the guest state is broken): end now, the other PCs are told why (the gate gave up on it already)
     if (nullcall_tick()) { g.sess.abort(kNullCallEnd); send_failure_cancel(); end_with(std::string("Match ended: ") + kNullCallEnd); return; }
+    double carried = 0; if (!boundary_wait(0.0, &carried)) return;   // the saves / restores of this iteration see an idle loader, idle file threads and no SPU job in flight (waited for in place, never a frame without a tick)
     const uint64_t u0 = g.glue->updates();
     jsx::Op op = g.glue->iteration(true);   // update is called whenever the stepper has nothing queued (skipping it for pacing stalled both peers in a two-copy test)
     // FIX (time sync, smoothness audit cause 4): GekkoNet's frames-ahead slowdown was a Sleep here, swallowed by the lockstep clock's 33.3 ms hold, so the
@@ -1721,13 +2035,15 @@ void boundary(ppu_context* c)
     if (op.kind != jsx::OpKind::Run && g.sess.synced() && !g.bench) {
         g_jsp_main_stage = 2;   // DIAGNOSTIC: the hold for a tick (the replay clock is still on here after a replay's last tick)
         const int64_t h0 = qpc_now();
-        while (op.kind != jsx::OpKind::Run && qpc_ms(h0, qpc_now()) < 400.0 && !g.sess.failed()) {
+        double barrier_ms = 0;   // waited for the loader and file threads in place: no render-only frame comes of it
+        while (op.kind != jsx::OpKind::Run && qpc_ms(h0, qpc_now()) - barrier_ms < 400.0 && !g.sess.failed()) {
             Sleep(1); g.sess.poll();
+            { double w = 0; if (!boundary_wait(carried, &w)) return; barrier_ms += w; carried += w; }   // as before the first iteration; the time spent there is not part of the 400 ms
             const uint64_t u1 = g.glue->updates();
             op = g.glue->iteration(true);
             if (g.glue->updates() != u1) jsp_snapshot_ext_budget_reset();
         }
-        g_hold_ms += qpc_ms(h0, qpc_now()); g_holds++; if (op.kind != jsx::OpKind::Run) g_hold_renders++;
+        g_hold_ms += qpc_ms(h0, qpc_now()) - barrier_ms; g_holds++; if (op.kind != jsx::OpKind::Run) g_hold_renders++;
         g_jsp_main_stage = 5;
     }
     int events_ff = -1;   // FIX (review of PR 248): GekkoNet's final frame read with the events, under the session lock (the live watermark below)
@@ -1918,13 +2234,19 @@ void install_process_wide()
 }
 
 // These startup switches are exported before main. Use the same sources and defaults as the
-// existing capture readers. The CRI loop runs JSP_NET_CRI_PER_TICK cycles per tick and uses the original file wait.
+// existing capture readers. The CRI loop runs JSP_NET_CRI_PER_TICK cycles per tick. The sound barrier's switches (JSP_NET_FS_EXACT, JSP_NET_FS_MID, PS3_LWCOND_WAKE)
+// and the loader barrier (JSP_NET_LOADER_WAIT) change when background work lands relative to the ticks, so the host compares them: a PC with another value is refused.
 jpsm::TickModes local_tick_modes()
 {
     jpsm::TickModes modes;
     modes[TickMode::AudioLock] = audio_lock_on();
     modes[TickMode::CriLock] = cri_lock_on();
     modes[TickMode::CriPerTick] = static_cast<uint64_t>(cri_per_tick());
+    const jfi::Mode fm = fs_mode();
+    modes[TickMode::FsExact] = fm.exact;
+    modes[TickMode::FsMid] = fm.mid;
+    modes[TickMode::LwcondWake] = ps3_lwcond_wake_on() != 0;
+    modes[TickMode::LoaderWait] = loader_wait_on();
     modes[TickMode::GuestClock] = guest_clock_on();
     modes[TickMode::ThreadRegs] = thread_regs_on();
     modes[TickMode::Start] = start_at_anchor();
@@ -2149,4 +2471,6 @@ extern "C" int jsp_net_notice(char* line1, int n1, char* line2, int n2)
 
 // Changes whenever the rendezvous notice text changes (jsp_port_menu.cpp re-reads jsp_net_notice while the top list is up). Any thread.
 extern "C" unsigned jsp_net_notice_gen(void) { return g_rdv.gen(); }
+// main.cpp calls this when the game window is closed, before it quits the process: the waits that keep the PCs in step (the loader barrier) stop at once.
+extern "C" void jsp_net_quitting(void) { g_net_quit.store(true); }
 #endif  // JSP_ROLLBACK_BUILD

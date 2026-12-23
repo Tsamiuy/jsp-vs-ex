@@ -26,6 +26,7 @@ def function(source, name):
 
 PRELUDE = r'''
 #include "audio_lock_tick.h"
+#include "jsp_fs_idle.h"
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -74,6 +75,12 @@ static double qpc_ms(int64_t start, int64_t end) { return (double)(end - start);
 static bool audio_lock_on() { return audio_enabled; }
 static int cri_per_tick() { return parts_per_tick; }
 static long long audio_blocks_at(uint32_t done) { return (long long)(done - g.base) * 25 / 4; }
+static jfi::Stats g_fs_stats; static jfi::PassMark g_fs_pass; static uint64_t g_fs_lwc0[3]; static uint32_t g_fs_push0;
+static jfi::Mode fs_mode_now{true, false};   // the default: exact test, middle file wait skipped (JSP_NET_FS_MID=0)
+UNUSED static jfi::Mode fs_mode() { return fs_mode_now; }
+UNUSED static void ps3_lwcond_totals(uint64_t* o) { o[0] = o[1] = o[2] = 0; }
+UNUSED static unsigned ps3_spu_job_push_count() { return 0; }
+UNUSED static int ps3_lwcond_wake_on() { return 0; }
 static bool fs_ok = true, server_stalled = false, lock_on = true;
 static int fs_calls;
 UNUSED static bool fs_wait() { ++fs_calls; return fs_ok; }
@@ -165,7 +172,7 @@ static void reset()
     retire_during_wait = false;
     mix_limit = 1000000;
     cycles = cancels = aborts = ends = fs_calls = 0;
-    fs_ok = true; server_stalled = false; lock_on = true;
+    fs_ok = true; server_stalled = false; lock_on = true; fs_mode_now = jfi::Mode{true, false}; g_fs_stats = jfi::Stats{};
     g_cri_go = 0; g_cri_ack = 0; g_cri_parked = 1; g_cri_sub_tb = 0; g_cri_cycles = g_cri_timeouts = 0;   // the server sits parked at grant 0
     audio_enabled = true;
     parts_per_tick = 2;
@@ -202,9 +209,23 @@ int main()
     assert(!audio_cri_tick(false));
     assert(g_ps3_audio_lock_target == 6 && g_ps3_audio_lock_done == 6 && g_ps3_audio_lock_mute == 0);
     assert(cycles == 2 && cycle_sub_tb[0] == -50 && cycle_sub_tb[1] == 0);
+    assert(fs_calls == 3 && g_fs_stats.mid_skipped == 1);   // the file wait right after the first of two cycles is skipped (the one before the second covers it)
     g.done_now = 3;   // the next tick: 6 -> 12 (6.25 blocks per tick rounds down at 12.5)
     assert(!audio_cri_tick(true));
     assert(g_ps3_audio_lock_target == 12 && g_ps3_audio_lock_done == 12 && g_ps3_audio_lock_mute == 1 && cycles == 4);
+
+    // JSP_NET_FS_MID=1 (and the old test, which keeps it by default): all four file waits of a two-part tick run, none is counted as skipped. Control for the case above.
+    reset();
+    fs_mode_now = jfi::Mode{true, true};
+    assert(audio_lock_start() && !audio_cri_tick(false) && cycles == 2 && fs_calls == 4 && g_fs_stats.mid_skipped == 0);
+    // The skipped middle wait does not hide a failure: the wait before the second cycle still ends the match when the file threads stay busy.
+    reset();
+    assert(audio_lock_start());
+    fs_ok = true;
+    assert(!cri_cycle(-50, false) && fs_calls == 1 && g_fs_stats.mid_skipped == 1);
+    fs_ok = false;
+    const char* mid_why = cri_cycle(0, false);
+    assert(mid_why && std::strstr(mid_why, "before the sound server cycle") && fs_calls == 2);
 
     // JSP_NET_CRI_PER_TICK=4 and =1.
     reset();
@@ -311,7 +332,7 @@ def main(toolkit, scratch):
     source, exe = scratch / "audio_boundary.cpp", scratch / "audio_boundary"
     source.write_text("\n".join([PRELUDE, *functions, LEGACY, CASES]))
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread",
-                    "-I", str(mixer), str(source), "-o", str(exe)], check=True)
+                    "-I", str(mixer), "-I", str(Path(__file__).resolve().parents[1] / "port" / "jsp"), str(source), "-o", str(exe)], check=True)
     subprocess.run([str(exe.resolve())], check=True, timeout=10)
 
 
