@@ -206,7 +206,7 @@ int main(int argc, char** argv)
         const std::string l19 = slurp(root + "/launcher/JStarsLauncher19.cs"), l = slurp(root + "/launcher/JStarsLauncher.cs");
         CHECK(!l19.empty() && !l.empty());
         std::set<std::string> written;
-        std::regex w("lines\\.Add\\(\"([A-Z_]+)=");
+        std::regex w("lines\\.Add\\(\"([A-Z0-9_]+)=");
         for (const std::string* src : { &l19, &l })
             for (auto it = std::sregex_iterator(src->begin(), src->end(), w); it != std::sregex_iterator(); ++it) written.insert((*it)[1]);
         // every key the launchers write: a table item, the key pages (PAD_KEY_/KB_KEY_/KBM_KEY_/PAD_BTN_ are written with a prefix, not matched here), or launcher only
@@ -260,6 +260,8 @@ int main(int argc, char** argv)
         const std::string skiplogos = slurp(root + "/installer/port/jsp/feat_skip_logos.cpp");   // reads SKIP_LOGOS once at start
         CHECK(!skiplogos.empty());
         const std::string tmenu = slurp(root + "/installer/port/jsp/feat_training_menu.cpp");    // reads REMASTER_MENUS (jps::remaster_menus_on)
+        const std::string fps60 = slurp(root + "/installer/port/jsp/feat_fps_probe.cpp");        // reads FPS_60 once at the start of main (jsp_fps60_env)
+        CHECK(!fps60.empty());
         std::string patches;
         for (const char* dir : { "/installer/port/patches/", "/installer/patches/" }) {
             std::string cmd = "ls " + root + dir + "*.patch 2>/dev/null";
@@ -278,7 +280,8 @@ int main(int argc, char** argv)
                 && game.find(std::string("session_setting_float(inputs.live[(size_t)jpss::Key::") + session_key + "],") != std::string::npos;
             const bool live_read = snapshot_read || game.find("setting_float(" + q) != std::string::npos || game.find("jsp_setting_get(" + q) != std::string::npos;
             const bool env_read = patches.find("getenv(" + q) != std::string::npos || game.find("getenv(" + q) != std::string::npos
-                || viewer.find("envi(" + q) != std::string::npos || skiplogos.find("getenv(" + q) != std::string::npos || tmenu.find("getenv(" + q) != std::string::npos;
+                || viewer.find("envi(" + q) != std::string::npos || skiplogos.find("getenv(" + q) != std::string::npos || tmenu.find("getenv(" + q) != std::string::npos
+                || fps60.find("getenv(" + q) != std::string::npos;
             if (it.apply == jps::LIVE) { if (!live_read) std::printf("%s: LIVE but no settings reader found\n", it.key); CHECK(live_read); }
             else { if (!env_read) std::printf("%s: no reader found\n", it.key); CHECK(env_read || live_read); }
         }
@@ -292,6 +295,19 @@ int main(int argc, char** argv)
         CHECK(l.find("lines.Add(\"REMASTER_MENUS=\" + (remasterMenusBox.Checked ? \"1\" : \"0\"));") != std::string::npos);
         CHECK(l.find("k == \"REMASTER_MENUS\"") != std::string::npos);
         CHECK(l.find("remasterMenusBox = new CheckBox { Text = \"Remastered menus\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
+        // FPS_60 (the "60 FPS (experimental)" box): the settings window reads it with the game's rule (a value starting with 1 is on), writes 1 or 0,
+        // keeps it among its own keys, starts unticked; the game reads it once, before anything reads a switch, and not in a run for rollback play
+        CHECK(l.find("fps60Box.Checked = cur.TryGetValue(\"FPS_60\", out s) && s.Trim().StartsWith(\"1\");") != std::string::npos);
+        CHECK(l.find("lines.Add(\"FPS_60=\" + (fps60Box.Checked ? \"1\" : \"0\"));") != std::string::npos);
+        CHECK(l.find("k == \"FPS_60\"") != std::string::npos);
+        CHECK(l.find("fps60Box = new CheckBox { Text = \"60 FPS (experimental)\", Location = P(16, y), AutoSize = true, Checked = false };") != std::string::npos);
+        { const jps::Item* f6 = jps::find_item("FPS_60");
+          CHECK(f6 && f6->group == jps::G_DISPLAY && f6->apply == jps::NEXT_START && f6->def == 0 && f6->reader_def == 0 && f6->n == 2
+                && !std::strcmp(f6->values[0], "0") && !std::strcmp(f6->values[1], "1")); }
+        CHECK(fps60.find("const char* e = std::getenv(\"FPS_60\");") != std::string::npos
+              && fps60.find("if (!(e && e[0] == '1')) return 0;") != std::string::npos
+              && fps60.find("std::getenv(\"JSP_ROLLBACK\")") != std::string::npos);
+        CHECK(slurp(root + "/installer/port/jsp/main.cpp").find("if (jsp_fps60_env) jsp_fps60_env();") != std::string::npos);
         { const jps::Item* rm = jps::find_item("REMASTER_MENUS");
           CHECK(rm && rm->group == jps::G_DISPLAY && rm->apply == jps::NEXT_START && rm->def == 0 && rm->reader_def == 0 && rm->n == 2
                 && !std::strcmp(rm->values[0], "0") && !std::strcmp(rm->values[1], "1")); }
@@ -439,7 +455,7 @@ int main(int argc, char** argv)
         press(BTN_CROSS);                                                               // closed -> main
         CHECK(m.page == MAIN && m.main_rows().size() == 6 && m.main_rows()[0] == DISPLAY && m.main_rows()[3] == ONLINE && m.main_rows()[5] == CLOSED);
         // Display: RES_SCALE changes with Right, saved at once, applies on the next start
-        press(BTN_CROSS); CHECK(m.page == DISPLAY && m.srows.size() == 8 && m.srows.back().kind == SRow::RESET);
+        press(BTN_CROSS); CHECK(m.page == DISPLAY && m.srows.size() == 9 && m.srows.back().kind == SRow::RESET);   // eight items (the last is "60 FPS") and Reset
         press(BTN_RIGHT);
         CHECK(io.saves == 1 && io.file == "RES_SCALE=1.25\r\n" && m.smsg == "Saved. Applies on the next start." && !m.smsg_err);
         CHECK(m.row_pending(m.srows[0]) && m.row_value(m.srows[0]) == "900p");           // the running game has no RES_SCALE: still on 1
