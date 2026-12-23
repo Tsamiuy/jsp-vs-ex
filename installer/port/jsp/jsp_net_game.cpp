@@ -56,6 +56,7 @@ extern "C" unsigned jsp_net_notice_gen(void) { return 0; }
 #include "jsp_net_glue.h"
 #include "jsp_net_team_rule.h"    // FIX (review of PR 248): rollback matches are 2 vs 2 only (3 vs 3 refused at the start)
 #include "jsp_net_debug_gate.h"   // FIX (review of PR 248): the test switches apply only with JSP_ROLLBACK_ALLOW_DEBUG=1
+#include "jsp_stall_rule.h"       // jsr::stall_cancel_due: the stall's handshake Cancel from the pump thread
 extern uint8_t* vm_base;   // the guest address space (DIAGNOSTIC page_dump)
 // The per-tick log lines ([net] commit / rollback to tick) cost an unbuffered write each in the hot path: off unless JSP_NET_TICK_LOG=1 (the two-copy test
 // compares them, build/bench/iterate.py turns it on). JSP_NET_CLOCK_DIAG=1: count which threads read the guest clock (printed at the end of a match).
@@ -305,6 +306,9 @@ struct State {
     // ENHANCEMENT (online match end): the KO winner of the first CONFIRMED tick that has one (GameGlue commit / hash_only, main thread): 1 red, 2 blue. boundary
     // ends the match on it. ended_ms: when end_with ran; the session object lingers until kLingerMs after it (boundary), then NetSession::stop().
     int match_winner = 0; uint64_t ended_ms = 0;
+    // FIX (a stalled match must end on both PCs with its reason): the handshake Cancel for a frame clock stall went to the peer (pump_tick or the boundary, whichever
+    // first); cleared by start_session (jsr::stall_cancel_due)
+    std::atomic<bool> stall_told{false};
 } g;
 // FIX (a missed KO): the KO / time-up winner of EVERY saved tick (commit and hash_only, predicted or not), keyed by tick; a re-save after a
 // rollback overwrites its entry and a rollback drops the entries after its target. The boundary ends the match on the earliest recorded winner whose tick is
@@ -405,21 +409,31 @@ std::string path_word() { const int k = g.path_kind.load(); return k == 1 ? "dir
 // after 10 calm seconds. JSP_INPUT_DELAY_RULE=1 is the earlier rule
 // (EMA, first reading at 10 s, two readings to raise). Switches: JSP_INPUT_DELAY_AUTO (0 = off), _MIN, _MAX, _MARGIN_MS, and for rule 2 _FIRST_MS, _PCT,
 // _SAMPLES, _HIGH_PING_MS, _HIGH_MARGIN_MS, _UP_VOTES, _DOWN_VOTES, _DEEP_TICKS, _DEEP_COUNT (0 = no depth trigger), _DEEP_WINDOW_MS, _HOLD_MS
-// (all JSP_INPUT_DELAY_AUTO_*; see the header for each). Read once per process.
+// (all JSP_INPUT_DELAY_AUTO_*; see the header for each), and the deadband, the depth trigger's stretch limit and the slow-link start below. Read once per process.
 // Each peer changes only its own delay: inputs are stamped with their tick, so the two peers need not agree (the manifest's InputDelay is the start value).
 // FIX (rematch inherited delay state): the rule's state is per match (reset_match).
 // FIX (fight-start stall, runs native-rb1/rb2: the first reading of a match said ping 243-416 ms on a 60 ms link and jumped the delay to 4): see the guard above.
 // FIX (ping includes the answer wait): GekkoNet answers a ping at its next poll, once a tick, so the measured round trip carries up to one tick (33 ms) of
 // waiting that is no network time (rb1: 30 ms each way measured 94-100 ms); the rule takes up to half the round trip, capped at one tick, off before halving.
 // FIX (delay flapping, two-copy run native-rb1: 2 -> 3 -> 2 every 6-10 s on a steady 30 ms link): lowering needs five calm readings (10 s) in both rules.
+// FIX (2 <-> 3 flapping): a deadband (JSP_INPUT_DELAY_AUTO_DEADBAND_MS, 4 ms) around the tick boundaries; see jsp_net_delay_rule.h.
+// FIX (delay 4 for 194 s): no depth trigger while this PC stretches its ticks for a slower peer (JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US, 9000 us): the time sync answers
+// a slow peer, not this PC's input delay.
+// ENHANCEMENT (slow-link start): rule 2 starts at 3 ticks, before its first reading at 4 s, when the round trips seen from the sync are all 100 ms or more, measured
+// (JSP_INPUT_DELAY_AUTO_SLOW_START=1 turns it on, it is OFF unless set; _SLOW_START_MS, _SLOW_START_DELAY, _SLOW_START_SAMPLES). Each PC decides for its own delay.
+// Every one of these is per PC (pacing only): which frame a local input lands on moves, never which inputs a tick simulates, so none is compared between peers.
 jpdr::State g_ad;   // per match (reset_match)
 int g_ad_on = -1;   // the switches are read once per process
 jpdr::Params g_ad_p;
+// FIX (depth trigger vs a slow peer): the time sync's largest stretch of this PC's ticks in about the last second (us; boundary), for jpdr::Reading. Per match.
+uint32_t g_ts_peak_us = 0; uint64_t g_ts_peak_ms = 0;
 // ENHANCEMENT (rollback hitches, JSP_ROLLBACK_PREDICTION=N, 1..8, default 6; 8 = as before): how many ticks this PC may run ahead on predicted inputs before
 // it waits (GekkoNet's input prediction window, set at the first synced boundary of each match; the session is created with 8). It caps the deepest
 // rollback, and so the longest hitch, at N ticks (testers: 8-tick rollbacks). Each PC alone: it only changes when this PC waits, never which inputs a tick
 // simulates. Host simulation (PR #248, Update 3): 6 is neutral to slightly better than 8 on 99-129 ms links; 4 or lower is worse (waits replace hitches).
 int g_ad_pred = 6;
+int g_ts_gain_us = 5000, g_ts_max_us = 25000;   // FIX (time sync can't follow a slow PC): JSP_TIMESYNC_GAIN_US / _MAX_US (jsp_net_delay_rule.h); pacing only, per PC
+int g_test_slow_ms = 0;                         // TEST: JSP_TEST_SLOW_MS (gated), ms slept at every session update (a slow PC in two-copy runs)
 void adapt_settings()
 {
     if (g_ad_on >= 0) return;
@@ -434,15 +448,30 @@ void adapt_settings()
     num("JSP_INPUT_DELAY_AUTO_UP_VOTES", p.up_votes); num("JSP_INPUT_DELAY_AUTO_DOWN_VOTES", p.down_votes);
     num("JSP_INPUT_DELAY_AUTO_DEEP_TICKS", p.deep_ticks); num("JSP_INPUT_DELAY_AUTO_DEEP_COUNT", p.deep_count);
     num("JSP_INPUT_DELAY_AUTO_DEEP_WINDOW_MS", p.deep_window_ms); num("JSP_INPUT_DELAY_AUTO_HOLD_MS", p.hold_ms);
+    num("JSP_INPUT_DELAY_AUTO_DEADBAND_MS", p.deadband_ms); num("JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US", p.deep_stretch_us);
+    // ENHANCEMENT (slow-link start, jsp_net_delay_rule.h): OFF unless JSP_INPUT_DELAY_AUTO_SLOW_START=1 (=0 or unset: off)
+    num("JSP_INPUT_DELAY_AUTO_SLOW_START_MS", p.slow_ms); num("JSP_INPUT_DELAY_AUTO_SLOW_START_DELAY", p.slow_delay);
+    num("JSP_INPUT_DELAY_AUTO_SLOW_START_SAMPLES", p.slow_samples);
+    { b[0] = 0; const bool set = jsp_setting_get("JSP_INPUT_DELAY_AUTO_SLOW_START", b, sizeof b) && b[0]; if (!set || b[0] == '0') p.slow_ms = 0; }
     num("JSP_ROLLBACK_PREDICTION", g_ad_pred);
+    num("JSP_TIMESYNC_GAIN_US", g_ts_gain_us); num("JSP_TIMESYNC_MAX_US", g_ts_max_us);
+    { char sb[16] = {}; if (const char* sv = gated_get("JSP_TEST_SLOW_MS", sb, sizeof sb); sv && *sv) g_test_slow_ms = std::atoi(sv); }
+    g_ts_gain_us = std::min(std::max(g_ts_gain_us, 0), 20000); g_ts_max_us = std::min(std::max(g_ts_max_us, 0), (int)jpdr::kTimesyncCapUs); g_test_slow_ms = std::min(std::max(g_test_slow_ms, 0), 100);
+    std::fprintf(stderr, "[net] time sync: up to %d us longer per tick, %d us per frame ahead beyond 1.5 (JSP_TIMESYNC_GAIN_US / _MAX_US)%s\n", g_ts_max_us, g_ts_gain_us,
+                 g_test_slow_ms ? " -- TEST: JSP_TEST_SLOW_MS is set, this copy sleeps at every tick" : "");
     g_ad_pred = std::min(std::max(g_ad_pred, 1), 8);
     if (g_ad_pred != 8) std::fprintf(stderr, "[net] prediction window %d ticks (JSP_ROLLBACK_PREDICTION; 8 = as before)\n", g_ad_pred);
     p.clamp();
     if (!g_ad_on) std::fprintf(stderr, "[net] adaptive input delay off (JSP_INPUT_DELAY_AUTO=0: the manifest's InputDelay holds)\n");
     else if (p.rule == 1) std::fprintf(stderr, "[net] adaptive input delay on (%d..%d ticks, margin %d ms; JSP_INPUT_DELAY_AUTO=0 turns it off)\n", p.lo, p.hi, p.margin_ms);
     else std::fprintf(stderr, "[net] adaptive input delay on (%d..%d ticks, margin %d ms; rule 2: p%d of %d round trips, margin %d ms from %d ms, first reading %d ms, "
-                      "depth trigger %d rollbacks > %d ticks in %d ms; JSP_INPUT_DELAY_AUTO=0 turns it off)\n", p.lo, p.hi, p.margin_ms, p.pct, p.samples, p.high_margin_ms,
-                      p.high_ping_ms, p.first_ms, p.deep_count, p.deep_ticks, p.deep_window_ms);
+                      "depth trigger %d rollbacks > %d ticks in %d ms, not while stretching > %d us; deadband %d ms; JSP_INPUT_DELAY_AUTO=0 turns it off)\n", p.lo, p.hi, p.margin_ms, p.pct,
+                      p.samples, p.high_margin_ms, p.high_ping_ms, p.first_ms, p.deep_count, p.deep_ticks, p.deep_window_ms, p.deep_stretch_us, p.deadband_ms);
+    if (g_ad_on && p.rule == 2) {
+        if (p.slow_ms > 0) std::fprintf(stderr, "[net] slow-link start on: %d ticks from the sync when the round trip is %d ms or more (JSP_INPUT_DELAY_AUTO_SLOW_START=0 turns it off)\n",
+                                        std::min(p.slow_delay, p.hi), p.slow_ms);
+        else std::fprintf(stderr, "[net] slow-link start off (the default; JSP_INPUT_DELAY_AUTO_SLOW_START=1 turns it on)\n");
+    }
 }
 // A rollback of `depth` ticks (the glue's rollback, main thread): rule 2's depth trigger.
 void adapt_note_rollback(int64_t depth) { if (g_ad_on > 0 && !g.bench) jpdr::note_rollback(g_ad, g_ad_p, GetTickCount64(), depth); }
@@ -455,12 +484,18 @@ void adapt_delay(uint64_t now)
     const jpdr::Decision d = jpdr::step(g_ad, g_ad_p, now, [] {
         const SessionStats st = g.sess.stats();
         jpdr::Reading r; r.ping_avg = st.ping_ms; r.jitter = st.jitter_ms; r.last_ping = st.last_ping_ms; r.rtt_seq = st.rtt_seq; r.cur = st.local_delay;
+        r.stretch_us = jpdr::stretch_recent(g_ts_peak_us, g_ts_peak_ms, GetTickCount64());   // FIX (depth trigger vs a slow peer): 0 when over ~1 s old
         return r;
     });
+    if (std::strcmp(d.why, "slow peer") == 0 && (g_ad.deep_skips == 1 || g_ad.deep_skips % 20 == 0))   // FIX (depth trigger vs a slow peer): the first skip of a match, then every 20th
+        std::fprintf(stderr, "[net] input delay %d kept: %d rollbacks deeper than %d ticks, but this PC stretches its ticks %u us for a slower peer (%u skipped this match)\n",
+                     d.cur, g_ad_p.deep_count, g_ad_p.deep_ticks, g_ad.stretch_us, g_ad.deep_skips);
     if (d.want < 0 || d.want == d.cur) return;
     g.sess.set_local_delay((uint8_t)d.want); g.bv.delay = d.want;
     // The line starts as before ("input delay A -> B ticks (ping P ms, jitter J ms"): GekkoNet's averages, whatever the rule.
     if (g_ad_p.rule == 1) std::fprintf(stderr, "[net] input delay %d -> %d ticks (ping %.1f ms, jitter %.1f ms)\n", d.cur, d.want, d.ping_avg, d.jitter_avg);
+    else if (std::strcmp(d.why, "slow link") == 0) std::fprintf(stderr, "[net] input delay %d -> %d ticks (ping %.1f ms, jitter %.1f ms; slow-link start: round trip %.1f ms >= %d ms)\n",
+                                           d.cur, d.want, d.ping_avg, d.jitter_avg, d.ping, g_ad_p.slow_ms);
     else if (d.why[0] == 'r') std::fprintf(stderr, "[net] input delay %d -> %d ticks (ping %.1f ms, jitter %.1f ms; %d rollbacks deeper than %d ticks within %d ms)\n",
                                            d.cur, d.want, d.ping_avg, d.jitter_avg, g_ad_p.deep_count, g_ad_p.deep_ticks, g_ad_p.deep_window_ms);
     else std::fprintf(stderr, "[net] input delay %d -> %d ticks (ping %.1f ms, jitter %.1f ms; round trip median %.1f ms, p%d +%.1f ms, need %.1f ms)\n",
@@ -528,7 +563,7 @@ void audio_lock_end()
 extern "C" int64_t (*g_ps3_guest_tb_shift)(uint64_t real_tb);
 extern "C" void jsp_stepper_lockstep(int on);   // jsp_stepper.cpp
 extern "C" void jsp_stepper_lockstep_start(jspnet::HostAbortHandle owner);   // jsp_stepper.cpp: on, with the session's host abort request (jsp_host_abort.h)
-extern "C" int jsp_stepper_lockstep_stretch_us(uint32_t us);   // jsp_stepper.cpp: the time-sync stretch of the next lockstep period (0 = lockstep clock off)
+extern "C" int jsp_stepper_lockstep_stretch_us(uint32_t us, uint32_t* applied);   // jsp_stepper.cpp: the time-sync stretch of the next lockstep period (0 = lockstep clock off); *applied = what the clock took
 extern "C" int jsp_stepper_lockstep_failed(void);   // jsp_stepper.cpp: 1 = the guest took no vblank for 60 s of real ack waiting (drains excluded); cleared by jsp_stepper_lockstep(0)
 extern "C" void jsp_stepper_rerun_tick(uint32_t tick, int log);   // jsp_stepper.cpp: DIAGNOSTIC, a re-run tick was granted
 extern "C" volatile int g_jsp_main_stage;   // jsp_stepper.cpp: DIAGNOSTIC, where the main thread is in the boundary (the re-run stall lines name it)
@@ -1220,6 +1255,7 @@ void reset_match()
     g.bv = jpnb::Values(); g.badge_every = jpnb::Every(); g.status_every = jpnb::Every();
     g.record = false; g.match_winner = 0; ko_clear();
     g_ad = jpdr::State();   // ENHANCEMENT (adaptive input delay): per match
+    g_ts_peak_us = 0; g_ts_peak_ms = 0;   // FIX (depth trigger vs a slow peer): per match
     g_audio_waits = g_audio_timeouts = 0; g_audio_wait_ms = 0;
     g_hold_ms = 0; g_holds = g_hold_renders = 0;
     g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0; g_regs_hold_fail = g_regs_raced = 0;
@@ -1335,6 +1371,15 @@ bool pump_match_stopped(uint64_t t)
 void pump_tick(uint64_t t)
 {
     if (pump_match_stopped(t)) return;
+    // FIX (a stalled match must end on both PCs with its reason): the keepalive worker ended the session on the frame clock's failure (jsp_host_abort.h) but only
+    // disconnected; tell the peer why at once (handshake Cancel, SessionFailed). This tick runs under the pump mutex (M2Pump), so the handshake objects are called
+    // directly, not through the main thread's helper (which takes that mutex). Sent once per match (stall_told: the boundary's own end does not send again).
+    const bool stall_run = g.phase.load() == Phase::Running && !g.bench;   // the session is asked only in a running, non-bench match
+    if (stall_run && jsr::stall_cancel_due(true, false, g.sess.failed(), jsp_stepper_lockstep_failed() != 0, g.stall_told.load()) &&
+        g.plan_ready && !g.stall_told.exchange(true)) {
+        std::fprintf(stderr, "[net] the frame clock failed and the session ended on it: the pump thread tells the other PC (handshake Cancel)\n");
+        if (g.host && g.mh) g.mh->cancel(jpsm::Reason::SessionFailed); else if (!g.host && g.mc) g.mc->abort(jpsm::Reason::SessionFailed);
+    }
     if (g.rp) g.rp->pump();   // re-psn: from the very first tick, BEFORE the startup-evidence wait (up to 240 s): the server drops a client that does not poll for 90 s (heartbeat inside psnr_poll); this thread is the only one that calls the psnr client
     if (!g.evidence_ready.load()) {   // the handshake belongs after boot: Startup-field evidence (renderer pipe state, installed render60 mode) must exist when a proposal is checked
         uint64_t& first = g.ev_first; uint64_t& next = g.ev_next;   // per connection (conn_close resets them)
@@ -1787,6 +1832,7 @@ void start_session(ppu_context* c)
     }
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host) g.mh->handover(); else g.mc->handover(); }   // the rollback session owns liveness from here
     g.fight_seen = false; g.hud_mark = 0;
+    g.stall_told = false;   // FIX (a stalled match must end on both PCs with its reason): the stall's handshake Cancel, per match
     g_ko_track = 1;   // ENHANCEMENT (online match end): the KO counters are found even with the default KO count (jsp_fight_ko_winner, GameGlue::confirmed)
     g.phase = Phase::Running; g.last_run_ms = GetTickCount64(); g.started_ms = g.last_run_ms;
     log("session started", std::string(start_at_anchor() ? "at the camera anchor, " : "at the fight scene, ") + "base tick " + std::to_string(g.done_now) + " slots " + std::to_string(g.plan.local_first) + " of " + std::to_string(g.plan.total_players));
@@ -1917,7 +1963,11 @@ bool boundary_wait(double carried_ms, double* waited_ms)
         if (st == jrg::BarrierStep::Go) return true;
         if (st == jrg::BarrierStep::Stop) {
             if (cancel) { g.sess.abort("match ended by the player"); end_with("Match ended"); }
-            else if (g.sess.failed()) { send_failure_cancel(); end_with("Rollback session ended: " + g.sess.failure()); }
+            else if (g.sess.failed()) {
+                // the frame clock's failure ended the session on the keepalive worker: the pump thread sends the Cancel once (stall_told), the same end as the boundary's own check below
+                if (jsp_stepper_lockstep_failed()) { g.sess.abort("frame clock stalled"); if (!g.stall_told.exchange(true)) send_failure_cancel(); end_with("Match ended: the game stopped taking vblanks"); }
+                else { send_failure_cancel(); end_with("Rollback session ended: " + g.sess.failure()); }
+            }
             else { g.skip_sim = true; g.skip_pad = true; }   // the window is closing: no tick runs
             return false;
         }
@@ -2017,15 +2067,21 @@ void boundary(ppu_context* c)
     jsx::Op op = g.glue->iteration(true);   // update is called whenever the stepper has nothing queued (skipping it for pacing stalled both peers in a two-copy test)
     // FIX (time sync, smoothness audit cause 4): GekkoNet's frames-ahead slowdown was a Sleep here, swallowed by the lockstep clock's 33.3 ms hold, so the
     // peer that ran ahead never slowed down (it predicted every tick, saved a snapshot every tick and took every rollback). In a match it now stretches the
-    // next lockstep period instead: (frames ahead - 0.5) ms per tick, at most 2 ms (6%), only on the peer that is ahead. Timing only: the vblanks per flip and
+    // next lockstep period instead: (frames ahead - 0.5) ms per tick, only on the peer that is ahead (jpdr::timesync_stretch_us: beyond 1.5 frames ahead each further frame adds
+    // JSP_TIMESYNC_GAIN_US, up to JSP_TIMESYNC_MAX_US a tick, so a PC that runs at 20 ticks/s can be followed; the clock's cap is the same constant). Timing only: the vblanks per flip and
     // the inputs do not change, so determinism is untouched. Without the lockstep clock (the bench) the old proportional sleep stays.
     uint32_t audio_stretch_us = 0;   // FIX (choppy fight audio): the stretch the lockstep clock took for the next period, for the audio output (0: none, the bench, clock off)
     if (g.glue->updates() != u0) {
         jsp_snapshot_ext_budget_reset();
+        adapt_settings();   // the time-sync switches (read once)
         const float ahead = g.bench ? 0.f : g.sess.frames_ahead();
-        const uint32_t us = ahead > 0.5f ? (uint32_t)std::min(2000.0f, (ahead - 0.5f) * 1000.0f) : 0u;
-        if (g.bench || !jsp_stepper_lockstep_stretch_us(us)) { if (const uint32_t ms = g.sess.pace_sleep_ms(33)) Sleep(ms); }
-        else audio_stretch_us = us;
+        const uint32_t us = jpdr::timesync_stretch_us(ahead, g_ts_gain_us, g_ts_max_us);   // FIX (time sync can't follow a slow PC): jsp_net_delay_rule.h
+        uint32_t applied = 0;   // what the lockstep clock takes of it (0 without the clock: the bench sleeps instead)
+        const bool clocked = !g.bench && jsp_stepper_lockstep_stretch_us(us, &applied);
+        { const uint64_t tn = GetTickCount64(); if (applied >= g_ts_peak_us || tn - g_ts_peak_ms > 1000) { g_ts_peak_us = applied; g_ts_peak_ms = tn; } }   // FIX (depth trigger vs a slow peer): the applied stretch
+        if (g_test_slow_ms > 0) Sleep((DWORD)g_test_slow_ms);   // TEST (JSP_TEST_SLOW_MS, gated): this copy plays a slow PC (two-copy runs only; default 0)
+        if (!clocked) { if (const uint32_t ms = g.sess.pace_sleep_ms(33)) Sleep(ms); }
+        else audio_stretch_us = jpdr::audio_stretch_us(applied);   // what the output can play (patch 3008 caps its feed-forward at 8 %)
     }
     else g.sess.poll();   // replay / regrant / stall iterations: the network is still serviced
     g_ps3_audio_lock_stretch_us = (int)audio_stretch_us;
@@ -2079,7 +2135,7 @@ void boundary(ppu_context* c)
     // FIX (frame clock stall): the lockstep clock gave up on the guest (no vblank taken for 60 s); end_with's jsp_stepper_lockstep(0) clears the flag.
     // FIX (review of PR 248): checked before the session failure, because the session's keepalive worker may have ended the session on it already (the host
     // abort request, jsp_host_abort.h: the peer saw the disconnect there); the handshake Cancel names the reason to the peer once this boundary runs.
-    if (jsp_stepper_lockstep_failed()) { g.sess.abort("frame clock stalled"); send_failure_cancel(); end_with("Match ended: the game stopped taking vblanks"); return; }
+    if (jsp_stepper_lockstep_failed()) { g.sess.abort("frame clock stalled"); if (!g.stall_told.exchange(true)) send_failure_cancel(); end_with("Match ended: the game stopped taking vblanks"); return; }
     if (g.sess.failed()) { send_failure_cancel(); end_with("Rollback session ended: " + g.sess.failure()); return; }
     // FIX (a peer that never reaches the fight): handover() switched the handshake's silence checks off, so a peer that never reaches its fight left this PC on "Connecting to
     // opponent..." for good. GekkoNet's own disconnect timer only runs once the session is synchronized; until then this deadline ends the match.

@@ -16,6 +16,7 @@ namespace jpdg {
 constexpr const char* kAllowKey = "JSP_ROLLBACK_ALLOW_DEBUG";
 constexpr const char* kGated[] = {
     "JSP_NET_LINK",                  // TEST: link impairment of this copy's sends (delay, jitter, loss)
+    "JSP_TEST_SLOW_MS",              // TEST: this copy sleeps this many ms at every session update (a slow PC in two-copy runs; timing only)
     "JSP_AUDIO_TICKLOCK",            // =0: the audio tick lock off (patch 3005)
     "JSP_NET_CRI_LOCK",              // =0: the sound-server lock off
     "JSP_NET_GUEST_CLOCK",           // =0: the guest clock shift off (patch 3006)

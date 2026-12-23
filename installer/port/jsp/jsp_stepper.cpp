@@ -27,6 +27,7 @@
 #include "jsp_step_effects.h"
 #include "jsp_step_input.h"
 #include "jsp_stall_rule.h"
+#include "jsp_net_delay_rule.h"   // jpdr::kTimesyncCapUs, stretch_pending: the one cap of the time-sync stretch
 #include "jsp_host_abort.h"
 #include <memory>
 #include "cellPad.h"   // toolkit libs/input (CMakeLists: this file only): CellPadInfo2 and patch 7915's g_cellpad_canon_hook / g_cellpad_info_hook
@@ -316,7 +317,7 @@ long long g_ls_next = 0;            // QPC deadline of the next flip (0 = no sch
 long long g_ls_last = 0;            // QPC of the last flip (the liveness timer)
 uint64_t g_ls_flips = 0, g_ls_idle = 0, g_ls_restarts = 0, g_ls_stretch_total_us = 0;
 std::atomic<uint32_t> g_ls_stretch_us{0};   // the main thread adds, the frame clock takes it at the next flip
-constexpr uint32_t kStretchMaxUs = 2000;    // at most 2 ms (6%) longer per tick
+constexpr uint32_t kStretchMaxUs = jpdr::kTimesyncCapUs;   // the hard bound per period; the boundary's request is already clamped to it (JSP_TIMESYNC_MAX_US)
 }
 static ULONGLONG g_ls_last_ms = 0;                                 // frame clock thread only: GetTickCount64 of the last lockstep flip
 // FIX (review of PR 248, the freeze timeout): on = a match starts: the no-flip deadline runs from now (jsr::start), not from a first flip that may never come.
@@ -339,12 +340,18 @@ extern "C" void jsp_stepper_lockstep_start(jspnet::HostAbortHandle owner)
     std::atomic_store(&g_ls_owner, std::move(owner));
     jsp_stepper_lockstep(1);
 }
-// The boundary (main thread, after a session update): stretch the next lockstep period by `us` (capped at kStretchMaxUs per period). Returns 0 when the
+// The boundary (main thread, after a session update): stretch the next lockstep period by `us` (capped at kStretchMaxUs per period, saturating). Returns 0 when the
 // lockstep clock is off (the caller sleeps instead, as before).
-extern "C" int jsp_stepper_lockstep_stretch_us(uint32_t us)
+// *applied (when not null) is what the clock took of `us` (less only when a stretch is already pending and the sum would pass the cap).
+extern "C" int jsp_stepper_lockstep_stretch_us(uint32_t us, uint32_t* applied)
 {
+    if (applied) *applied = 0;
     if (!g_lockstep.load(std::memory_order_relaxed)) return 0;
-    if (us) g_ls_stretch_us.fetch_add(us);
+    if (us) {
+        uint32_t cur = g_ls_stretch_us.load(), nx;
+        do { nx = jpdr::stretch_pending(cur, us); } while (!g_ls_stretch_us.compare_exchange_weak(cur, nx));
+        if (applied) *applied = nx - cur;
+    }
     return 1;
 }
 static bool guest_in_step3_without_flip();                       // below (frame clock thread only)

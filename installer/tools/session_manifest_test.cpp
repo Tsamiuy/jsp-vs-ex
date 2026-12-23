@@ -117,6 +117,20 @@ int main(int argc, char** argv)
     for (int i = 0; i < jps::k_launcher_only_count; ++i) { const char* k = jps::k_launcher_only[i].key; CHECK(is_synchronized(k) || is_local_only(k)); }
     CHECK(jps::k_action_count > 0 && is_local_only("(key and pad bindings)"));
     for (int i = 0; i < jps::k_action_count; ++i) CHECK(!is_synchronized(jps::k_actions[i].id));   // no binding is a synchronized field
+    {   // the per-PC pacing keys (kLocalPacing): never a registry field, never a settings-page key, never a debug switch that refuses a session, no duplicates
+        size_t n = 0;
+        for (const LocalSetting& l : kLocalPacing) {
+            n++;
+            CHECK(l.name && l.why && l.why[0] && is_local_pacing(l.name));
+            CHECK(!is_synchronized(l.name) && !is_local_only(l.name));
+            for (const DebugSwitch& d : kDebugSwitches) CHECK(std::strcmp(d.name, l.name) != 0);
+            size_t same = 0; for (const LocalSetting& o : kLocalPacing) same += !std::strcmp(o.name, l.name);
+            CHECK(same == 1);
+        }
+        CHECK(n >= 20);
+        CHECK(!is_local_pacing("JSP_INPUT_DELAY") && !is_local_pacing("JSP_INPUT_DELAY_AUTOX") && !is_local_pacing("JSP_TEST_SLOW_MS") && !is_local_pacing(""));   // the start value is synchronized; a test switch is gated
+        CHECK(is_synchronized("JSP_INPUT_DELAY"));
+    }
     for (size_t i = 0; i < kCount; ++i) { CHECK(rule((Id)i).lo <= rule((Id)i).def && rule((Id)i).def <= rule((Id)i).hi); CHECK(!is_local_only(rule((Id)i).name)); }
     for (size_t i = (size_t)Id::ModelDetail; i <= (size_t)Id::Render60; ++i) {   // the graphics profile follows jpss
         jpss::Key k; CHECK(shares_jpss((Id)i, &k));

@@ -180,7 +180,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 2514 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_DEPTH_DIRECT | - |
 | 2515 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHADOW_TAP_SCALE | - |
 | 2516 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_TRAINING_LABEL, JSP_MENU_LABEL_DIR, JSP_MENU_LABEL_DUMP | jsp_menu_label_set: jsp_overlay_api.h:41, jsp_port_menu.cpp:771; art from installer/tools/menu_label_art.py |
-| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:456-559, jsp_net_game.cpp:372-390, 1729 |
+| 2517 | feature | libs/video/jsp_overlay.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_DIR | jsp_overlay_begin/_end/_close/_active/_text\*/_fill_rect: jsp_overlay_api.h:26-36, jsp_port_menu.cpp:456-559, jsp_net_game.cpp:376-394, 1729 |
 | 2518 | feature | libs/video/jsp_menu_label.h, libs/video/rsx_d3d12_backend.c | rsx (d3d12) | JSP_MENU_LABEL_MASK, JSP_MENU_TRAINING_LABEL | jsp_menu_label_panel: jsp_overlay_api.h:39, jsp_port_menu.cpp:226 |
 | 2519 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | SHARPEN | - |
 | 2520 | feature | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | ANISO | - |
@@ -207,8 +207,8 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 3002 | fix | libs/codec/cellVdec.c | video decode | VDEC_ALPHA | VDEC_ALPHA=255 default set by main.cpp:645 (env) |
 | 3003 | fix | libs/codec/cellVdec.c | video decode | VDEC_DEFER | - |
 | 3004 | fix | libs/audio/audio_wasapi_recover.h, libs/audio/cellAudio.c, libs/audio/tests/test_audio_device_recover.c | audio |  | - |
-| 3005 | fix | libs/audio/cellAudio.c | audio (rollback: tick-locked mix) |  | g_ps3_audio_lock_target, g_ps3_audio_lock_done, g_ps3_audio_lock_mute, ps3_audio_lock_idle/_rewind (and, from 3014, ps3_audio_lock_start/_set_tick_target in place of _set_target): jsp_net_game.cpp:476-484 (off only with the gated test switch JSP_AUDIO_TICKLOCK=0) |
-| 3006 | fix | runtime/syscalls/sys_timer.c, runtime/ppu/ppu_sysprx.cpp | threads (rollback: guest clock shift, usleep hook) |  | g_ps3_guest_tb_shift, ppu_timebase_real_now, g_ps3_usleep_hook: jsp_net_game.cpp:528, 520, 552 |
+| 3005 | fix | libs/audio/cellAudio.c | audio (rollback: tick-locked mix) |  | g_ps3_audio_lock_target, g_ps3_audio_lock_done, g_ps3_audio_lock_mute, ps3_audio_lock_idle/_rewind (and, from 3014, ps3_audio_lock_start/_set_tick_target in place of _set_target): jsp_net_game.cpp:511-519 (off only with the gated test switch JSP_AUDIO_TICKLOCK=0) |
+| 3006 | fix | runtime/syscalls/sys_timer.c, runtime/ppu/ppu_sysprx.cpp | threads (rollback: guest clock shift, usleep hook) |  | g_ps3_guest_tb_shift, ppu_timebase_real_now, g_ps3_usleep_hook: jsp_net_game.cpp:563, 520, 552 |
 | 3007 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: output cushion, rate control, concealment) | AUDIO_LOCK_BUF_MS, AUDIO_LOCK_SMOOTH, AUDIO_LOCK_CUSHION_MS, AUDIO_LOCK_DRC | AUDIO_LOCK_BUF_MS / _CUSHION_MS / _DRC defaults set by main.cpp (env) |
 | 3008 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: time-sync stretch fed forward) | AUDIO_LOCK_FF | g_ps3_audio_lock_stretch_us: jsp_net_game.cpp (written every iteration, 0 at lock start and end) |
 | 3009 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: slow pace) | AUDIO_LOCK_SLOW_MIN | - |
@@ -216,7 +216,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 3011 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_measure.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: pitch-preserving WSOLA stretch) | AUDIO_LOCK_STRETCH, AUDIO_LOCK_WAV_DIR | - |
 | 3012 | fix | libs/audio/cellAudio.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: fast pace) | AUDIO_LOCK_FAST | - |
 | 3013 | fix | libs/audio/cellAudio.c | audio (diagnostic: recorder of the WASAPI submissions) | AUDIO_REC | - |
-| 3014 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_tick.h, libs/audio/tests/test_audio_lock_tick.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: the lock's target and its tick's end, the acknowledged start) | - | ps3_audio_lock_start, ps3_audio_lock_set_tick_target: jsp_net_game.cpp:482-483 (`audio_lock_wait` `:494`, `audio_lock_start` `:518`, `audio_cri_tick` `:855`, which splits a tick by `JSP_NET_CRI_PER_TICK`, default 2, 1-4, a tick mode of the settings handshake) |
+| 3014 | fix | libs/audio/cellAudio.c, libs/audio/audio_lock_tick.h, libs/audio/tests/test_audio_lock_tick.c, libs/audio/tests/test_audio_lock_race.c | audio (rollback: the lock's target and its tick's end, the acknowledged start) | - | ps3_audio_lock_start, ps3_audio_lock_set_tick_target: jsp_net_game.cpp:517-518 (`audio_lock_wait` `:529`, `audio_lock_start` `:553`, `audio_cri_tick` `:890`, which splits a tick by `JSP_NET_CRI_PER_TICK`, default 2, 1-4, a tick mode of the settings handshake) |
 | 3900 | experiment | libs/audio/cellAudio.c | audio | AUDIO_SILENCE | - |
 | 6001 | fix | runtime/ppu/ppu_loader.cpp | ppu |  | ppu_resv_ctx_at: jsp_hle.cpp:130 |
 | 6002 | fix | runtime/ppu/ppu_hle.cpp | hle |  | g_hle_inflight, g_hle_last: jsp_hle.cpp:131-132 |
@@ -228,7 +228,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 6008 | fix | libs/input/cellPad.c, libs/system/cellSaveData.c | input |  | PAD_SCRIPT (env) |
 | 6009 | fix | runtime/syscalls/sys_timer.c | threads (lv2 sync) | USLEEP_SPIN, USLEEP_AFTER_US, USLEEP_REAL_US, USLEEP_GAP_US | - |
 | 6010 | fix | libs/video/cellGcmSys.c | gcm | GCM_OVERRUN_HOLD_MS | - |
-| 6011 | fix | libs/video/cellGcmSys.c | gcm |  | cellGcm_flip_ready: main.cpp:132, jsp_stepper.cpp:39 |
+| 6011 | fix | libs/video/cellGcmSys.c | gcm |  | cellGcm_flip_ready: main.cpp:132, jsp_stepper.cpp:40 |
 | 6014 | fix | tools/ppu_lifter.py | build (lifter hooks) |  | the 114 `jsp_*_enter` / `jsp_*_leave` bodies named in `lift_game_hooks.json` and `lift_lod_hooks.json`: 93 in feat_3v3.cpp, 14 in jsp_game.cpp, 7 in feat_menu_pages.cpp (`g_trampoline_fn` comes from the base toolkit, not from this patch) |
 | 6016 | fix | runtime/ppu/ppu_loader.cpp | ppu |  | g_ppu_image_load_hook: main.cpp:82 (bound to jsp_lod_bind_loaded_image) |
 | 6018 | fix | libs/network/sceNpBasic.c, libs/network/sceNpBasic.h, libs/network/tests/test_np_basic_dialogs.c | net (np) dialogs |  | - (host test installer/tools/np_dialogs_test.sh) |
@@ -238,7 +238,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 6502 | feature | include/ps3emu/fs_vfile.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_vfile.cpp, tools/test_ppu_fs_vfile.py | fs |  | g_ps3_fs_vfile_ops: jsp_mods.cpp:593 |
 | 6503 | feature | CMakeLists.txt, libs/input/cellPad.c | input (DualSense HID) + build | PAD_NO_DUALSENSE | - |
 | 6504 | feature | include/ps3emu/fs_path_ops.h, runtime/ppu/ppu_fs.cpp, runtime/ppu/tests/test_fs_path_ops.cpp, tools/test_ppu_fs_path_ops.py | fs |  | g_ps3_fs_path_ops: jsp_mods.cpp:713 |
-| 7904 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_backend.h | rollback: rsx state readback |  | rsx_d3d12_pipe_effective_state: jsp_session_startup.cpp:6, jsp_net_game.cpp:91 |
+| 7904 | experiment | libs/video/rsx_d3d12_backend.c, libs/video/rsx_d3d12_backend.h | rollback: rsx state readback |  | rsx_d3d12_pipe_effective_state: jsp_session_startup.cpp:6, jsp_net_game.cpp:92 |
 | 7905 | experiment | libs/network/sysNet_probe.h, libs/network/sysNet_probe.inc, libs/network/sysNet.c, libs/input/cellPad.c | net (sys_net probe) + input | PS3_NET_PROBE_ARM_SCRIPT, PS3_NET_PROBE_DURATION_MS, PS3_NET_PROBE_BUDGET | ps3_net_probe_init/_poll/_index/_output_failed/_script_report, g_cellpad_script_report_index/_observer: jsp_net_probe.cpp:44-104 |
 | 7906 | experiment | libs/network/np_psnr.h, libs/network/np_psnr.c, libs/network/sceNpMatching2.c, libs/network/tests/test_np_matching2.c | net (np matching2) |  | none (tested by installer/tools/matching2_context_test.py) |
 | 7907 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) default | PIPE (2912's two-thread drawing, now on unless `PIPE=0`) | setting default (settings_test.cpp) |
@@ -249,16 +249,16 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 7912 | experiment | libs/spurs/cellFiber.c, runtime/syscalls/sys_snapshot_census.c | rollback: fiber/hle marker |  | g_ps3_hle_mark_fiber_swaps: jsp_snapshot.cpp:91 |
 | 7913 | experiment | libs/spurs/cellFiber.c, libs/spurs/cellSpurs.c, libs/spurs/cellSpursJq.c, libs/video/cellGcmSys.c, runtime/spu/spu_workload.c | rollback: spurs/fiber/flip census |  | ps3_spurs_census, ps3_fiber_census, cellGcm_flip_census: jsp_snapshot.cpp:88-90 |
 | 7914 | experiment | libs/spurs/cellFiber.c, libs/video/cellGcmSys.c, runtime/ppu/ppu_sysprx.cpp, runtime/spu/spu_workload.c, runtime/syscalls/sys_snapshot_census.c | rollback: snapshot gate |  | g_ps3_gate_line, ps3_lwm_census_invalidate, ps3_gate_arm, ps3_gate_arm_transit, ps3_gate_bump_counts: jsp_snapshot.cpp:96-101 |
-| 7915 | experiment | libs/input/cellPad.c, libs/input/cellPad.h, libs/video/cellGcmSys.c | rollback: input + gcm vblank |  | g_cellpad_canon_hook: jsp_stepper.cpp:627, 639; cellGcm_vblank_delivered: jsp_stepper.cpp:40, 255; g_cellpad_info_hook: jsp_stepper.cpp:641 (installed while a rollback session runs, removed at :647) |
+| 7915 | experiment | libs/input/cellPad.c, libs/input/cellPad.h, libs/video/cellGcmSys.c | rollback: input + gcm vblank |  | g_cellpad_canon_hook: jsp_stepper.cpp:634, 639; cellGcm_vblank_delivered: jsp_stepper.cpp:41, 255; g_cellpad_info_hook: jsp_stepper.cpp:648 (installed while a rollback session runs, removed at :654) |
 | 7916 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: ppu thread view |  | ps3_ppu_thread_view, ps3_ppu_thread_regs: jsp_snapshot.cpp:815-816 |
 | 7917 | experiment | libs/video/cellGcmSys.c, libs/video/rsx_commands.c, libs/video/rsx_draw_engine.c, libs/video/rsx_tiling.c | rollback: gcm/rsx guest writes |  | ps3_gcm_walker_view, ps3_rsx_guest_write_hook: jsp_snapshot.cpp:797, 808 |
 | 7918 | experiment | libs/network/psnr/README.md, libs/network/psnr/psnr.c, libs/network/psnr/psnr.h | net (re-psn client) |  | psnr_\* client API: jsp_net_repsn_client.h:24,60-61,66,94 |
-| 7919 | experiment | libs/video/rsx_commands.c | rollback: re-run frames drawn by nobody |  | g_rsx_skip_draws: jsp_stepper.cpp:171, set at :177 (JSP_STEP_SKIP_DRAWS=1, a rollback default in jsp_net_online.h:241) |
+| 7919 | experiment | libs/video/rsx_commands.c | rollback: re-run frames drawn by nobody |  | g_rsx_skip_draws: jsp_stepper.cpp:172, set at :178 (JSP_STEP_SKIP_DRAWS=1, a rollback default in jsp_net_online.h:241) |
 | 7920 | experiment | runtime/memory/vm.h, runtime/spu/spu_dma.h, runtime/ppu/ppu_sysprx.cpp | rollback: vm layout generation |  | g_vm_layout_gen: jsp_snapshot.cpp:1603 (JSP_SNAPSHOT_LAYOUT_GEN=1, a rollback default in jsp_net_online.h:215) |
 | 7921 | experiment | runtime/ppu/ppu_sysprx.cpp | rollback: lwmutex census page cache |  | g_lwm_rd_hits, g_lwm_rd_vq, g_lwm_rd_uncacheable, g_lwm_rd_vq_ns, g_lwm_rd_invalidates: jsp_snapshot.cpp:98 (census profile counters) |
-| 7922 | experiment | libs/input/cellPad.c | rollback: fresh local pad read |  | ps3_pad_peek_record: jsp_stepper.cpp:95, called at :146 (on unless JSP_PAD_PEEK=0, :97) |
-| 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:868 (regs_save / regs_restore) |
-| 7927 | experiment | libs/video/cellGcmSys.c | rollback: lost flip write-off | GCM_TEST_LOSE_FLIP | cellGcm_flip_write_off_lost: jsp_stepper.cpp:44, called at :523 (the rule in jsp_stall_rule.h) |
+| 7922 | experiment | libs/input/cellPad.c | rollback: fresh local pad read |  | ps3_pad_peek_record: jsp_stepper.cpp:96, called at :147 (on unless JSP_PAD_PEEK=0, :98) |
+| 7923 | experiment | runtime/syscalls/sys_ppu_thread.c | rollback: helper thread registers |  | ps3_ppu_thread_ctx: jsp_net_game.cpp:903 (regs_save / regs_restore) |
+| 7927 | experiment | libs/video/cellGcmSys.c | rollback: lost flip write-off | GCM_TEST_LOSE_FLIP | cellGcm_flip_write_off_lost: jsp_stepper.cpp:45, called at :530 (the rule in jsp_stall_rule.h) |
 | 7928 | experiment | libs/network/sysNet.c, libs/network/sysNet.h, libs/network/tests/test_sys_net.c | net (sys_net abort, per-thread errno) |  | none (the game's own `sys_net_abort_socket` import; tested by installer/tools/sys_net_test.sh) |
 | 7936 | experiment | libs/network/np_psnr.c, libs/network/np_psnr.h, libs/network/sceNpMatching2.c, libs/network/sysNet.c, libs/network/tests/test_np_matching2.c, libs/network/tests/test_np_nat.c | net (np_psnr remapped port, relay by GET_CAPS, room counters) | PSNR_PUNCH_LEARN, PSNR_RELAY_NEEDS_CAPS, PSNR_JOIN_AFTER_PROBE | none (the game's own Matching2/sys_net imports; tested by installer/tools/np_nat_test.sh) |
 | 7929 | experiment | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | TEX_USED_ONLY | - |
@@ -319,6 +319,6 @@ use; "-" means the patch is self-contained or only switched by an environment va
 
 ## Notes
 
-- 7915's `g_cellpad_info_hook` is installed by the stepper while a rollback session runs (`jsp/jsp_stepper.cpp:641`, removed at `:647`).
+- 7915's `g_cellpad_info_hook` is installed by the stepper while a rollback session runs (`jsp/jsp_stepper.cpp:648`, removed at `:654`).
 - Upstream candidates (`upstream.tsv`): 2028, 2041-2044, 2049-2051, 2053, 2066, 3004, 6005, 6502; the rest are J-Stars only.
 - In review, not on `main`: 7924, with Online Battle with rollback; see [netcode.md](netcode.md#8-in-review).

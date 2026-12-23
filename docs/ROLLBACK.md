@@ -387,6 +387,53 @@ none has run in a real match from this code yet.
 - **Not covered:** `JSP_SNAPSHOT_GATE=ev` (the event gate) has no refusal, stop or site-wait handling; the snapshot refuses to start with it
   under a rollback session, so it only exists in snapshot-only measurement runs.
 
+### Pacing two PCs: input delay, time sync, prediction window, stalls
+
+Inside a rollback match only (`JSP_ROLLBACK=1`); the offline game and the game's own Online Battle do not run any of this. Everything in this
+list changes **when** a PC waits or which frame its own inputs are stamped with, never which inputs a tick simulates (every input travels with its
+frame, so both PCs simulate the same ones), so these keys are **not** compared between the two PCs and not part of the settings handshake
+(`kSchema` stays 8). They are listed as local pacing keys in `jsp_session_registry.h` (`kLocalPacing`), and `bash installer/tools/session_manifest_test.sh`
+fails when `adapt_settings` reads a key that is neither listed there nor a gated test switch, or when a listed key is a registry field or a debug
+switch. The one value here that does change what is simulated, the start delay `JSP_INPUT_DELAY`, stays a host-proposed setting (default 2, unchanged).
+
+- **A deadband on the input delay** (`JSP_INPUT_DELAY_AUTO_DEADBAND_MS`, 4). A reading raises the delay only when the need is more than the
+  current ticks x 33.3 ms + 4 ms, and votes to lower it only when the lower tick count covers the need + 4 ms. Before, a link whose need sat
+  right on a tick line (66 to 68 ms) changed the delay back and forth every few seconds. `0` removes the band.
+- **No depth trigger while the time sync is stretching for a slower PC** (`JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US`, 9000 us, about 3.1 frames ahead; `0` = never skip). The
+  deep-rollback trigger raised the delay and held it for 20 s each time; against a PC that runs at 20 ticks a second that renewed the hold for
+  minutes at 4 ticks. While this PC's clock really applies a stretch above the limit (the largest in about the last second), the trigger
+  raises and holds nothing and logs `input delay N kept: ... stretches its ticks ... for a slower peer` (the first time in a match, then
+  every 20th).
+- **A slow-link start** (`JSP_INPUT_DELAY_AUTO_SLOW_START=1`; **off** unless set; `_SLOW_START_MS` 100, `_SLOW_START_DELAY` 3,
+  `_SLOW_START_SAMPLES` 3). From the sync until the first reading at 4 s, the smallest measured round trip decides once: 100 ms or more raises
+  this PC's delay to 3 at once (never lowers). Each PC decides alone. Not measured on two PCs; a simulation suggested it helps near 100 ms.
+- **The time sync follows a slow PC** (`JSP_TIMESYNC_GAIN_US` 5000, `JSP_TIMESYNC_MAX_US` 25000). The PC that runs ahead stretches its next tick
+  period. Up to 1.5 frames ahead the stretch is what it was (1 ms a frame, 1 ms at most, so two equal PCs are unchanged); beyond that each
+  further frame ahead adds the gain, up to the maximum, so a PC that runs at 20 ticks a second is followed instead of the other PC waiting at the
+  prediction window and rolling back every tick. `JSP_TIMESYNC_GAIN_US=1000 JSP_TIMESYNC_MAX_US=2000` is the earlier rule up to 2.5 frames ahead.
+  The frame clock applies at most 50000 us a tick and `JSP_TIMESYNC_MAX_US` is clamped to that same number (`jpdr::kTimesyncCapUs`; the
+  clock used to cut every stretch at 2000 us), and the depth trigger and the audio are given the stretch the clock actually took. The audio
+  output (patch 3008) can play only 8 % of a tick as feed-forward, so it is told at most 2666 us; a longer tick shows up as late blocks, which
+  its slow pace (3009, 3012) follows with a short concealed gaps are possible while its buffer adapts, and it recovers when the tick returns
+  to normal; this has been worked out from the code and has not been measured on this build. The limit of the depth trigger sits above anything a healthy pair reads: GekkoNet's frames ahead is half the difference of the two
+  PCs' (frames behind the other PC's received input frame + own input delay). That received frame carries the other PC's delay, so the delay
+  difference counts whole: equal links read about 0 and input delays 1 and 4 read 3.0 frames, 8500 us, under the limit; route asymmetry on top
+  is not covered. A PC at 20 ticks a second reads 4 to 5 frames and is skipped. **Limit:** a PC that is only slightly slow (about 25 ticks a
+  second, roughly 6700 us) is under the limit, so it is not skipped and keeps the raise-and-hold behaviour.
+- **The prediction window** (`JSP_ROLLBACK_PREDICTION`, 1 to 8, default 6) is unchanged from before; it is listed with the others as local.
+- **A stall ends the match on both PCs with its reason.** When the frame clock gives up on the guest (no flip or no vblank taken for 60 s) the
+  keepalive worker ends the session. The pump thread now sends the handshake Cancel (`SessionFailed`) as soon as the match is running, is not
+  the bench, the session has failed **and** the frame clock has failed (`jsr::stall_cancel_due`), once per match; the boundary's own end
+  sends it only when the pump thread has not. The other PC then shows the same cancelled-match text instead of a plain "Opponent disconnected".
+  Before, the Cancel left only from the main thread's boundary, which a frozen game thread never reaches.
+- **`JSP_TEST_SLOW_MS`** (a copy sleeps this many ms at every session update, to play a slow PC in a two-copy run) is a gated test switch: it applies
+  only with `JSP_ROLLBACK_ALLOW_DEBUG=1`.
+
+With no switch set, a rollback match now runs the deadband (4 ms), the depth-trigger stretch limit (9000 us), the stronger time-sync
+stretch (above 1.5 frames ahead, now really reaching the frame clock) and the pump-thread Cancel; the slow-link start is off. Nothing outside a rollback match changes. Their
+rules are host-tested (`net_delay_rule_test.sh`, `stall_rule_test.sh`, `net_debug_gate_test.sh`, `session_manifest_test.sh`); none has run in a
+match from this code.
+
 ### Rollback status badge
 
 Opt-in, off by default (display only). With `JSP_ROLLBACK_BADGE=1` in `play_settings.txt` (the launcher passes the line on, as

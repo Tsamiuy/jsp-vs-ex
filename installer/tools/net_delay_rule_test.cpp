@@ -1,6 +1,8 @@
 // net_delay_rule_test.cpp -- host test of the adaptive input delay decision (installer/port/jsp/jsp_net_delay_rule.h): rule 1 is the
 // 2026-11-21 formula unchanged, rule 2's percentile trip, high-ping margin, fight-start guard, depth trigger, hold and one-tick lowering, and the RTT
-// sampling fix (only a round trip whose GekkoNet count is new enters the window).
+// sampling fix (only a round trip whose GekkoNet count is new enters the window). Also: a start at 3, the deadband against 2 <-> 3 flapping, no
+// depth trigger while the time sync stretches for a slow peer, the slow-link start (3 ticks from the sync at 100 ms or more; jpdr::Params has it on,
+// the game reads it off unless JSP_INPUT_DELAY_AUTO_SLOW_START=1) and the time sync's stretch rule.
 // A fake clock and fake stats; no GekkoNet. Run by net_delay_rule_test.sh.
 #include "jsp_net_delay_rule.h"
 
@@ -21,6 +23,7 @@ struct Sim {
     jpdr::Params p; jpdr::State s; int cur = 2; uint64_t t = 100000;
     std::function<double(uint64_t)> rtt = [](uint64_t) { return 100.0; };   // single round trip measured at time t (ms since start)
     double avg = 100, jit = 2;
+    uint32_t stretch = 0;   // Reading::stretch_us
     uint64_t t0 = 0, step_ms = 33, ping_every = 500;
     bool fresh_every_poll = false, pings = true;
     uint32_t seq = 0; double last = -1; uint32_t reads = 0;
@@ -32,7 +35,7 @@ struct Sim {
         reads++;
         if (fresh_every_poll) { seq++; last = rtt(t - t0); }
         else if (pings) { const uint32_t k = (uint32_t)((t - t0) / ping_every) + 1; if (k != seq) { seq = k; last = rtt(t - t0); } }
-        jpdr::Reading r; r.ping_avg = avg; r.jitter = jit; r.last_ping = last; r.rtt_seq = seq; r.cur = cur; return r;
+        jpdr::Reading r; r.ping_avg = avg; r.jitter = jit; r.last_ping = last; r.rtt_seq = seq; r.cur = cur; r.stretch_us = stretch; return r;
     }
     // runs ms of live ticks (one per step_ms); returns the delay
     int run(uint64_t ms)
@@ -67,7 +70,7 @@ int main()
     }
     // rule 2 defaults: 99 ms steady (+ 16 ms answer wait in the samples): one way (115 - 33.3) / 2 = 40.8, spread 0, margin 16 -> 2 ticks
     {
-        Sim m; m.p.clamp(); m.rtt = [](uint64_t) { return 115.0; };
+        Sim m; m.p.slow_ms = 0; m.p.clamp(); m.rtt = [](uint64_t) { return 115.0; };   // the readings alone (the slow-link start: below)
         CHECK(m.run(30000) == 2);
         CHECK(m.changes == 0);
     }
@@ -143,7 +146,7 @@ int main()
         m.rtt = [&k](uint64_t) { k = k * 1103515245u + 12345u; return 115.0 + ((double)((k >> 8) % 1001) / 1000.0 * 100.0 - 50.0); };
         m.run(4100);
         CHECK(m.cur == 3);
-        Sim n; n.p.guard_spread = 0; n.p.clamp(); unsigned k2 = 7;
+        Sim n; n.p.guard_spread = 0; n.p.slow_ms = 0; n.p.clamp(); unsigned k2 = 7;   // the guard alone (no slow-link start)
         n.rtt = [&k2](uint64_t) { k2 = k2 * 1103515245u + 12345u; return 115.0 + ((double)((k2 >> 8) % 1001) / 1000.0 * 100.0 - 50.0); };
         n.run(4100);
         CHECK(n.cur == 2);   // the median alone: (115 - 33.3) / 2 + 16 = 56.9 -> 2
@@ -166,7 +169,7 @@ int main()
         for (const Sim::Seen& e : m.seen) if (e.t >= 12000) { if (p0 < 0) { p0 = e.ping; s0 = e.spread; } else if (e.ping != p0 || e.spread != s0) same = false; }
         CHECK(p0 > 0 && same);
         // the old fake (every read a new measurement) filled the window with copies of the last answer: the bug. With the count, the same reads add nothing.
-        Sim b; b.p.clamp(); b.pings = false; b.rtt = [](uint64_t) { return 100.0; };
+        Sim b; b.p.slow_ms = 0; b.p.clamp(); b.pings = false; b.rtt = [](uint64_t) { return 100.0; };   // the window alone (the slow-link start: below)
         b.seq = 1; b.last = 300;   // one answer before the match: count 1
         b.run(30000);
         CHECK(b.s.n == 1); CHECK(b.s.rtt_taken == 1);
@@ -203,10 +206,203 @@ int main()
         CHECK(std::equal(va, va + a.s.n, vb));
         CHECK(jpdr::percentile(va, a.s.n, 90) == jpdr::percentile(vb, b.s.n, 90));
     }
+    // ENHANCEMENT (slow-link start): 1v1 at 100 ms measured starts at 3 ticks, decided from the first round trips (three answers: about 1 s), long before
+    // the first reading at 4 s; the guard's base stays the manifest's 2
+    {
+        Sim m; m.p.clamp(); m.avg = 100; m.rtt = [](uint64_t) { return 100.0; };
+        CHECK(m.p.slow_ms == 100 && m.p.slow_delay == 3 && m.p.slow_samples == 3);   // on by default, 100 ms measured, 3 round trips
+        m.run(1500);
+        CHECK(m.cur == 3); CHECK(m.changes == 1); CHECK(std::string(m.last_why) == "slow link");
+        CHECK(m.s.slow_state == 1); CHECK(m.s.slow_n == 3); CHECK(m.s.start_delay == 2);
+        CHECK(m.seen.empty());   // no rule-2 reading yet
+        m.run(2400);
+        CHECK(m.cur == 3);       // still before the first reading
+        // the first readings (median 100: (100 - 33.3) / 2 + 16 = 49.4 -> 2) lower it again, one tick after five calm readings: the link does not need 3
+        m.run(30000);
+        CHECK(m.cur == 2); CHECK(m.changes == 2);
+    }
+    // 1v1 at 40 ms stays at 2: the slow-link start decides once and does not raise
+    {
+        Sim m; m.p.clamp(); m.avg = 40; m.rtt = [](uint64_t) { return 40.0; };
+        m.run(3900);
+        CHECK(m.cur == 2); CHECK(m.changes == 0); CHECK(m.s.slow_state == 1); CHECK(m.s.slow_min == 40.0);
+        // a 60 ms link stays at 2, also with the answer wait on top (60 network + up to a tick: measured 60 .. 93)
+        Sim s; s.p.clamp(); s.avg = 60; s.rtt = [](uint64_t) { return 60.0; }; s.run(3900);
+        Sim w; w.p.clamp(); w.avg = 93; w.rtt = [](uint64_t) { return 93.0; }; w.run(3900);
+        CHECK(s.cur == 2); CHECK(s.changes == 0); CHECK(w.cur == 2); CHECK(w.changes == 0);
+        // just under and just over the line: each PC decides on its own round trips (the two PCs of a 99 / 101 ms link may differ, as every other
+        // decision of the rule may: each sets only its own delay)
+        Sim a; a.p.clamp(); a.avg = 99; a.rtt = [](uint64_t) { return 99.0; }; a.run(2000);
+        Sim b; b.p.clamp(); b.avg = 101; b.rtt = [](uint64_t) { return 101.0; }; b.run(2000);
+        CHECK(a.cur == 2); CHECK(b.cur == 3);
+        Sim e; e.p.clamp(); e.avg = 100; e.rtt = [](uint64_t) { return 100.0; }; e.run(2000);
+        CHECK(e.cur == 3);   // 100 ms or more
+        Sim o; o.p.slow_ms = 80; o.p.clamp(); o.avg = 85; o.rtt = [](uint64_t) { return 85.0; }; o.run(2000);
+        CHECK(o.cur == 3);   // JSP_INPUT_DELAY_AUTO_SLOW_START_MS=80 moves the line
+    }
+    // the switch: JSP_INPUT_DELAY_AUTO_SLOW_START=0 (slow_ms 0) keeps today's start
+    {
+        Sim m; m.p.slow_ms = 0; m.p.clamp(); m.avg = 100; m.rtt = [](uint64_t) { return 100.0; };
+        m.run(3900);
+        CHECK(m.cur == 2); CHECK(m.changes == 0); CHECK(m.s.slow_state == 0); CHECK(m.s.slow_n == 0);
+    }
+    // the fight-start stall only makes answers late: late answers among the first three (and a stalled average) do not raise; the smallest decides
+    {
+        Sim m; m.p.clamp(); m.avg = 200; m.rtt = [](uint64_t t) { return t < 600 ? 400.0 : 50.0; };
+        m.run(2100);
+        CHECK(m.cur == 2); CHECK(m.s.slow_state == 1); CHECK(m.s.slow_min == 50.0);
+    }
+    // the round trip GekkoNet measured before the sync counts as the first; with no later answer it decides alone at 2 s
+    {
+        Sim m; m.p.clamp(); m.pings = false; m.seq = 4; m.last = 120; m.avg = 115;
+        m.run(1900);
+        CHECK(m.cur == 2); CHECK(m.s.slow_n == 1);
+        m.run(300);
+        CHECK(m.cur == 3); CHECK(m.s.slow_min == 115.0);   // the smaller of the single round trip and GekkoNet's average
+    }
+    // no round trip at all before the first reading: no decision, rule 2 alone
+    {
+        Sim m; m.p.clamp(); m.pings = false;
+        m.run(4100);
+        CHECK(m.cur == 2); CHECK(m.s.slow_state == 2); CHECK(m.changes == 0);
+    }
+    // it never lowers (a manifest start of 4 stays), and MAX caps it
+    {
+        Sim m; m.p.clamp(); m.cur = 4; m.avg = 150; m.rtt = [](uint64_t) { return 150.0; };
+        m.run(3900);
+        CHECK(m.cur == 4); CHECK(m.changes == 0);
+        Sim n; n.p.hi = 2; n.p.clamp(); n.avg = 150; n.rtt = [](uint64_t) { return 150.0; };
+        n.run(3900);
+        CHECK(n.cur == 2); CHECK(n.changes == 0);
+    }
+    // the guard keeps its base: a 300 ms link starts at 3 (slow-link start), and before 10 s no reading goes above the manifest's 2 + 1; after 10 s it may
+    {
+        Sim m; m.p.clamp(); m.avg = 300; m.rtt = [](uint64_t) { return 300.0; };
+        m.run(1500);
+        CHECK(m.cur == 3);
+        int hi = 0; for (int i = 0; i < 8; i++) { m.run(1000); hi = std::max(hi, m.cur); }
+        CHECK(hi == 3);
+        m.run(4000);
+        CHECK(m.cur == 4);   // (300 - 33.3) / 2 + 16 = 149 -> 5, capped at MAX 4
+    }
     // the range: MAX caps every decision
     {
         Sim m; m.p.hi = 3; m.p.clamp(); m.rtt = [](uint64_t) { return 400.0; };
         CHECK(m.run(30000) == 3);
+    }
+    // the stretch peak goes stale after about 1 s (a stall: no GekkoNet update, so no new peak)
+    {
+        CHECK(jpdr::stretch_recent(8000, 10000, 10000) == 8000);
+        CHECK(jpdr::stretch_recent(8000, 10000, 11000) == 8000);
+        CHECK(jpdr::stretch_recent(8000, 10000, 11001) == 0);
+        CHECK(jpdr::stretch_recent(8000, 0, 500) == 0);       // never taken
+        CHECK(jpdr::stretch_recent(8000, 10000, 9000) == 0);  // clock before the peak
+    }
+    // time sync stretch: unchanged up to 1.5 frames ahead; steeper beyond; capped; the earlier rule with gain 1000 / max 2000
+    {
+        CHECK(jpdr::timesync_stretch_us(0.0f, 5000, 25000) == 0);
+        CHECK(jpdr::timesync_stretch_us(0.5f, 5000, 25000) == 0);
+        CHECK(jpdr::timesync_stretch_us(1.0f, 5000, 25000) == 500);
+        CHECK(jpdr::timesync_stretch_us(1.5f, 5000, 25000) == 1000);
+        CHECK(jpdr::timesync_stretch_us(-3.0f, 5000, 25000) == 0);
+        CHECK(std::abs((int)jpdr::timesync_stretch_us(4.7f, 5000, 25000) - 17000) <= 1);   // ~4.7 frames ahead holds a 20 ticks/s peer (33.3 + 17 ms a tick)
+        CHECK(jpdr::timesync_stretch_us(8.0f, 5000, 25000) == 25000);
+        for (float a = 0.0f; a < 8.0f; a += 0.25f)   // the earlier rule: min(2000, (a - 0.5) * 1000)
+            CHECK(jpdr::timesync_stretch_us(a, 1000, 2000) == (a > 0.5f ? (uint32_t)std::min(2000.0f, (a - 0.5f) * 1000.0f) : 0u));
+    }
+    // the start at 3: a link that needs less still comes down by the normal votes, one tick at a time
+    {
+        Sim a; a.p.clamp(); a.cur = 3; a.rtt = [](uint64_t) { return 60.0; };   // (60 - 30) / 2 + 8 = 23 ms -> 1
+        CHECK(a.run(11000) == 3);   // readings at 4..10 s: five calm votes are not in yet
+        CHECK(a.run(2000) == 2);    // the fifth at 12 s: one tick down
+        CHECK(a.run(20000) == 1);
+        Sim b; b.p.clamp(); b.cur = 3; b.rtt = [](uint64_t) { return 115.0; };  // 56.8 ms: 2 ticks, and 56.8 + 4 still fits in 2
+        CHECK(b.run(40000) == 2); CHECK(b.changes == 1);
+        // the guard with a start of 3: before 10 s no decision goes above 4
+        Sim c; c.p.clamp(); c.cur = 3; c.rtt = [](uint64_t) { return 400.0; };
+        CHECK(c.run(9900) == 4); CHECK(c.s.start_delay == 3);
+    }
+    // the deadband (4 ms): a need just over a tick boundary keeps the delay; past the band it moves
+    {
+        // median 138 (margin 16): need (138 - 33.3) / 2 + 16 = 68.3 ms, 1.7 ms over 2 ticks: kept at 2 (without the band: 3)
+        // (the slow-link start off, as the game reads it by default: on, the 138 ms round trips would start this link at 3 at once)
+        Sim a; a.p.slow_ms = 0; a.p.clamp(); a.cur = 2; a.rtt = [](uint64_t) { return 138.0; };
+        CHECK(a.run(40000) == 2); CHECK(a.changes == 0);
+        Sim a0; a0.p.deadband_ms = 0; a0.p.slow_ms = 0; a0.p.clamp(); a0.cur = 2; a0.rtt = [](uint64_t) { return 138.0; };
+        CHECK(a0.run(40000) == 3);
+        // median 146: need 72.3 ms, past 66.7 + 4: up at the first reading
+        Sim b; b.p.clamp(); b.cur = 2; b.rtt = [](uint64_t) { return 146.0; };
+        b.run(4100); CHECK(b.cur == 3);
+        // down from 3 needs the need + 4 inside 2 ticks: median 130 -> 64.3 ms, + 4 = 68.3 > 66.7: kept; median 120 -> 59.3 ms: down
+        Sim c; c.p.clamp(); c.cur = 3; c.rtt = [](uint64_t) { return 130.0; };
+        CHECK(c.run(60000) == 3); CHECK(c.changes == 0);
+        Sim d; d.p.clamp(); d.cur = 3; d.rtt = [](uint64_t) { return 120.0; };
+        CHECK(d.run(30000) == 2);
+        // a delay below MIN still goes up to MIN at once
+        Sim e; e.p.lo = 2; e.p.clamp(); e.cur = 1; e.rtt = [](uint64_t) { return 40.0; };
+        e.run(4100); CHECK(e.cur == 2);
+        // a ~132-137 ms link whose need moves across 66.7 ms (66.3 / 67.6 / 67.8) every 16 s. With the band it stays at 3;
+        // without it, it flaps 3 -> 2 -> 3.
+        auto link = [](uint64_t t) { const uint64_t k = t / 16000; return k % 2 ? 134.0 : (k % 4 == 0 ? 136.6 : 137.0); };
+        Sim f; f.p.clamp(); f.cur = 3; f.rtt = link;
+        CHECK(f.run(180000) == 3); CHECK(f.changes == 0);
+        Sim f0; f0.p.deadband_ms = 0; f0.p.clamp(); f0.cur = 3; f0.rtt = link;
+        f0.run(180000); CHECK(f0.changes >= 4);
+    }
+    // no depth trigger while this PC stretches its ticks for a slow peer (over 9000 us, the default): no raise, no hold; at 9000 us or less it fires as before
+    {
+        Sim m; m.p.clamp(); m.cur = 2; m.rtt = [](uint64_t) { return 60.0; };
+        m.run(5000);
+        m.stretch = 12000;
+        jpdr::note_rollback(m.s, m.p, m.t, 6); m.t += 1000; jpdr::note_rollback(m.s, m.p, m.t, 6);
+        m.run(100);
+        CHECK(m.cur == 2); CHECK(m.s.deep_skips == 1); CHECK(m.s.stretch_us == 12000); CHECK(m.s.hold_until == 0); CHECK(m.s.deep_raises == 0);
+        m.run(30000);
+        CHECK(m.cur == 1);   // and nothing held the trip rule's lowering
+        m.stretch = 9000;   // at the limit: not over it
+        jpdr::note_rollback(m.s, m.p, m.t, 6); m.t += 1000; jpdr::note_rollback(m.s, m.p, m.t, 6);
+        m.run(100);
+        CHECK(m.cur == 2); CHECK(std::string(m.last_why) == "rollbacks"); CHECK(m.s.deep_skips == 1);
+        // DEEP_STRETCH_US=0: never skipped
+        Sim n; n.p.deep_stretch_us = 0; n.p.clamp(); n.cur = 2; n.rtt = [](uint64_t) { return 60.0; };
+        n.run(5000); n.stretch = 25000;
+        jpdr::note_rollback(n.s, n.p, n.t, 6); n.t += 1000; jpdr::note_rollback(n.s, n.p, n.t, 6);
+        n.run(100);
+        CHECK(n.cur == 3); CHECK(n.s.deep_skips == 0);
+    }
+    // the limit against a healthy pair: GekkoNet's frames ahead is (local advantage - remote advantage) / 2, each = frames behind the other PC's received input frame +
+    // own input delay; the received frame carries the other PC's delay, so a delay difference enters whole (range 1..4: up to 3.0 frames = 8500 us). A PC that runs at
+    // 20 ticks a second settles 4-5 frames ahead of it. The default limit must be above the first and below the second.
+    {
+        jpdr::Params p; p.clamp();
+        const uint32_t healthy = jpdr::timesync_stretch_us((float)(p.hi - p.lo), 5000, 25000);
+        CHECK(healthy == 8500);
+        CHECK(healthy < (uint32_t)p.deep_stretch_us);                                            // a healthy pair never skips the depth trigger
+        CHECK(jpdr::timesync_stretch_us(4.0f, 5000, 25000) > (uint32_t)p.deep_stretch_us);       // 4 frames ahead (a slow PC) does
+        CHECK(jpdr::timesync_stretch_us(4.7f, 5000, 25000) > (uint32_t)p.deep_stretch_us);
+        CHECK(jpdr::timesync_stretch_us(3.1f, 5000, 25000) <= (uint32_t)p.deep_stretch_us + 1);  // the line is 3.1 frames
+        CHECK(jpdr::timesync_stretch_us(2.0f, 5000, 25000) < (uint32_t)p.deep_stretch_us);   // a pair two frames apart is healthy
+        // the earlier 3000 us line (1.9 frames) would have skipped a pair with delays 1 and 4 (control)
+        CHECK(healthy > 3000);
+        // a PC only slightly slow (25 ticks a second, about 6700 us) is under the limit: not skipped, as documented
+        CHECK(6700 < p.deep_stretch_us);
+    }
+    // the clock's cap: the pending stretch saturates at kTimesyncCapUs and the applied part is what was added; JSP_TIMESYNC_MAX_US's clamp is the same number
+    {
+        CHECK(jpdr::kTimesyncCapUs == 50000);
+        CHECK(jpdr::stretch_pending(0, 25000) == 25000);
+        CHECK(jpdr::stretch_pending(25000, 25000) == 50000);
+        CHECK(jpdr::stretch_pending(40000, 25000) == jpdr::kTimesyncCapUs);   // 10000 of the 25000 applied
+        CHECK(jpdr::stretch_pending(jpdr::kTimesyncCapUs, 1) == jpdr::kTimesyncCapUs);
+        CHECK(jpdr::stretch_pending(0xFFFFFFF0u, 0x20u) == jpdr::kTimesyncCapUs);   // no wrap
+        CHECK(jpdr::stretch_pending(7, 0) == 7);
+        for (int mx = 0; mx <= (int)jpdr::kTimesyncCapUs; mx += 1000)   // every request the game can make is taken whole by an idle clock
+            for (float a = 0.0f; a < 12.0f; a += 0.5f) CHECK(jpdr::stretch_pending(0, jpdr::timesync_stretch_us(a, 20000, mx)) == jpdr::timesync_stretch_us(a, 20000, mx));
+        // the old 2000 us cap would have cut a 17000 us request: the control
+        CHECK(std::min<uint32_t>(jpdr::timesync_stretch_us(4.7f, 5000, 25000), 2000) != jpdr::timesync_stretch_us(4.7f, 5000, 25000));
+        // the audio output is told no more than patch 3008 plays (8 % of a tick)
+        CHECK(jpdr::audio_stretch_us(0) == 0 && jpdr::audio_stretch_us(1000) == 1000 && jpdr::audio_stretch_us(2666) == 2666);
+        CHECK(jpdr::audio_stretch_us(2667) == 2666 && jpdr::audio_stretch_us(25000) == 2666);
     }
     std::printf("net delay rule: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -7,7 +7,7 @@ static int fails = 0;
 int main()
 {
     using namespace jpdg;
-    const char* want[] = { "JSP_NET_LINK", "JSP_AUDIO_TICKLOCK", "JSP_NET_CRI_LOCK", "JSP_NET_GUEST_CLOCK", "JSP_NET_THREAD_REGS", "JSP_NET_REGS_HOLD", "JSP_NET_REGS_RACE_US", "JSP_ROLLBACK_LIMITED_SAVING", "JSP_ROLLBACK_START",
+    const char* want[] = { "JSP_NET_LINK", "JSP_TEST_SLOW_MS", "JSP_AUDIO_TICKLOCK", "JSP_NET_CRI_LOCK", "JSP_NET_GUEST_CLOCK", "JSP_NET_THREAD_REGS", "JSP_NET_REGS_HOLD", "JSP_NET_REGS_RACE_US", "JSP_ROLLBACK_LIMITED_SAVING", "JSP_ROLLBACK_START",
                            "JSP_ROLLBACK_INPUTS", "JSP_ROLLBACK_INPUTS_SKIP" };
     CHECK(sizeof kGated / sizeof kGated[0] == sizeof want / sizeof want[0]);
     for (const char* k : want) CHECK(is_gated(k));
