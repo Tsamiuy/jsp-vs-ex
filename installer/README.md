@@ -55,7 +55,7 @@ Online Battle (experimental), which is off unless you turn it on and give a re-p
 | `installer/tools/assemble_portable.py` | Packs the same payload as `jsp-<version>-portable.zip` with `run.cmd`, a short readme and `recomplauncher.json` |
 | `installer/recomplauncher.json`, `installer/tools/recomplauncher_test.py` | RecompLauncher's file at the top of the portable zip: the disc folder and the decrypted `EBOOT.elf` as its two inputs, the build as its setup step (`jsp-launcher.exe --prepare`, which runs `firstrun.py --prepare`), `jsp-launcher.exe` to play, saves and display settings in its data folder. Host test: `python3 -I installer/tools/recomplauncher_test.py` (validates against RecompLauncher's schema when a copy is in `RL_SCHEMA`). Not yet run in RecompLauncher. See [RECOMPLAUNCHER.md](../docs/notes/RECOMPLAUNCHER.md) |
 | `installer/tools/fetch_toolchain.py`, `toolchain.json` | Downloads llvm-mingw, CMake, Ninja, their licence texts and the FFmpeg source (its libavcodec/libavutil headers only go into the payload, for the opening-movie decoder) on the machine that builds the installer, checks the pinned SHA-256 of each, unpacks them into a cache. Nothing downloaded is committed |
-| `installer/tools/stage_repsn_app.py`, `repsn_app_bundle_test.py` | ENHANCEMENT: stages the optional re-psn desktop app (the `re-psn-app` entry of `toolchain.json`, fetched and hash-checked by `fetch_toolchain.py`) to `build/installer/re-psn-app/` for the unticked `repsnapp` task; refuses anything but the release's one folder with its six files, stages five (not the window program) plus a generated `THIRD-PARTY-LICENSES.txt`, and refuses any output inside the payload. The test needs no network. See [Optional: the re-psn desktop app](#optional-the-re-psn-desktop-app) |
+| `installer/tools/stage_repsn_app.py`, `repsn_app_bundle_test.py` | ENHANCEMENT: stages the optional re-psn desktop app (the `open-net-app` entry of `toolchain.json`, fetched and hash-checked by `fetch_toolchain.py`) to `build/installer/open-net-app/` for the unticked `repsnapp` task; refuses anything but the release's one folder with its nine files, stages seven (not the window program and its licence text; `LICENSE-MIT` and `THIRD-PARTY-GO.txt` are staged), and refuses any output inside the payload. The test needs no network. See [Optional: the open-net desktop app](#optional-the-open-net-desktop-app-formerly-re-psn) |
 | `installer/tools/llvm-mingw.cmake` | CMake toolchain file for the bundled compiler |
 | `installer/licenses/LGPL-2.1.txt` | The one licence text kept in the tree (some MinGW-w64 headers are LGPL-2.1+); the others are fetched with pinned hashes |
 | `installer/tools/firstrun_selftest.py`, `portable_selftest.py`, `make_fixture.py` | Host checks of `firstrun.py` and the portable path, up to the compile; `make_fixture.py` writes a small fake disc folder (no game data) |
@@ -100,7 +100,7 @@ python installer\tools\installer_music.py
 build\installer\toolchain-cache\trees\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe -O2 -mwindows -s -o build\installer\jsp-launcher.exe installer\launcher\launcher.c
 python installer\tools\assemble_payload.py
 rem (--tree current is the default, today the v0.19.0 port in installer/port; the earlier v0.15 port is no longer built, see tag legacy-v15; --toolkit-repo and --no-fetch: see the script)
-ISCC.exe /DPayload=%CD%\build\installer\payload /DRepsnApp=%CD%\build\installer\re-psn-app /O%CD%\build\installer\out %CD%\installer\jsp.iss
+ISCC.exe /DPayload=%CD%\build\installer\payload /DRepsnApp=%CD%\build\installer\open-net-app /O%CD%\build\installer\out %CD%\installer\jsp.iss
 rem (leave out /DRepsnApp, and the stage step, for a setup without the optional re-psn desktop app task)
 python installer\tools\assemble_portable.py
 ```
@@ -136,45 +136,40 @@ and nothing else: the launcher's Cheats tab then has its box ticked, and "Save i
 happens only at Start Game, after a dated backup, and a normal save is asked about first. The test save is the folder `hdd0_gamedata_test` beside the normal `hdd0_gamedata`;
 the installed game data is shared. See [UNLOCK_ALL.md](../docs/notes/UNLOCK_ALL.md). The wizard and the launcher parts are not built or run on Linux; only the source checks run there.
 
-### Optional: the re-psn desktop app
+### Optional: the open-net desktop app (formerly re-psn)
 
-The unchecked task "re-psn desktop app (pre-release): play first, host if it works for you" (`/TASKS=repsnapp`) copies the
-[re-psn](https://github.com/undecuple/re-psn) desktop app into `{app}\re-psn-app-v0.9.0-windows-amd64\`: `re-psn-app.exe`,
-`re-psn-host.exe`, the app's `LICENSE`, `NOTICE.md` and `README.md`, and `THIRD-PARTY-LICENSES.txt` (the licence texts of the Go modules, added by this project), kept together. The release's `re-psn-window.exe` (the
-Rust/Tauri window program) is deliberately left out, because the licence texts of its crates are not in the v0.9.0 archive; the app
-opens your web browser instead, and a later pin adds the window back once re-psn ships a generated third-party licence file. The tasks page says,
+The unchecked task "open-net desktop app, formerly re-psn (pre-release): play first, host if it works for you" (`/TASKS=repsnapp`) copies the
+[open-net](https://github.com/undecuple/open-net) (formerly re-psn) desktop app into `{app}\open-net-app-v0.18.1-windows-amd64\`: `open-net-app.exe`,
+`open-net-host.exe`, the app's `LICENSE` (AGPL-3.0-or-later since 2026-12-15; the app is a separate program, copied unchanged), `LICENSE-MIT`, `NOTICE.md`, `README.md` and `THIRD-PARTY-GO.txt` (the release's own licence texts of the Go modules), kept together and unchanged. The release's `open-net-window.exe` (the
+native window program) and its `THIRD-PARTY-WINDOW.txt` are deliberately left out, because this port has not hand-checked Play inside the app's window; the app
+opens your web browser instead, and a later pin can add the window back. The tasks page says,
 under the list:
 
 - pre-release, and the app is partial / in progress: play first, host if it works for you;
 - it is unsigned, so Windows SmartScreen may warn;
 - hosting from it on native Windows is not verified (re-psn tested it only under Wine);
-- there is no public server and no accounts: each host is a private server for friends;
+- there is a public server (`play.undecuple.com`, the game's default re-psn server) and each host can run a private server for friends;
 - the game connects without the app;
 - setup only copies it: nothing is started, nothing is added to [Run] or the Run key, and no firewall rule is added.
 
-How it gets into the setup: `toolchain.json` pins `re-psn-app-v0.9.0-windows-amd64.zip` from the public v0.9.0 release
-(`stage_only`, SHA-256 `6849472d54a7c5489625c0bfcf0a3bef63a47b702209dacae52588325aeb50c8`); `fetch_toolchain.py` downloads it at
+How it gets into the setup: `toolchain.json` pins `open-net-app-v0.18.1-windows-amd64.zip` from the public v0.18.1 release
+(`stage_only`, 9814932 bytes, SHA-256 `2fa79dfbc316c59e03ac5f0b57f741f6b45cec1f68425d8e31534f87efef10f1`); `fetch_toolchain.py` downloads it at
 build time, checks that hash and the release's own `SHA256SUMS` (`sha256_list`), and unpacks it with its usual member checks.
-`python installer\tools\stage_repsn_app.py` then copies the one folder to `build\installer\re-psn-app\` only when the cache holds the
-manifest's hash and the folder holds exactly the release's six files (anything missing, extra or renamed is refused); it stages five of them, without `re-psn-window.exe`, and refuses an output
-inside the payload (and an existing output folder that is not one an earlier stage made: it is never deleted; a refused run removes only an earlier stage's folder, marked by `.jsp-stage-output`), so neither the payload nor the portable zip carries it. ISCC gets `/DRepsnApp=%CD%\build\installer\re-psn-app`;
+`python installer\tools\stage_repsn_app.py` then copies the one folder to `build\installer\open-net-app\` only when the cache holds the
+manifest's hash and the folder holds exactly the release's nine files (anything missing, extra or renamed is refused); it stages seven of them, without `open-net-window.exe` and `THIRD-PARTY-WINDOW.txt`, and refuses an output
+inside the payload (and an existing output folder that is not one an earlier stage made: it is never deleted; a refused run removes only an earlier stage's folder, marked by `.jsp-stage-output`), so neither the payload nor the portable zip carries it. ISCC gets `/DRepsnApp=%CD%\build\installer\open-net-app`;
 without it the task does not exist. The zip is never committed, and the player's install downloads nothing. Not in the portable zip.
 
 The tasks page's caveat label takes the task list's width, sizes its height from its own text (`AdjustHeight`) and is anchored
 left, right and bottom, so it stays whole and below the list when the wizard (resizable under `WizardStyle=modern`) is resized.
 
-Licences: the release archive carries no licence texts for the Go modules linked into the two Go programs (the only programs shipped), so
-`stage_repsn_app.py` adds `THIRD-PARTY-LICENSES.txt` to the staged folder. The table `installer/tools/repsn_app_licenses.json` has, for each of the
-17 modules linked into the Windows programs (taken from re-psn's `app/go.mod` and `go.sum` at the v0.9.0 tag and `go list -deps` for windows/amd64; test-only and Unix-only modules left out; the standard library at go1.27.4, which built the release exes), the version, licence, copyright line, the URL
-of its licence text at that exact version and the text's SHA-256. The texts are not committed: the stager downloads each into the toolchain cache at build
-time (the only download besides `fetch_toolchain.py`'s) and refuses and deletes any whose SHA-256 differs. For a later pin: update the table from that
-tag's `go.mod`, fetch each text at its version and set the SHA-256; `repsn_app_bundle_test.py` checks the module list against the expected one.
-`NOTICE.md` lists every module, version and copyright line.
+Licences: since the first release after v0.9.0 the archive carries `THIRD-PARTY-GO.txt`, the licence texts of the Go modules linked into the two Go programs (the only programs shipped), so
+this project generates and downloads nothing for licences (the older table `repsn_app_licenses.json` and the stager's licence downloads are gone). `stage_repsn_app.py` copies that file with the others and uses no network.
+`NOTICE.md` says which files are shipped and which are left out.
 
-The settings window's Online tab then has an "Open the re-psn app" button (installed launcher only; it starts `re-psn-app.exe` with `ui
+The settings window's Online tab then has an "Open the open-net app" button (installed launcher only; it starts `open-net-app.exe` with `ui
 --browser` and does not wait for it; host test `launcher_repsn_app_test.py`), see
-[docs/ONLINE.md](../docs/ONLINE.md#the-re-psn-desktop-app-optional).
-Known limit: v0.9.0 does not have the member-ID wrap fix (re-psn #248), which is on re-psn's main and not in a release yet.
+[docs/ONLINE.md](../docs/ONLINE.md#the-open-net-desktop-app-optional-formerly-re-psn).
 Host test: `installer/tools/repsn_app_bundle_test.py` (pin, hash and list checks with fixture zips, the staging rules, and source
 checks of `jsp.iss`, the workflow and the licence lines). Not run: ISCC with `/DRepsnApp`, the tasks page on screen (at the default
 size and resized), the app itself.
@@ -261,11 +256,11 @@ and checks the list (its `[mods]` lines in `play_stderr.txt`). Mods are a framew
 
 Quick start for players: [docs/ONLINE.md](../docs/ONLINE.md).
 
-The game's own Online Battle can run against a [re-psn](https://github.com/undecuple/re-psn) server instead of PSN: a small
+The game's own Online Battle can run against a [re-psn](https://github.com/undecuple/open-net) server instead of PSN: a small
 matchmaking server (MIT, a maintained fork of [psnr](https://github.com/sp00nznet/psnr)) that one player, or anyone, hosts. Rooms, search and the player list go through the server; the
 match itself goes peer to peer between the players' games, through the server's relay when a direct link fails and the host turned the relay on (`-relay`). It is in
 the installer's only tree (`--tree current`, see above); the retired legacy tree (tag `legacy-v15`) never had them. Online is off unless these settings are
-present. Setting up the server: download it from the [re-psn releases](https://github.com/undecuple/re-psn/releases) (Linux, or a
+present. With the method on (re-psn) and no `server=` line in any `repsn.ini`, the server is the public one, `play.undecuple.com:36100`, the default of the launcher's Online tab and of Port Settings > Online (one constant in `installer/port/jsp/jsp_online.cpp`, `OnlineIni.DefaultServer` in the launcher; `online_option_test.py` compares them); a `server=` line a player wrote is never replaced and the default does not turn online on. Setting up your own server: download it from the [re-psn releases](https://github.com/undecuple/open-net/releases) (Linux, or a
 Windows zip; still pre-releases) and follow its README; players need TCP and UDP 36100 on the server, and UDP between each
 other or the relay. The original psnr server speaks the same protocol and still works.
 

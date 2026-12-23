@@ -80,10 +80,10 @@ Source: "{#Music}\music-*.wav"; Flags: dontcopy
 Source: "{#Payload}\toolchain\python\*"; Flags: dontcopy
 Source: "{#Payload}\tools\rpcs3_*.py"; Flags: dontcopy
 #ifdef RepsnApp
-; ENHANCEMENT (optional, unticked task "repsnapp"): the re-psn desktop app, the release's folder without its window program
-; (re-psn-app.exe, re-psn-host.exe, LICENSE, NOTICE.md, README.md; stage_repsn_app.py checks the zip, stages only these five and adds THIRD-PARTY-LICENSES.txt, the Go modules' licence texts). It comes from build\installer\re-psn-app, outside the payload,
+; ENHANCEMENT (optional, unticked task "repsnapp"): the open-net (formerly re-psn) desktop app, the release's folder without its window program
+; (open-net-app.exe, open-net-host.exe, LICENSE, LICENSE-MIT, NOTICE.md, README.md; stage_repsn_app.py checks the zip, stages only these and THIRD-PARTY-GO.txt, the release's own licence texts of its Go modules; not open-net-window.exe nor THIRD-PARTY-WINDOW.txt). It comes from build\installer\open-net-app, outside the payload,
 ; so the line above never copies it. Nothing in [Run] starts it and no firewall rule is added.
-Source: "{#RepsnApp}\re-psn-app-v0.9.0-windows-amd64\*"; DestDir: "{app}\re-psn-app-v0.9.0-windows-amd64"; Tasks: repsnapp; Flags: ignoreversion
+Source: "{#RepsnApp}\open-net-app-v0.18.1-windows-amd64\*"; DestDir: "{app}\open-net-app-v0.18.1-windows-amd64"; Tasks: repsnapp; Flags: ignoreversion
 #endif
 
 [Tasks]
@@ -100,7 +100,7 @@ Name: "unlock\normalsave"; Description: "Apply it to the normal save (the launch
 #ifdef RepsnApp
 ; ENHANCEMENT (opt-in, unchecked): the re-psn desktop app (pre-release) copied beside the game; only the player starts it. The
 ; caveats are drawn under the task list (InitializeWizard). Silent installs: /TASKS=repsnapp.
-Name: "repsnapp"; Description: "re-psn desktop app (pre-release): play first, host if it works for you"; Flags: unchecked
+Name: "repsnapp"; Description: "open-net desktop app, formerly re-psn (pre-release): play first, host if it works for you"; Flags: unchecked
 #endif
 
 [INI]
@@ -753,9 +753,9 @@ begin
   RepsnNote.WordWrap := True;
   RepsnNote.Left := WizardForm.TasksList.Left;
   RepsnNote.Width := WizardForm.TasksList.Width;
-  RepsnNote.Caption := 're-psn desktop app: pre-release, and the app is partial / in progress. Play first, host if it works for you. ' +
+  RepsnNote.Caption := 'open-net desktop app (formerly re-psn): pre-release, and the app is partial / in progress. Play first, host if it works for you. ' +
     'It is unsigned, so Windows SmartScreen may warn. Hosting from it on native Windows is not verified (tested only under Wine). ' +
-    'There is no public server and no accounts: each host is a private server for friends. The game connects without the app. ' +
+    'There is a public server (play.undecuple.com) and each host can run a private server for friends. The game connects without the app. ' +
     'It opens in your web browser. ' +
     'Setup only copies it: nothing is started and no firewall rule is added.';
   RepsnNote.AdjustHeight;
