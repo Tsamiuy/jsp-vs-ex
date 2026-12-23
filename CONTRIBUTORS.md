@@ -40,8 +40,8 @@ Keep the list to names or handles you are happy to have public.
 Updated by the contributors workflow from merged pull requests in this repository (it started on 2026-11-04; earlier work is in the lines above). Do not edit by hand.
 
 <!-- contributors:start -->
-- [Tsamiuy](https://github.com/Tsamiuy): 145 merged pull requests, most recent #343, #341, #339
-- [undecuple](https://github.com/undecuple): 128 merged pull requests, most recent #358, #349, #351
+- [Tsamiuy](https://github.com/Tsamiuy): 160 merged pull requests, most recent #394, #393, #392
+- [undecuple](https://github.com/undecuple): 144 merged pull requests, most recent #395, #370, #355
 <!-- contributors:end -->
 
 ## Play testers
