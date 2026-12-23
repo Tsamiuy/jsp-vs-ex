@@ -58,12 +58,13 @@ J-Stars Victory VS-EX is an unofficial fan port of J-Stars Victory VS+ (PS3) to 
 |---|---|---|
 | Lift, build, boot, opening movie, menus, fights with sound | Works | One Windows machine, CI-built setup program |
 | Frame rate, default tree | About 30 frames per second in the demo and in Free Battle | One Windows machine |
+| Frame rate, experimental 60 FPS mode (off by default) | 58.4 frames per second in a 2 vs 2 fight (30.0 without it) | One Windows machine |
 | Frame rate, busy scenes on a slower CPU (3,000 to 4,000 draws a frame) | Testers saw drops to about 20 per second. With one machine's CPU held at its base clock: 23 to 27 in 0.3.0, 26.8 without the vblank wait, 28.3 with two drawing threads and about 29.5 with two per-draw cuts, all three in 0.4.0; a real slower PC and a real 60 Hz monitor not tried | One Windows machine, CPU at base clock |
 | Frame rate, its earlier v18 build (toolkit v0.18.0) | 16 to 22 frames per second | One Windows machine |
 | Frame rate, earlier v15 tree (git tag `legacy-v15`) | About 29 frames per second in fights | One Windows machine |
 | Install with the setup program and the portable zip, menus, fights, online matches | Played | Play testers' own Windows 11 PCs, AMD and NVIDIA graphics |
 | EU disc, first-start window, long runs | Not re-checked on the default tree | Not measured |
-| Older CPU without AVX2 | Not tried; it will most likely not run | Not measured |
+| Processor without AVX2 and FMA | Not supported; the game says so at start | An emulated older processor |
 | Linux and Steam Deck (Proton) | Not supported; an earlier v18 build reached fights under Proton in tests | Coming soon |
 
 The default tree has had fewer tests than the v15 tree and has known problems: see [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and [issue #9](https://github.com/Tsamiuy/jsp-vs-ex/issues/9). Play testers' reports are in KNOWN_ISSUES.md. A dated table, refreshed 2026-10-30 and mostly for the v15 tree, is in [docs/notes/STATUS.md](docs/notes/STATUS.md).
@@ -139,8 +140,8 @@ Nothing goes online unless you turn online play on in the Online settings (Port 
 - **PlayStation pads:** DualSense, DualSense Edge and DualShock 4 (v1 and v2), up to four, are read directly over USB or Bluetooth, each as its own player next to Xbox-style pads. This is marked "in progress", because it was only checked against the documented report layout, not on real pads yet. They have no rumble or lightbar.
 - **Other pads:** a pad that only works through DirectInput is not handled by the code. Use the keyboard.
 - **Player 2:** the keyboard or a second controller.
-- **Display:** the picture is 16:9 today. At the first start the game picks a resolution for your screen; a resolution you choose is never changed. The window, a resolution scale, borderless fullscreen (F11), Fullscreen (smoothest), graphics options (edge smoothing, sharpening, texture filtering, shadows, model detail, object draw distance), the one-click Remaster look and HD textures (an optional download, off by default) are in the settings window.
-- **Wide monitors:** fullscreen stretches the picture to a monitor of another shape. Wide screens without stretching are planned.
+- **Display:** the picture is 16:9 today. At the first start the game picks a resolution for your screen; a resolution you choose is never changed. The window, a resolution scale, borderless fullscreen (F11), Fullscreen (smoothest), graphics options (edge smoothing, sharpening, texture filtering, shadows, model detail, object draw distance), the one-click Remaster look and HD textures (an optional download, off by default) are in the settings window. So is an experimental 60 FPS mode (off by default, offline only; it needs a fast PC).
+- **Other screen shapes:** on a screen or window that is not 16:9 the picture keeps its shape, with black bars. A wider view without bars is planned.
 
 See [Features: Input](docs/FEATURES.md#input-modes), [PlayStation pads](docs/FEATURES.md#dualsense) and [Features: Wide screens](docs/FEATURES.md#wide-screens). Saves, updating and uninstalling: [docs/INSTALL.md](docs/INSTALL.md#saves).
 

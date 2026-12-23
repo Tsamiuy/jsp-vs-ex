@@ -2,7 +2,7 @@
 
 Find what you see, then follow the fix. Setup refusals with a code (`D1` to `S1`) are in [INSTALL.md](INSTALL.md#what-setup-refuses).
 
-Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Controller does not work](#controller-does-not-work) · [Picture is stretched](#picture-is-stretched) · [Resolution went down by itself](#resolution-went-down-by-itself) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
+Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Controller does not work](#controller-does-not-work) · [Black bars or a stretched picture](#black-bars-or-a-stretched-picture) · [Resolution went down by itself](#resolution-went-down-by-itself) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
 
 ## Setup stops
 
@@ -16,6 +16,7 @@ Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Contr
 - **You see:** the game starts and the window stays black.
 - **Cause:** not known in general; the first run may have failed, or the graphics driver lacks Direct3D 12.
 - **Fix:** click **Build again** in the Start menu. If that does not help, make a support bundle.
+- **Only the opening movie is black:** setup did not copy the movie decoder files from your RPCS3, or they are from another version. Builds after 0.8.0 skip the movie after a few seconds; in older builds press a button to skip it.
 - **Log:** `game\run\launcher_log.txt`, `play_stdout.txt` and `play_stderr.txt` in the install folder.
 
 ## Controller does not work
@@ -24,11 +25,11 @@ Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Contr
 - **Cause:** a pad that only works through DirectInput is not handled by the code.
 - **Fix:** use the keyboard, or a pad that Windows reads through XInput (Xbox-style pads). Buttons can be remapped in the settings window.
 
-## Picture is stretched
+## Black bars or a stretched picture
 
-- **You see:** the picture fills a wide monitor.
-- **Cause:** the picture is 16:9. Fullscreen on a monitor of another shape (16:10, ultrawide) stretches it. There is no letterboxing in the code, and this was not tried by hand on such monitors.
-- **Fix:** use the window, or a resolution scale, in the settings window. Wide screens without stretching are planned ([Features: Wide screens](FEATURES.md#wide-screens)).
+- **You see:** black bars at the sides, or at the top and bottom, on a screen that is not 16:9 (16:10, ultrawide). In 0.8.0 and older the picture is stretched instead.
+- **Cause:** the picture is 16:9 and keeps its shape.
+- **Fix:** nothing is needed. To stretch the picture over the whole screen as before, add the line `ASPECT_BARS=0` to `play_settings.txt`. A wider view without bars is planned ([Features: Wide screens](FEATURES.md#wide-screens)).
 
 ## Resolution went down by itself
 

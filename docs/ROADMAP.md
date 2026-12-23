@@ -35,7 +35,8 @@ The ✅ items were first checked on the earlier port on the ps3recomp v0.15 tool
 - 📋 Split-screen layout, brightness and glare, DLSS (parked in the notes) ([details](FEATURES.md#split-screen-layout), [more](FEATURES.md#brightness-glare), [more](FEATURES.md#dlss))
 - 🔧 Add to Steam from the installer (merged; not yet tried with a real Steam) ([details](FEATURES.md#steam-shortcut))
 - 🔧 The launcher's settings editable in the game, on the Port Settings page: Display, Graphics and Controls are in (on by default); the rest are not moved yet ([details](FEATURES.md#ingame-settings))
-- 📋 Wide and ultrawide screens (16:10, 21:9, 32:9) without stretching ([details](FEATURES.md#wide-screens))
+- 🔧 An experimental 60 FPS mode (off by default, offline only; needs a fast PC) ([details](FEATURES.md#fps-60))
+- 📋 A wider view on wide and ultrawide screens (16:10, 21:9, 32:9); until then other screen shapes get black bars instead of a stretched picture ([details](FEATURES.md#wide-screens))
 - 📋 VR through OpenXR: first a virtual screen, later 3D fights (research) ([details](FEATURES.md#vr))
 
 ## 3. Modes and match options (opt-in)  🔧
@@ -49,7 +50,7 @@ The ✅ items were first checked on the earlier port on the ps3recomp v0.15 tool
 - 🔧 Two local players in Training: the partner slots stay free and Player 1 can close Player 2's pause ([details](FEATURES.md#training-2p))
 - 🔧 Arcade for two players on one PC: a window asks 1 Player or 2 Players, Player 2 picks the partner and plays it in split screen ([details](FEATURES.md#arcade-2p))
 - 🔧 **Model Viewer on the 1 Player Character Select:** the Gallery's viewer stands where the grid was; Left and Right go through the fighters ([details](FEATURES.md#model-viewer))
-- 🔧 KO count, 1 to 5, as a match option: Free Battle has it (L1 / R1 on the Stage Select); the other modes are planned ([details](FEATURES.md#ko-count))
+- 🔧 KO count, 1 to 5, as a match option: Free Battle has it (a KOs to win window on the Stage Select); the other modes are planned ([details](FEATURES.md#ko-count))
 - ✅ **Impossible mode** in Free Battle: a computer opponent that guards and Just Guards whenever it can, as a 2 against 1 fight (opt-in, chosen in a window when Free Battle's Character Select opens) ([details](FEATURES.md#impossible-ai))
 - ✅ **3v3 Free Battle:** a window on Free Battle's list asks for 2 vs 2 or 3 vs 3 (three fighters per team, six in the fight; with the two-page Main Menu, on by default; Free Battle only, not tried online) ([details](FEATURES.md#free-battle-3v3))
 - 📋 1v1 matches beside the usual 2v2, and 3v3 in the other modes (the game is built around 2v2 with a support character);
