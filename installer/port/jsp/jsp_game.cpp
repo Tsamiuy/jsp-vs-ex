@@ -132,11 +132,20 @@ extern "C" __attribute__((weak)) void jsp_gt_cs_set(int on);
 extern "C" __attribute__((weak)) void jsp_gt_tick(void);
 extern "C" __attribute__((weak)) void jsp_gt_icall(uint32_t target, const uint64_t* gpr);   /* GT1: finds the fight's time rule object */
 extern "C" __attribute__((weak)) void jsp_gt_pad(uint32_t port, uint16_t* b);   /* GT1: moves the game's Restart box to Yes once for a ghost request */
+/* feat_ko_window.cpp: KOs to win as a window of its own on Free Battle's Stage Select (on by default, KO_WINDOW=0 off;
+ * never in a rollback run; weak: absent = the small line with L1 / R1) */
+extern "C" __attribute__((weak)) uint32_t jsp_kow_part(void);
+extern "C" __attribute__((weak)) void jsp_kow_pad(int port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
 __attribute__((weak)) void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_icall(uint32_t target, uint64_t* gpr);
+/* for training_icall's filter (see "The indirect-call filter" below): what a feature file needs besides its own targets */
+__attribute__((weak)) int six_icall_any(void);                         /* 1 while a thread's next indirect call must reach six_icall (the slot message fix) */
+__attribute__((weak)) unsigned long long fps_probe_icall_rate(void);   /* the engine's rate words the 60 FPS mode keeps: integer << 32 | float bits (0: none) */
+__attribute__((weak)) int fps_probe_icall_any(void);                   /* 1: one of that file's probes wants every indirect call */
+extern "C" __attribute__((weak)) int jsp_gt_icall_any(void);           /* 1 while a ghost match's reward guard is on */
 __attribute__((weak)) float six_ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay);
 /* feat_training_opts.cpp (more Training options: CPU Level and Behavior, position resets and saved positions, Support cooldown,
  * Infinite Victory Burst, the key line); weak: absent = the Training settings as before */
@@ -2799,7 +2808,11 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
     if (heap) { const uint32_t vt = vm_read32(o); if (vt == 0x00882220u || vt == 0x008822C8u || vt == 0x00882378u) g_vs_screen_ms = GetTickCount64(); }
 }
 
-int training_icall(uint32_t target, uint64_t* gpr)
+/* The full way of an indirect call: every check of every feature. Only the calls that training_icall's filter (after
+ * this function) lets through come here. RULE for a new check in here or in a feature's hook: it must be reachable
+ * through the filter: its target in the file's k_icall_watch list, or its class in icall_why, or its condition in
+ * icall_all_now. */
+static __attribute__((noinline)) int training_icall_full(uint32_t target, uint64_t* gpr)
 {
     if (g_ghost_rec_on && jsp_ghost_rec_icall) jsp_ghost_rec_icall(target, gpr);   /* the ghost recorder's notes (read only); 0 = off, the default */
     if (jsp_gt_icall) jsp_gt_icall(target, gpr);   /* GT1: the fight's time rule object, for the ghost match's 300 s (feat_ghost_training.cpp; one compare) */
@@ -2983,6 +2996,182 @@ int training_icall(uint32_t target, uint64_t* gpr)
         std::printf("[training] fighter 0x%08X max %d\n", obj, max / 100);
     }
     return 0;
+}
+
+
+/* ---- The indirect-call filter (2026-12-14: more speed for 60 FPS) ----
+ * The game makes tens of thousands of indirect calls a frame, and each one went through every check of
+ * training_icall_full and of the feature hooks it calls (about a tenth of the main thread's time in a fight). Almost none of those calls is one a feature looks at. training_icall now asks four cheap
+ * questions and leaves at once when every answer is no:
+ *   1. does a feature or a test switch want every call right now? g_icall_all (icall_all_now) and the mode words
+ *      read in place: Turn-based, the ghost recorder, a rollback match (g_ko_track), the call counter. A run started
+ *      for rollback play (JSP_ROLLBACK) has the filter off for the whole run: online every call takes the full way.
+ *   2. is the target one a check compares against? g_icall_bits: this file's k_icall_watch, and each feature file
+ *      registers its own list (jsp_icall_watch).
+ *   3. is r3 an object of a class a check looks for whatever the target? The VS screen's three classes and the KO
+ *      counter (heap 0x10000000..0x20000000); any r3 in the old toolkit's heap (0x40000000..0x4CA30000, Training's
+ *      arc and combo gauges looked there) takes the full way unread.
+ *   4. do the engine's rate words differ from what the 60 FPS mode keeps there (g_icall_rate, feat_fps_probe.cpp)?
+ *      Then the full way puts them back, as before at the very next indirect call.
+ * The first call of a run takes the full way (kIcBoot), so every part's first-call setup runs.
+ * Switches: ICALL_FAST=0 the filter is off (every call the full way, as before 12-14).
+ * Test switches: ICALL_STAT=1 a line every 600 frames (calls, how many the full way and why, the time
+ * in the hook); ICALL_VERIFY=1 every call takes the full way, and a call the filter would have left out is reported
+ * when the full way answered nonzero or changed a register; ICALL_ALT=<s> the filter is on and off in turn every s
+ * seconds (speed test in one run). */
+enum : uint32_t { kIcBoot = 0x80000000u, kIcInstr = 0x40000000u, kIcWake = 0x20000000u };
+static std::atomic<uint32_t> g_icall_all{kIcBoot};         /* nonzero: not the fast way (bits above; the low bits are icall_all_now's) */
+static std::atomic<unsigned long long> g_icall_rate{0};   /* the 60 FPS mode's rate words as the 8 bytes at k_icall_rate_at read (0: not kept; low half 0: only the integer) */
+static uint8_t g_icall_bits[0x01000000u >> 5];            /* one bit per guest function address below 0x01000000 */
+static int g_icall_mode = 0;                              /* 1 ICALL_STAT, 2 ICALL_VERIFY, 4 ICALL_ALT, 8 ICALL_FAST=0 */
+static unsigned long long g_icall_alt_ms = 0; static volatile bool g_icall_alt_off = false;
+const uint32_t k_icall_rate_at = 0x0094B790u;             /* the engine's frame rate: float, then integer (feat_fps_probe.cpp kRateAt) */
+/* this file's targets: every literal "target == ..." of training_icall_full, screens_note and training_pad_getter */
+static const uint32_t k_icall_watch[] = {
+    0x0001F758u, 0x00029E04u, 0x0004296Cu, 0x00044C3Cu, 0x0006FF10u /* k_cam_update */, 0x00085B84u, 0x00085CECu, 0x0008A540u,
+    0x0009D5ACu, 0x0009D680u, 0x0009D6A8u, 0x0009D6D0u, 0x0009D6D8u, 0x0009D728u, 0x0009D750u,
+    0x00139E04u, 0x00139F84u, 0x0019AA74u, 0x0019E2E8u, 0x001DE098u, 0x001DF598u, 0x0026EF94u, 0x00279F0Cu,
+    0x003959C8u, 0x003CF554u, 0x0043F6F8u /* the frame end */, 0x00498EE0u, 0x0049A490u,
+};
+/* a feature file's target (its static setup, or later: MODEL_PREVIEW_WHO, FPS_CHAINAT) */
+extern "C" void jsp_icall_watch(uint32_t target) { if (target < 0x01000000u) __atomic_fetch_or(&g_icall_bits[target >> 5], (uint8_t)(1u << ((target >> 2) & 7)), __ATOMIC_RELAXED); }
+/* a feature changed, outside the hook, whether it wants every call: the next call takes the full way and asks again */
+extern "C" void jsp_icall_wake(void) { g_icall_all.fetch_or(kIcWake); }
+static uint32_t icall_all_now()
+{
+    static const uint32_t env = [] { uint32_t v = 0;
+        for (const char* n : { "SIX_SOTRACE", "SIX_PPWATCH", "SIX_TARGETS", "SIX_ICALL", "MAP_PROBE", "HUD_HIDE", "PROBE_FADE", "KOBAR_LOG", "KO_LOG",
+                               "ACT_TRACE", "TRAINING_PROBE", "TRAINING_PROBE_FLAG" }) if (exp_env(n)) v = 1u;
+        return v; }();
+    uint32_t v = env;
+    if (six_icall_any && six_icall_any()) v |= 2u;
+    if (jsp_gt_icall_any && jsp_gt_icall_any()) v |= 8u;
+    if (fps_probe_icall_any && fps_probe_icall_any()) v |= 16u;
+    return v;
+}
+/* after every full-way call: what the features want now */
+static void icall_refresh()
+{
+    uint32_t cur = g_icall_all.load(std::memory_order_relaxed);
+    for (;;) { const uint32_t v = (cur & kIcInstr) | icall_all_now(); if (v == cur || g_icall_all.compare_exchange_weak(cur, v)) break; }
+    const unsigned long long r = fps_probe_icall_rate ? fps_probe_icall_rate() : 0ull;   /* integer << 32 | float bits */
+    const unsigned long long w = ((unsigned long long)__builtin_bswap32((uint32_t)(r >> 32)) << 32) | __builtin_bswap32((uint32_t)r);
+    if (w != g_icall_rate.load(std::memory_order_relaxed)) g_icall_rate.store(w);
+}
+/* 0: no feature looks at this call. Else why it takes the full way: 1 a mode or switch, 2 the target, 3 r3's class,
+ * 4 r3 in the old heap range, 5 the rate words. */
+static inline __attribute__((always_inline)) int icall_why(uint32_t target, const uint64_t* gpr)
+{
+    if ((g_icall_all.load(std::memory_order_relaxed) & ~kIcInstr) != 0u) return 1;
+    if (g_tb_mode || g_ghost_rec_on || g_ko_track || g_probe_on == 1) return 1;
+    if (target >= 0x01000000u || ((g_icall_bits[target >> 5] >> ((target >> 2) & 7)) & 1u)) return 2;
+    const uint32_t o = (uint32_t)gpr[3];
+    if (o - 0x10000000u < 0x10000000u) {
+        /* the same word the full way's checks read (vm_read32), taken straight from the guest's memory: no call in here */
+        if (!(o & 3u)) { uint32_t raw; std::memcpy(&raw, vm_base + o, 4); const uint32_t vt = __builtin_bswap32(raw); if (vt == 0x00882220u || vt == 0x008822C8u || vt == 0x00882378u || vt == 0x00876558u) return 3; }
+    } else if (o > 0x40000000u && o < 0x4CA30000u && !(o & 3u)) return 4;
+    const unsigned long long w = g_icall_rate.load(std::memory_order_relaxed);
+    if (w) { unsigned long long have; std::memcpy(&have, vm_base + k_icall_rate_at, 8); have ^= w;
+             if ((uint32_t)w ? have != 0ull : (have >> 32) != 0ull) return 5; }
+    return 0;
+}
+static void icall_boot()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        for (uint32_t t : k_icall_watch) jsp_icall_watch(t);
+        int m = 0; const char* e;
+        if ((e = std::getenv("ICALL_STAT")) && e[0] == '1') m |= 1;
+        if ((e = std::getenv("ICALL_VERIFY")) && e[0] == '1') m |= 2;
+        if ((e = std::getenv("ICALL_ALT")) && std::atoi(e) > 0) { m |= 4; g_icall_alt_ms = 1000ull * (unsigned)std::atoi(e); }
+        if ((e = std::getenv("ICALL_FAST")) && e[0] == '0') m |= 8;
+        if ((e = std::getenv("JSP_ROLLBACK")) && *e && e[0] != '0') m |= 8;   /* a run for rollback play: the filter is off, every call the full way */
+        g_icall_mode = m;
+        if (m) { g_icall_all.fetch_or(kIcInstr);
+            std::printf("[icall] switches:%s%s%s%s\n", (m & 1) ? " ICALL_STAT" : "", (m & 2) ? " ICALL_VERIFY (every call the full way, the filter's answer checked)" : "", (m & 4) ? " ICALL_ALT" : "",
+                        (m & 8) ? " ICALL_FAST=0 (the filter is off: every call the full way)" : ""); std::fflush(stdout); }
+    });
+}
+/* ICALL_STAT: totals of all threads, one line every 600 frames (with ICALL_ALT: one line per phase) */
+static void icall_stat(uint32_t target, int why, bool full, unsigned long long dt, bool phase_end)
+{
+    static std::atomic<unsigned long long> calls{0}, fulls{0}, tsc{0}, whys[6];
+    static std::mutex mu; static uint32_t top_t[64]; static unsigned top_n[64];
+    static thread_local unsigned long long my_calls = 0, my_tsc = 0;   /* this thread's share: read on the thread of the frame end (the game's main thread) */
+    my_calls++; my_tsc += dt;
+    calls.fetch_add(1, std::memory_order_relaxed); tsc.fetch_add(dt, std::memory_order_relaxed); whys[why].fetch_add(1, std::memory_order_relaxed);
+    if (full) { fulls.fetch_add(1, std::memory_order_relaxed);
+        if (why == 2) { std::lock_guard<std::mutex> lk(mu); int i = 0; while (i < 64 && top_n[i] && top_t[i] != target) i++; if (i < 64) { top_t[i] = target; top_n[i]++; } } }
+    if (target != 0x0043F6F8u) return;
+    static unsigned frames = 0; static LARGE_INTEGER q0; static unsigned long long c0 = 0;
+    if (!c0) { QueryPerformanceCounter(&q0); c0 = __builtin_ia32_rdtsc(); my_calls = 0; my_tsc = 0; }
+    frames++;
+    if (!(phase_end || (!(g_icall_mode & 4) && frames >= 600)) || frames < 30) return;
+    LARGE_INTEGER q1, qf; QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); const unsigned long long c1 = __builtin_ia32_rdtsc();
+    const double ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart, per_ms = ms > 0.0 ? (double)(c1 - c0) / ms : 1.0;
+    const unsigned long long n = calls.exchange(0), nf = fulls.exchange(0), t = tsc.exchange(0);
+    unsigned long long w[6]; for (int i = 0; i < 6; i++) w[i] = whys[i].exchange(0);
+    char buf[400]; int len = 0; buf[0] = 0;
+    { std::lock_guard<std::mutex> lk(mu);
+      for (int r = 0; r < 6; r++) { int b = -1; for (int i = 0; i < 64; i++) if (top_n[i] && (b < 0 || top_n[i] > top_n[b])) b = i;
+          if (b < 0) break; len += std::snprintf(buf + len, sizeof buf - len, " %08X x%.1f", top_t[b], (double)top_n[b] / frames); top_n[b] = 0; }
+      std::memset(top_n, 0, sizeof top_n); }
+    std::printf("[icall] %u frames (%.1f a second), filter %s: %.0f indirect calls a frame, %.1f the full way (mode or switch %.1f, target %.1f, class %.1f, old heap %.1f, rate words %.1f); "
+                "%.3f ms a frame in the hook (all threads), on the frame's own thread %.0f calls and %.3f ms a frame; full-way targets a frame:%s\n", frames, frames * 1000.0 / ms, (g_icall_alt_off || (g_icall_mode & 8)) ? "OFF" : "on", (double)n / frames, (double)nf / frames,
+                (double)w[1] / frames, (double)w[2] / frames, (double)w[3] / frames, (double)w[4] / frames, (double)w[5] / frames, (double)t / per_ms / frames, (double)my_calls / frames, (double)my_tsc / per_ms / frames, buf);
+    std::fflush(stdout);
+    frames = 0; q0 = q1; c0 = c1; my_calls = 0; my_tsc = 0;
+}
+/* the first call of a run, and every call while a test switch is on */
+static __attribute__((noinline)) int training_icall_slow(uint32_t target, uint64_t* gpr)
+{
+    if (g_icall_all.load(std::memory_order_relaxed) & kIcBoot) {
+        icall_boot();
+        const int r = training_icall_full(target, gpr);
+        g_icall_all.fetch_and(~kIcBoot);
+        icall_refresh();
+        return r;
+    }
+    const int mode = g_icall_mode;
+    const unsigned long long t0 = (mode & 1) ? __builtin_ia32_rdtsc() : 0ull;
+    bool phase_end = false;
+    if ((mode & 4) && target == 0x0043F6F8u) {
+        static unsigned long long next = 0; const unsigned long long now = GetTickCount64();
+        static unsigned ph_frames = 0; static LARGE_INTEGER ph_q0;
+        if (!next) { next = now + g_icall_alt_ms; QueryPerformanceCounter(&ph_q0); }
+        ph_frames++;
+        if (now >= next) { next = now + g_icall_alt_ms; phase_end = true;
+            LARGE_INTEGER q, qf; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&qf); const double ms = (double)(q.QuadPart - ph_q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+            std::printf("[icall] ICALL_ALT: phase with the filter %s: %u frames in %.0f ms, %.2f a second\n", g_icall_alt_off ? "OFF" : "on", ph_frames, ms, ms > 0.0 ? ph_frames * 1000.0 / ms : 0.0);
+            ph_frames = 0; ph_q0 = q; }
+    }
+    const int why = icall_why(target, gpr);
+    const bool full = why != 0 || g_icall_alt_off || (mode & 8);   /* filter off: the full way as before 12-14 (no refresh for a call the filter would leave out) */
+    int r = 0;
+    if (mode & 2) {
+        if (!why) {   /* the filter would have left this call out: the full way must do nothing */
+            uint64_t was[32]; std::memcpy(was, gpr, sizeof was);
+            r = training_icall_full(target, gpr);
+            static std::atomic<unsigned long long> ok_n{0}; static std::atomic<int> bad_n{0};
+            if (r || std::memcmp(was, gpr, sizeof was)) { if (bad_n.fetch_add(1) < 40) { int k = 0; while (k < 31 && was[k] == gpr[k]) k++;
+                std::printf("[icall] VERIFY: a call the filter leaves out was answered: target %08X r3 %08X class %08X, answer %d, first register changed r%d %08X -> %08X\n", target, (uint32_t)was[3],
+                            ((uint32_t)was[3] - 0x10000000u < 0x10000000u && !(was[3] & 3)) ? vm_read32((uint32_t)was[3]) : 0u, r, k, (uint32_t)was[k], (uint32_t)gpr[k]); std::fflush(stdout); } }
+            else if ((ok_n.fetch_add(1) + 1) % 5000000ull == 0) { std::printf("[icall] VERIFY: %llu calls the filter leaves out checked so far, %d answered\n", ok_n.load(), bad_n.load()); std::fflush(stdout); }
+        } else { r = training_icall_full(target, gpr); icall_refresh(); }
+    } else if (full) { r = training_icall_full(target, gpr); if (why) icall_refresh(); }
+    if (mode & 1) icall_stat(target, why, full || (mode & 2), __builtin_ia32_rdtsc() - t0, phase_end);
+    if (phase_end) { g_icall_alt_off = !g_icall_alt_off;
+        std::printf("[icall] ICALL_ALT: the filter is %s from here\n", g_icall_alt_off ? "OFF" : "on"); std::fflush(stdout);
+        std::fprintf(stderr, "[icall] ICALL_ALT: the filter is %s from here\n", g_icall_alt_off ? "OFF" : "on"); }
+    return r;
+}
+int training_icall(uint32_t target, uint64_t* gpr)
+{
+    if (__builtin_expect((g_icall_all.load(std::memory_order_relaxed) & (kIcBoot | kIcInstr)) != 0u, 0)) return training_icall_slow(target, gpr);
+    if (!icall_why(target, gpr)) return 0;
+    const int r = training_icall_full(target, gpr);
+    icall_refresh();
+    return r;
 }
 
 
@@ -3590,6 +3779,9 @@ void imp_mode_tick(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     g_imp_slot[2] = true; g_imp_slot[1] = false;
 }
 
+/* While feat_ko_window.cpp's window is on the screen, the small line and L1 / R1 below step aside. */
+static bool kow_window() { return jsp_kow_part && jsp_kow_part() != 0; }
+
 /* KOs to win on Free Battle's Stage Select: L1 / R1 change it (the presses are kept from the game), 1 to 5. Fixed in
  * the Impossible fight (red 1, blue 2). Called before the auto-pilot, which drives the pad on Stage Select. */
 void ko_stagesel(uint16_t* b)
@@ -3600,7 +3792,7 @@ void ko_stagesel(uint16_t* b)
         if (fb && g_imp_mode) { std::printf("[ko] Stage Select (Impossible fight): fixed, red 1 KO to win, blue 2\n"); std::fflush(stdout); }
         else if (fb) { std::printf("[ko] Stage Select (Free Battle): %d KOs to win\n", (int)g_ko_win); std::fflush(stdout); } }
     was = on_stagesel();
-    if (!fb) return;
+    if (!fb || kow_window()) return;
     static uint16_t prev = 0;
     const uint16_t L1 = 0x0400, R1 = 0x0800;
     const uint16_t pressed = (uint16_t)(*b & ~prev);
@@ -3614,7 +3806,7 @@ void ko_stagesel(uint16_t* b)
  * with the screen (stage_slide_tick, as the padlock does). */
 const uint32_t* ko_stamp(short* x, short* y, short* w, short* h, short* show_w, short* show_h)
 {
-    if (training_active() || !on_stagesel() || vm_read32(0x00956550u) != 3) return nullptr;
+    if (training_active() || !on_stagesel() || vm_read32(0x00956550u) != 3 || kow_window()) return nullptr;
     stage_slide_tick();
     const int off = g_slide_drawn;
     const int SW = 300, SH = 22, X0 = 725, Y0 = 412;   /* shown size and place in 1280x720 (centred under the Time Limit box) */
@@ -4555,6 +4747,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         ko_stagesel(b);   /* before the auto-pilot, which drives the pad on Stage Select */
         if (six_pad_watch && port == 0) six_pad_watch(port, b);   /* feat_3v3.cpp: battle setup, roles while loading */
         auto_fight(b, lx, ly);
+        if (jsp_kow_pad) jsp_kow_pad((int)port, b, lx, ly);   /* feat_ko_window.cpp, after the auto-pilot: scripted presses reach the KO window too; Player 1's pad only */
         mp_pad(port, b);   /* feat_menu_pages.cpp: the two-page main menu (on by default) */
         if (six_ask_pad) six_ask_pad(port, b, lx, ly);   /* feat_3v3.cpp: the 2 vs 2 / 3 vs 3 window */
         if (g_free_battle_box) free_battle_box(port, b, lx, ly);
@@ -4637,6 +4830,11 @@ extern "C" int jsp_training_active(void) { return training_active() ? 1 : 0; }
 extern "C" int jsp_training_fight_scene(void) { return training_fight_scene() ? 1 : 0; }
 /* for feat_model_preview.cpp: 0 Free Battle, 1 Impossible 2 vs 1 (the Impossible modes come through Free Battle's screens) */
 extern "C" int jsp_imp_mode(void) { return g_imp_mode; }
+/* for feat_ko_window.cpp: the Stage Select that opens is Free Battle's; the Impossible fight's counts are fixed; the count */
+extern "C" int jsp_kow_free_battle(void) { return !training_active() && vm_read32(0x00956550u) == 3; }
+extern "C" int jsp_kow_fixed(void) { return g_imp_mode != 0; }
+extern "C" int jsp_kow_get(void) { return (int)g_ko_win; }
+extern "C" void jsp_kow_set(int n) { if (n >= 1 && n <= 5 && n != (int)g_ko_win) { g_ko_win = n; std::printf("[ko] %d KOs to win\n", n); std::fflush(stdout); } }
 /* for feat_arcade_coop.cpp */
 extern "C" int jsp_ac_main_menu_open(void) { return main_menu_open() ? 1 : 0; }
 extern "C" int jsp_ac_on_charsel(void) { return on_charsel() ? 1 : 0; }

@@ -196,6 +196,11 @@ static int arc_team_of(uint32_t obj)
     return -1;
 }
 
+/* jsp_game.cpp's indirect-call filter: only calls to these targets reach the hook below, unless a mode or a test switch
+ * asks for every call. A new "target == ..." in this file needs its address in this list. */
+extern "C" __attribute__((weak)) void jsp_icall_watch(uint32_t target);
+namespace { const uint32_t k_icall_watch[] = { 0x00085B84u, 0x00085CECu };
+            const struct IcallReg { IcallReg() { if (jsp_icall_watch) for (uint32_t t : k_icall_watch) jsp_icall_watch(t); } } k_icall_reg; }
 void arc_coop_icall(uint32_t target, uint64_t* gpr)
 {
     static const int mult = [] { const char* e = std::getenv("ARC_TEST_DMG"); return e ? std::atoi(e) : 0; }();

@@ -1168,9 +1168,18 @@ void model_preview_setpic(ppu_context* ctx)
     }
 }
 
-/* jsp_game.cpp training_icall: every indirect call of the game */
+/* jsp_game.cpp's indirect-call filter: only calls to these targets reach the hook below, unless a mode or a test switch
+ * asks for every call. A new "target == ..." in this file needs its address in this list. */
+extern "C" __attribute__((weak)) void jsp_icall_watch(uint32_t target);
+namespace { const uint32_t k_icall_watch[] = { 0x00153040u, 0x0019AA74u, 0x002F94E0u, 0x0071C030u, 0x0071C040u, 0x0071C044u };
+            const struct IcallReg { IcallReg() { if (jsp_icall_watch) for (uint32_t t : k_icall_watch) jsp_icall_watch(t); } } k_icall_reg; }
+/* jsp_game.cpp training_icall: the indirect calls of the game to the targets above */
 void model_preview_icall(uint32_t target, uint64_t* gpr)
 {
+#if JSP_EXPERIMENTS
+    { static const bool reg = [] { const char* e = std::getenv("MODEL_PREVIEW_WHO"); const uint32_t w = e ? (uint32_t)std::strtoul(e, nullptr, 16) : 0u;   /* the probe's target joins the list (first call of the run) */
+                                   if (w && jsp_icall_watch) jsp_icall_watch(w); return true; }(); (void)reg; }
+#endif
     if (!enabled()) return;   /* off, or a rollback run: nothing below runs */
 #if JSP_EXPERIMENTS
     /* MODEL_PREVIEW_WHO=<hex target> (probe): where an indirect call comes from (the return address and r3 .. r6), 12 times */

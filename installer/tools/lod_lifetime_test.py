@@ -122,7 +122,7 @@ def main():
     select = function(game, "void lod_select_hook(").replace("{", "{\n    ++lod_hook_entries;", 1)
     callbacks = "\n".join(function(game, 'extern "C" void ' + n + '(') for n in (
         "jsp_lod_initialize_enter", "jsp_lod_retire_enter", "jsp_lod_select_enter", "jsp_lod_hook_leave", "jsp_lod_lifetime_reset"))
-    branch = function(game[game.index("int training_icall("):], "if (target == 0x003959C8u)")
+    branch = function(game[game.index("int training_icall_full("):], "if (target == 0x003959C8u)")
     core = (PREFIX + '#include "jsp_lod_lifetime.h"\n' + "#include <thread>\n#include <vector>\nstruct ppu_context { uint64_t gpr[32]{}; };\n"
             + "static std::atomic<int> lod_hook_entries{0};\n"
             + function(game, "float session_setting_float(") + prefix + select + callbacks
