@@ -5,7 +5,7 @@
 // direct connection, a rollback session channel or a room-server message. Time is injected (milliseconds) so tests are exact and
 // nothing here reads a clock; timeouts only end the lobby handshake and never gate simulation. Single-threaded.
 // Datagrams may be lost: Hello, Propose, Ack, Reject and Cancel are repeated a bounded number of times (Config::retries every
-// retry_ms) until the answer arrives; Start and Cancel have no answer and are simply repeated that many times (duplicates are no-ops).
+// retry_ms) until the answer arrives. A client receipts a tick-mode Cancel, even on duplicate delivery. Start and other Cancels have no answer.
 // Every exit path (reject, cancel, timeout, leave, error, destruction) removes the session layer this object installed, and only that:
 // a newer session's layer in the shared EffectiveValues survives the delayed teardown of an older object.
 #ifndef JSP_SESSION_HANDSHAKE_H
@@ -93,16 +93,54 @@ public:
             ++i;
         }
     }
+    void repeat_cancels(Transport& tx)
+    {
+        for (size_t i = 0; i < items_.size();) {
+            Item& it = items_[i];
+            if (it.type == Msg::Cancel) {
+                tx.send(it.peer, it.bytes.data(), it.bytes.size());
+                if (--it.left == 0) { items_.erase(items_.begin() + i); continue; }
+            }
+            ++i;
+        }
+    }
     size_t pending() const { return items_.size(); }
 private:
     struct Item { uint8_t peer; Msg type; std::vector<uint8_t> bytes; uint32_t left; uint64_t due; };
     std::vector<Item> items_;
 };
-// Cancel payload: reason u8 + the client's join epoch u32 (a Cancel only ends the join it was meant for). The header revision lets a client
-// ignore a Cancel that is older than the revision it already applied.
-inline std::vector<uint8_t> cancel_bytes(uint64_t session, uint32_t rev, Reason r, uint32_t epoch)
+struct TickModeDifference {
+    TickMode mode = TickMode::Count;
+    uint8_t slot = kMaxRoster;
+    uint64_t host = 0, peer = 0;
+    bool valid() const
+    {
+        return mode < TickMode::Count && slot < kMaxRoster && host != peer && valid_tick_mode(mode, host) && valid_tick_mode(mode, peer);
+    }
+    std::string text(Reason reason) const
+    {
+        if (reason != Reason::TickModeMismatch || !valid()) return explain(reason);
+        const auto value_text = [this](uint64_t v) -> std::string {
+            if (mode == TickMode::Start) return v ? "anchor" : "fight";
+            if (mode == TickMode::SnapshotExclude && !v) return "none";
+            return std::to_string(v);
+        };
+        return tick_mode_key(mode) + " differs (host " + value_text(host) +
+            ", peer slot " + std::to_string(slot) + " = " + value_text(peer) + ")";
+    }
+};
+// Cancel payload: reason u8 + the client's join epoch u32. A tick-mode refusal adds the mode and offending slot (u8 each),
+// then the host and offending peer's values using the same widths as Hello. The slot can differ from the recipient in a mesh.
+// The header revision lets a client ignore a Cancel older than the revision it already applied.
+inline std::vector<uint8_t> cancel_bytes(uint64_t session, uint32_t rev, Reason r, uint32_t epoch, TickModeDifference diff = {})
 {
-    std::vector<uint8_t> b; put_header(b, Msg::Cancel, session, rev); wire::put(b, static_cast<uint8_t>(r), 1); wire::put(b, epoch, 4); return b;
+    std::vector<uint8_t> b; put_header(b, Msg::Cancel, session, rev); wire::put(b, static_cast<uint8_t>(r), 1); wire::put(b, epoch, 4);
+    if (r == Reason::TickModeMismatch && diff.valid()) {
+        const int width = tick_mode_bytes(diff.mode);
+        wire::put(b, static_cast<uint8_t>(diff.mode), 1); wire::put(b, diff.slot, 1);
+        wire::put(b, diff.host, width); wire::put(b, diff.peer, width);
+    }
+    return b;
 }
 // Join epoch = 24-bit process id (random per process) << 8 | 8-bit join counter. Never 0. Within one process later joins are "newer"
 // (serial arithmetic on the counter), so a late Hello of an older join is recognised and refused; a different process id means a
@@ -157,7 +195,7 @@ public:
         have_values_ = false; auto_repropose_ = false; handover_ = false; lost_mask_ = 0; lost_reason_ = Reason::None;
         last_heard_.fill(now); next_ka_ = now + cfg_.keepalive_ms;
         for (auto& v : seen_epochs_) v.clear();
-        peers_caps_.fill(Caps{});
+        peers_caps_.fill(Caps{}); tick_difference_ = {};
         state_ = State::Open; deadline_ = now + cfg_.hello_timeout_ms; reason_ = Reason::None;
         return Reason::None;
     }
@@ -196,8 +234,8 @@ private:
         return propose(last_values_, now);
     }
 public:
-    // Propose (or re-propose after a lobby change) a configuration. Not fatal when refused before anything was sent: the host can
-    // pick other values. On success the host's own layer is installed and read back before any client is asked.
+    // Propose (or re-propose after a lobby change) a configuration. On success the host's own layer is installed and read back before
+    // any client is asked. Unlike an unsupported proposal, a tick-mode mismatch ends the join because choosing other settings cannot fix it.
     Reason propose(const Values& v, uint64_t now)
     {
         if (state_ != State::Open && state_ != State::Proposed && state_ != State::Ready) return Reason::NotReady;
@@ -211,10 +249,12 @@ public:
         if (!values_valid(v, &id)) { bad_id_ = id; return Reason::OutOfRange; }
         Reason r = detail::check_caps(caps_, v, &id);
         if (r != Reason::None) { bad_peer_ = slot_; bad_id_ = id; return r; }
+        const bool rollback = v.v[static_cast<size_t>(Id::Rollback)] == 1;
         for (uint8_t p = 0; p < kMaxRoster; ++p) {
             if (!(clients & (1u << p))) continue;
             r = detail::check_caps(peers_caps_[p], v, &id);
             if (r != Reason::None) { bad_peer_ = p; bad_id_ = id; return r; }
+            if (rollback && !check_tick_modes(p, peers_caps_[p])) return Reason::TickModeMismatch;
         }
         Manifest m; m.session = session_; m.revision = revision_ + 1; m.host = slot_; m.roster = roster_; m.seed = seed_; m.values = v;
         Digest applied;
@@ -264,7 +304,7 @@ public:
                 if (state_ == State::Started) { fail(State::Failed, Reason::PeerLost, p); return; }
                 lost_mask_ |= static_cast<uint8_t>(1u << p); lost_reason_ = Reason::PeerLost;
                 const Reason r = reroster(static_cast<uint8_t>(roster_ & ~(1u << p)), now, Reason::PeerLost);
-                if (r != Reason::None) { bad_peer_ = p; fail(State::Failed, r, p, false); return; }
+                if (r != Reason::None) { if (!terminal(state_)) fail(State::Failed, r, p, false); return; }
             }
             if (now >= next_ka_) {
                 next_ka_ = now + cfg_.keepalive_ms;
@@ -285,19 +325,26 @@ public:
     void on_message(uint8_t from, const uint8_t* d, size_t n, uint64_t now)
     {
         now = now_ = (now > now_ ? now : now_);   // time is monotonic inside the object: an older `now` never makes `now - last_heard` wrap
-        if (terminal(state_) || state_ == State::Idle) { ++dropped_; return; }
         Header h;
         const Reason hr = decode_header(d, n, &h);
         if (hr == Reason::Malformed) { ++dropped_; return; }
         if (from >= kMaxRoster || !(roster_ & (1u << from)) || from == slot_) { ++dropped_; return; }
-        if (hr == Reason::SchemaMismatch) { fail(State::Failed, Reason::SchemaMismatch, from); return; }
         if (h.session != session_) { ++dropped_; return; }
+        if (terminal(state_) || state_ == State::Idle) {
+            if (hr == Reason::None && h.type == Msg::CancelReceipt && reason_ == Reason::TickModeMismatch && h.revision == revision_) {
+                wire::Cur c{ d + kHeaderSize, n - kHeaderSize };
+                const uint32_t epoch = static_cast<uint32_t>(c.get(4));
+                if (c.done() && epoch && epoch == peers_caps_[from].epoch) { rs_.drop(Msg::Cancel, from); return; }
+            }
+            ++dropped_; return;
+        }
+        if (hr == Reason::SchemaMismatch) { fail(State::Failed, Reason::SchemaMismatch, from); return; }
         wire::Cur c{ d + kHeaderSize, n - kHeaderSize };
         const size_t payload = n - kHeaderSize;
         switch (h.type) {
         case Msg::Hello: {
             uint8_t slot; Caps pc;
-            if (decode_hello(d, n, &slot, &pc) != Reason::None || slot != from) { ++dropped_; return; }
+            if (decode_hello(d, n, &slot, &pc) != Reason::None || slot != from || !pc.epoch) { ++dropped_; return; }
             if (state_ == State::Started) { ++dropped_; return; }                 // a mid-match Hello never ends the match
             if (pc.build != caps_.build) { fail(State::Failed, Reason::BuildMismatch, from); return; }
             const bool rejoin = pc.epoch != peers_caps_[from].epoch;
@@ -315,6 +362,7 @@ public:
                 Id id = Id::Rollback; Reason r = detail::check_caps(pc, manifest_.values, &id);
                 if (r == Reason::None && pc.debug_active) r = Reason::DebugSwitch;
                 if (r != Reason::None) { bad_id_ = id; fail(State::Failed, r, from); return; }
+                if (manifest_.values.v[static_cast<size_t>(Id::Rollback)] == 1 && !check_tick_modes(from, pc)) return;
                 if (!rejoin) { ++dropped_; return; }
                 // The peer joined again (it lost its state): older Cancels to it are void, its old ack is void, it gets the proposal again.
                 rs_.drop(Msg::Cancel, from);
@@ -331,7 +379,7 @@ public:
             if (auto_repropose_ && (hello_ & clients) == clients) {
                 auto_repropose_ = false;
                 const Reason r = propose(last_values_, now);
-                if (r != Reason::None) { fail(State::Failed, r, bad_peer_); }
+                if (r != Reason::None && !terminal(state_)) fail(State::Failed, r, bad_peer_);
             }
             break;
         }
@@ -354,7 +402,7 @@ public:
             // handshake instead of a generic timeout later. A Reject for a future revision, or after Start, is dropped.
             if (state_ == State::Started || payload != 2 || (h.revision > revision_ && state_ != State::Open)) { ++dropped_; return; }
             const uint8_t r = static_cast<uint8_t>(c.get(1)), id = static_cast<uint8_t>(c.get(1));
-            if (!valid_reason(r) || id >= kCount) { ++dropped_; return; }
+            if (!valid_reason(r) || r == static_cast<uint8_t>(Reason::TickModeMismatch) || id >= kCount) { ++dropped_; return; }
             bad_id_ = static_cast<Id>(id);
             fail(State::Failed, static_cast<Reason>(r), from, false);
             break;
@@ -370,7 +418,8 @@ public:
             if (payload != 5) { ++dropped_; return; }
             const uint8_t r = static_cast<uint8_t>(c.get(1));
             const uint32_t ep = static_cast<uint32_t>(c.get(4));
-            if (!valid_reason(r) || ep != peers_caps_[from].epoch) { ++dropped_; return; }   // not this join: ignore
+            if (!valid_reason(r) || r == static_cast<uint8_t>(Reason::TickModeMismatch) ||
+                ep != peers_caps_[from].epoch) { ++dropped_; return; }   // not this join: ignore
             if (handover_ && (static_cast<Reason>(r) == Reason::HostLost || static_cast<Reason>(r) == Reason::PeerLost)) { ++dropped_; return; }   // the rollback session owns liveness
             fail(State::Failed, static_cast<Reason>(r), from, false);
             break;
@@ -382,10 +431,12 @@ public:
     State state() const { return state_; }
     // The reason the session ended; RestoreFailed when it ended without one but the local settings could not be confirmed afterwards.
     Reason reason() const { return reason_ != Reason::None ? reason_ : (terminal(state_) && restore_failed_) ? Reason::RestoreFailed : Reason::None; }
+    std::string reason_text() const { return tick_difference_.text(reason()); }
     // The reader did not show the local values after a layer was removed. STICKY BY DESIGN: it stays set across begin()/join() until the
     // process ends, because the process state is then unknown and the only honest advice is "restart the game".
     bool restore_failed() const { return restore_failed_; }
     uint8_t bad_peer() const { return bad_peer_; }
+    uint8_t host_slot() const { return slot_; }
     Id bad_id() const { return bad_id_; }
     uint32_t revision() const { return revision_; }
     uint8_t acks() const { return acks_; }
@@ -395,15 +446,40 @@ public:
     const Manifest& manifest() const { return manifest_; }
     Channel channel() const { return cfg_.channel; }
     size_t pending_repeats() const { return rs_.pending(); }
+    bool settings_refusal_pending() const
+    {
+        return (reason_ == Reason::TickModeMismatch || reason_ == Reason::SchemaMismatch) && rs_.pending() != 0;
+    }
+    // The caller keeps the old transport alive and polls it between attempts, including after the last send.
+    template<class Poll> void finish_settings_refusal(Poll poll)
+    {
+        while (settings_refusal_pending()) {
+            rs_.repeat_cancels(tx_);
+            poll();
+        }
+    }
 private:
     static uint8_t first_missing(uint8_t mask) { for (uint8_t p = 0; p < kMaxRoster; ++p) if (mask & (1u << p)) return p; return 0; }
+    bool check_tick_modes(uint8_t peer, const Caps& caps)
+    {
+        for (size_t i = 0; i < kTickModeCount; ++i) {
+            const auto mode = static_cast<TickMode>(i);
+            if (caps_.tick_modes[mode] == caps.tick_modes[mode]) continue;
+            tick_difference_ = { mode, peer, caps_.tick_modes[mode], caps.tick_modes[mode] };
+            peers_caps_[peer] = caps;   // a rejoin needs its new epoch in the refusal
+            fail(State::Failed, Reason::TickModeMismatch, peer);
+            return false;
+        }
+        return true;
+    }
     void release() { if (!local_.clear_owned(this)) restore_failed_ = true; }
     void fail(State s, Reason r, uint8_t culprit, bool tell_culprit = true)
     {
         rs_.drop(Msg::Propose); rs_.drop(Msg::Start);
+        if (r == Reason::TickModeMismatch || r == Reason::SchemaMismatch) rs_.drop(Msg::Cancel);
         for (uint8_t p = 0; p < kMaxRoster; ++p)
             if ((roster_ & (1u << p)) && p != slot_ && (tell_culprit || p != culprit))
-                rs_.send(tx_, p, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, peers_caps_[p].epoch), now_, cfg_);
+                rs_.send(tx_, p, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, peers_caps_[p].epoch, tick_difference_), now_, cfg_);
         release();
         state_ = s; reason_ = r; bad_peer_ = culprit;
     }
@@ -419,10 +495,18 @@ private:
     std::array<std::vector<uint32_t>, kMaxRoster> seen_epochs_;   // epochs already bound to a peer in this session (bounded)
     std::vector<uint8_t> propose_bytes_;
     Id bad_id_ = Id::Rollback;
+    detail::TickModeDifference tick_difference_;
     std::array<Caps, kMaxRoster> peers_caps_{};
     Manifest manifest_; Values last_values_{}; Digest digest_{}, applied_expect_{};
     detail::Resender rs_;
 };
+
+// Keep driving a terminal Host while the ended match owns the link. Host::tick in a terminal state sends repeats only.
+inline bool pump_ended_match(bool ended, Host* host, uint64_t now)
+{
+    if (ended && host && terminal(host->state()) && host->pending_repeats()) host->tick(now);
+    return ended;
+}
 
 class Client {
 public:
@@ -438,7 +522,7 @@ public:
         if (!session || host_peer >= kMaxRoster || host_peer == slot_ || slot_ >= kMaxRoster) return Reason::Malformed;
         release();
         rs_.drop(Msg::Hello); rs_.drop(Msg::Ack); rs_.drop(Msg::Reject); rs_.drop(Msg::Cancel);
-        session_ = session; host_ = host_peer; revision_ = 0; reason_ = Reason::None; now_ = now;
+        session_ = session; host_ = host_peer; revision_ = 0; reason_ = Reason::None; now_ = now; tick_difference_ = {};
         state_ = State::Open; last_heard_ = now; wait_since_ = now; next_ka_ = now + cfg_.keepalive_ms; handover_ = false; host_state_ = State::Idle;
         epoch_ = detail::next_epoch() ^ (cfg_.epoch_salt << 8); if (!epoch_) epoch_ = 1;
         Caps c = caps_; c.debug_active = c.debug_active || local_.debug_switch() != nullptr; c.epoch = epoch_;
@@ -495,13 +579,15 @@ public:
     void on_message(uint8_t from, const uint8_t* d, size_t n, uint64_t now)
     {
         now = now_ = (now > now_ ? now : now_);   // time is monotonic inside the object: an older `now` never makes `now - last_heard` wrap
-        if (state_ == State::Idle || terminal(state_)) { ++dropped_; return; }
         if (from != host_) { ++dropped_; return; }
         Header h;
         const Reason hr = decode_header(d, n, &h);
         if (hr == Reason::Malformed) { ++dropped_; return; }
-        if (hr == Reason::SchemaMismatch) { reject(h.revision, Reason::SchemaMismatch, Id::Rollback); return; }
         if (h.session != session_) { ++dropped_; return; }
+        const bool duplicate_refusal = terminal(state_) && reason_ == Reason::TickModeMismatch &&
+                                       hr == Reason::None && h.type == Msg::Cancel && h.revision == revision_;
+        if (state_ == State::Idle || (terminal(state_) && !duplicate_refusal)) { ++dropped_; return; }
+        if (hr == Reason::SchemaMismatch) { reject(h.revision, Reason::SchemaMismatch, Id::Rollback); return; }
         wire::Cur c{ d + kHeaderSize, n - kHeaderSize };
         const size_t payload = n - kHeaderSize;
         switch (h.type) {
@@ -528,13 +614,28 @@ public:
             break;
         }
         case Msg::Cancel: {
-            if (payload != 5) { ++dropped_; return; }
             const uint8_t r = static_cast<uint8_t>(c.get(1));
             const uint32_t ep = static_cast<uint32_t>(c.get(4));
+            detail::TickModeDifference diff;
+            if (r == static_cast<uint8_t>(Reason::TickModeMismatch)) {
+                diff.mode = static_cast<TickMode>(c.get(1));
+                diff.slot = static_cast<uint8_t>(c.get(1));
+                const int width = tick_mode_bytes(diff.mode);
+                diff.host = c.get(width); diff.peer = c.get(width);
+                if (!diff.valid() || diff.slot == host_) { ++dropped_; return; }
+            }
             // Only a Cancel for this join and not older than the revision already applied ends it: a late repeat of an older Cancel
             // (for example RosterChanged before a quick leave and rejoin) must not split a match.
-            if (!valid_reason(r) || ep != epoch_ || h.revision < revision_) { ++dropped_; return; }
+            if (!c.done() || !valid_reason(r) || ep != epoch_ || h.revision < revision_) { ++dropped_; return; }
             if (handover_ && (static_cast<Reason>(r) == Reason::HostLost || static_cast<Reason>(r) == Reason::PeerLost)) { ++dropped_; return; }   // the rollback session owns liveness
+            if (diff.valid()) {
+                std::vector<uint8_t> receipt; put_header(receipt, Msg::CancelReceipt, session_, h.revision);
+                wire::put(receipt, epoch_, 4);
+                tx_.send(host_, receipt.data(), receipt.size());
+                if (duplicate_refusal) return;
+                revision_ = h.revision;
+            } else if (duplicate_refusal) { ++dropped_; return; }
+            tick_difference_ = diff;
             end(State::Cancelled, static_cast<Reason>(r));
             break;
         }
@@ -544,6 +645,7 @@ public:
 
     State state() const { return state_; }
     Reason reason() const { return reason_ != Reason::None ? reason_ : (terminal(state_) && restore_failed_) ? Reason::RestoreFailed : Reason::None; }
+    std::string reason_text() const { return tick_difference_.text(reason()); }
     bool restore_failed() const { return restore_failed_; }   // sticky by design, see Host::restore_failed
     uint32_t epoch() const { return epoch_; }
     Id bad_id() const { return bad_id_; }
@@ -620,6 +722,7 @@ private:
     uint32_t epoch_ = 0;
     bool restore_failed_ = false;
     Id bad_id_ = Id::Rollback;
+    detail::TickModeDifference tick_difference_;
     Manifest manifest_; Digest digest_{}, applied_{};
     detail::Resender rs_;
 };

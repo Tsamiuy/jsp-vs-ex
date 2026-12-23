@@ -2,6 +2,7 @@
 // No game, no GPU. installer/tools/session_manifest_test.sh builds and runs it.
 #include "../port/jsp/jsp_session_handshake.h"
 #include "../port/jsp/jsp_mods_glue.h"   // the mod-set fold into Caps::build (jmods::net_build)
+#include "../port/jsp/jsp_snapshot_sync.h"
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -130,6 +131,20 @@ int main(int argc, char** argv)
     { Id id; CHECK(!values_valid([] { Values v = defaults(); v.v[(size_t)Id::KoTarget] = 6; return v; }(), &id) && id == Id::KoTarget); }
     { Id id; CHECK(!values_valid([] { Values v = defaults(); v.v[(size_t)Id::TrainInfStamina] = 1; return v; }(), &id) && id == Id::TrainInfStamina); }
 
+    // The exclusion digest describes what can actually be saved and restored.
+    CHECK(snapshot_exclusion_fingerprint(nullptr, false) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x50000000+0x1000", true) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x30000000+0x1000", false) == 0);
+    CHECK(snapshot_exclusion_fingerprint("0x30000000+0x1000", true) != 0);
+    CHECK(snapshot_exclusion_fingerprint("0xd1000000+0x1000,0xdf000000+0x1000", false) != 0);
+    CHECK(snapshot_exclusion_fingerprint("0xf000+0x2000", false) == snapshot_exclusion_fingerprint("0x10000+0x1000", false));
+    const uint64_t full_page = snapshot_exclusion_fingerprint("0x10000+0x1000", false);
+    CHECK(full_page != 0);
+    CHECK(full_page == snapshot_exclusion_fingerprint("0x50000000+0x1000,0x10000+0x1000", false));
+    CHECK(full_page != snapshot_exclusion_fingerprint("0x10000+0x800,0x10800+0x800", false));   // same bytes, different removed pages
+    CHECK(snapshot_exclusion_fingerprint("0x10400+0x800", false) == snapshot_exclusion_fingerprint("0x10800+0x400,0x10400+0x400", false));
+    CHECK(snapshot_exclusion_fingerprint("0xffff000+0x2000", false) == snapshot_exclusion_fingerprint("0xffff000+0x1000,0x10000000+0x1000", false));
+
     // --- manifest ---
     Manifest m; m.session = 77; m.revision = 1; m.host = 0; m.roster = 0x07; m.seed = 0xdeadbeef; m.values = rb_values();
     const auto mb = encode_manifest(m);
@@ -143,15 +158,29 @@ int main(int argc, char** argv)
         for (size_t cut = 0; cut < b.size(); ++cut) CHECK(decode_manifest(b.data(), cut, &o) != Reason::None);   // every truncation
         b = mb; b.push_back(0); CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::Malformed);               // trailing byte
         b = mb; b[0] = 'X'; CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::Malformed);
-        b = mb; b[4] = 3; CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::SchemaMismatch);
+        b = mb; b[4] ^= 1; CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::SchemaMismatch);
         b = mb; b[28] = (uint8_t)(kCount + 1); CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::Malformed);   // unknown/extra field count
         b = mb; b[29] = 1; CHECK(decode_manifest(b.data(), b.size(), &o) == Reason::Malformed);                      // field out of order
         Manifest bad = m; bad.roster = 0x06; CHECK(decode_manifest(encode_manifest(bad).data(), encode_manifest(bad).size(), &o) == Reason::Malformed);   // host not in roster
         bad = m; bad.session = 0; CHECK(decode_manifest(encode_manifest(bad).data(), encode_manifest(bad).size(), &o) == Reason::Malformed);
         std::vector<uint8_t> big(kMaxMessage + 1, 0); CHECK(decode_manifest(big.data(), big.size(), &o) == Reason::Malformed);
     }
-    { uint8_t slot; Caps c, o; c.build = 5; c.rollback = false; auto h = encode_hello(9, 2, c); CHECK(h.size() <= kMaxMessage);
-      CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::None && slot == 2 && o.build == 5 && !o.rollback && o.hi == c.hi);
+    { uint8_t slot; Caps c, o; c.build = 5; c.rollback = false;
+      c.tick_modes[TickMode::SnapshotExclude] = UINT64_C(0x123456789ABCDEF0);
+      c.tick_modes[TickMode::HashStart] = 500;
+      c.tick_modes[TickMode::SnapshotSite] = 1;
+      c.tick_modes[TickMode::SnapshotSiteMs] = 1000;
+      c.tick_modes[TickMode::SnapshotQuiesceFibers] = 0;
+      auto h = encode_hello(9, 2, c); CHECK(h.size() <= kMaxMessage);
+      CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::None && slot == 2 && o.build == 5 && !o.rollback && o.hi == c.hi &&
+            o.tick_modes.values == c.tick_modes.values);
+      auto truncated = h; truncated.pop_back();
+      CHECK(decode_hello(truncated.data(), truncated.size(), &slot, &o) == Reason::Malformed);
+      truncated[5] = 7;
+      Header header;
+      CHECK(decode_header(truncated.data(), truncated.size(), &header) == Reason::SchemaMismatch);
+      auto invalid = h; invalid[kHeaderSize + 10 + 12 * kCount + static_cast<size_t>(TickMode::CriPerTick)] = 5;
+      CHECK(decode_hello(invalid.data(), invalid.size(), &slot, &o) == Reason::Malformed);
       h.push_back(1); CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::Malformed); }
 
     // --- effective-value path ---
@@ -218,9 +247,9 @@ int main(int argc, char** argv)
         Room r(0x07); r.make_host(); Caps old = r.caps; old.rollback = false; r.make_client(1, old); r.make_client(2, r.caps);
         r.p[0].host->begin(77, 0x07, 1, 0);
         // client 1 says it supports rollback in its Hello (a lie) but refuses the manifest because its own Caps say no: use a hello from a good caps
-        Caps liar = old; liar.rollback = true; auto h = encode_hello(77, 1, liar);
-        r.p[0].host->on_message(1, h.data(), h.size(), 0);
         r.p[1].cl->join(77, 0, 0); r.p[2].cl->join(77, 0, 0);
+        Caps liar = old; liar.rollback = true; liar.epoch = r.p[1].cl->epoch(); auto h = encode_hello(77, 1, liar);
+        r.p[0].host->on_message(1, h.data(), h.size(), 0);
         // the real client-1 hello is replaced by the liar's: drop the queued honest one
         auto& q = r.p[1].net.q; q.clear();
         r.pump();
@@ -323,6 +352,12 @@ int main(int argc, char** argv)
     }
     {   // schema mismatch from a future/older peer, at host and client
         Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].host->begin(77, 0x03, 1, 0);
+        const auto zero_epoch = encode_hello(77, 1, r.caps);
+        r.p[0].host->on_message(1, zero_epoch.data(), zero_epoch.size(), 0);
+        CHECK(r.p[0].host->hellos() == 0);
+        std::vector<uint8_t> stale; put_header(stale, Msg::Hello, 76, 0); stale[5] = 2;
+        r.p[0].host->on_message(1, stale.data(), stale.size(), 0);
+        CHECK(r.p[0].host->state() == State::Open);
         std::vector<uint8_t> b; put_header(b, Msg::Hello, 77, 0); b[5] = 9;
         r.p[0].host->on_message(1, b.data(), b.size(), 0);
         CHECK(r.p[0].host->state() == State::Failed && r.p[0].host->reason() == Reason::SchemaMismatch);
@@ -342,6 +377,44 @@ int main(int argc, char** argv)
             CHECK(r.p[1].cl->state() == State::Failed && r.p[1].cl->reason() == want && !r.p[1].cl->applied());
             CHECK(r.p[0].host->state() == State::Failed && r.p[0].host->reason() == want && all_clean(r));
         }
+    }
+    {   // FIX (field report): the cheat refusal names the option and the PC on both sides
+        CHECK(cheat_text(Where::Here, Id::UnlockAll) == "This PC has Unlock everything on. Turn it off in the launcher to play online.");   // release review L7
+        CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("The other player's PC has the Training infinite stamina option on") == 0);
+        CHECK(cheat_text(Where::Host, Id::Rollback) == "The host's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Here, Id::Rollback) == "This PC has a cheat or training option on. Turn it off in the launcher to play online.");
+        CHECK(cheat_text(Where::Here, Id::TrainNormalGain).find("This PC has the Training normal gauge gain option on.") == 0);
+        // FIX (review M2): a host Cancel in a room of 3-4 players blames no one; the host names the player
+        CHECK(cheat_text(Where::Room, Id::Rollback) == "A player's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Other, Id::UnlockAll, 3) == "Player 3's PC has Unlock everything on. It must be off to play online.");
+        CHECK(cheat_where_client(true, 2) == Where::Host && cheat_where_client(true, 3) == Where::Room && cheat_where_client(true, 4) == Where::Room);
+        CHECK(cheat_where_client(false, 2) == Where::Here && cheat_where_client(false, 4) == Where::Here);
+        CHECK(cheat_where_host(0, 0) == Where::Here && cheat_where_host(2, 0) == Where::Other);
+        {   // FIX (review L4): every text fits the message line (at most 110 characters) and names no field
+            size_t longest = 0;
+            for (Where w : { Where::Here, Where::Host, Where::Other, Where::Room })
+                for (Id id : { Id::UnlockAll, Id::TrainInfStamina, Id::TrainNormalGain, Id::Rollback })
+                    for (int pl = 0; pl <= 4; ++pl) {
+                        const std::string t = cheat_text(w, id, pl);
+                        longest = std::max(longest, t.size());
+                        CHECK(t.size() <= 110 && t.find("field") == std::string::npos && t.find("JSP_") == std::string::npos && t.find("is on on") == std::string::npos);
+                    }
+            std::printf("  cheat texts: the longest is %zu characters\n", longest);
+        }
+        CHECK(cheat_label(Id::TrainNormalGain) && !cheat_label(Id::Rollback) && !cheat_label(Id::KoTarget));
+        // the host has Unlock everything on (the field case): its own propose is refused naming the field, its slot is the culprit,
+        // and after its Cancel the client ends Cancelled (its "host's PC" wording), not Failed
+        Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r.p[0].host->begin(77, 3, 1, 0); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), 0) == Reason::CheatActive);
+        CHECK(r.p[0].host->bad_id() == Id::UnlockAll && r.p[0].host->bad_peer() == r.p[0].host->host_slot());
+        r.p[0].host->cancel(Reason::CheatActive); r.pump();
+        CHECK(r.p[1].cl->state() == State::Cancelled && r.p[1].cl->reason() == Reason::CheatActive && !r.p[1].cl->applied());
+        // the client has it on: its own end is Failed with the field, the host's culprit is the client
+        Room r2(0x03); r2.make_host(); r2.make_client(1, r2.caps); r2.p[1].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r2.p[0].host->begin(77, 3, 1, 0); r2.join_all(); r2.p[0].host->propose(rb_values(), 0); r2.pump();
+        CHECK(r2.p[1].cl->state() == State::Failed && r2.p[1].cl->bad_id() == Id::UnlockAll);
+        CHECK(r2.p[0].host->reason() == Reason::CheatActive && r2.p[0].host->bad_id() == Id::UnlockAll && r2.p[0].host->bad_peer() != r2.p[0].host->host_slot());
     }
     {   // read-back mismatch (the real reader did not take the value)
         Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[1].rd.lie_id = (int)Id::InputDelay;
@@ -647,6 +720,141 @@ int main(int argc, char** argv)
         CHECK(q.p[0].host->state() == State::Started && q.p[0].ev.active());               // mid-match Hello never ends the match
         std::unique_ptr<Room> h3; Room& w = *happy(0x03, h3); Caps dbg = w.caps; dbg.epoch = w.p[1].cl->epoch(); dbg.debug_active = true; h = encode_hello(77, 1, dbg); w.p[0].host->on_message(1, h.data(), h.size(), 0);
         CHECK(w.p[0].host->state() == State::Failed && w.p[0].host->reason() == Reason::DebugSwitch);
+    }
+    {   // An active fiber override changes the gate. The same override is inert when quiesce is diagnostic-only.
+        CHECK(jsy::blocks_away_fibers(true, nullptr) && jsy::blocks_away_fibers(true, ""));
+        CHECK(jsy::blocks_away_fibers(true, "1") && !jsy::blocks_away_fibers(true, "0"));
+        CHECK(!jsy::blocks_away_fibers(false, nullptr) && !jsy::blocks_away_fibers(false, "0"));
+        for (const bool enforced : {false, true}) {
+            Room r(0x03);
+            r.caps.tick_modes[TickMode::SnapshotQuiesceFibers] = jsy::blocks_away_fibers(enforced, nullptr);
+            Caps client = r.caps;
+            client.tick_modes[TickMode::SnapshotQuiesceFibers] = jsy::blocks_away_fibers(enforced, "0");
+            r.make_host(); r.make_client(1, client);
+            r.p[0].host->begin(77, 3, 1, 0); r.join_all();
+            const Reason reason = r.p[0].host->propose(rb_values(), 0);
+            r.pump();
+            if (enforced) {
+                CHECK(reason == Reason::TickModeMismatch && all_clean(r));
+                const std::string text = "JSP_SNAPSHOT_QUIESCE_FIBERS differs (host 1, peer slot 1 = 0)";
+                CHECK(r.p[0].host->reason_text() == text);
+                CHECK(r.p[1].cl->state() == State::Cancelled && r.p[1].cl->reason_text() == text);
+            } else {
+                CHECK(reason == Reason::None && r.p[0].host->start(0) == Reason::None);
+                r.pump();
+                CHECK(r.p[1].cl->state() == State::Started);
+            }
+        }
+    }
+    {   // A new join with a different mode invalidates an already acknowledged proposal, including in a mesh.
+        std::unique_ptr<Room> hold; Room& r = *happy(0x07, hold);
+        Caps changed = r.caps; changed.tick_modes[TickMode::GuestClock] = 0;
+        r.make_client(2, changed); r.p[2].cl->join(77, 0, 5); r.pump();
+        CHECK(r.p[0].host->reason() == Reason::TickModeMismatch && r.p[0].host->bad_peer() == 2);
+        CHECK(r.p[0].host->start(1) == Reason::NotReady && all_clean(r));
+        const std::string reason = "JSP_NET_GUEST_CLOCK differs (host 1, peer slot 2 = 0)";
+        CHECK(r.p[0].host->reason_text() == reason);
+        for (int i : {1, 2})
+            CHECK(r.p[i].cl->state() == State::Cancelled && r.p[i].cl->reason_text() == reason);
+    }
+    {   // The game pump reports refusal immediately; after the first Cancel is lost, its ended-match path must deliver the retry.
+        Room r(0x03); r.make_host();
+        Caps changed = r.caps; changed.tick_modes[TickMode::CriPerTick] = 2;
+        r.make_client(1, changed);
+        auto& host = *r.p[0].host;
+        auto& client = *r.p[1].cl;
+        CHECK(host.begin(77, r.roster, 1, 0) == Reason::None);
+        r.join_all();
+        r.p[0].net.drop_once = (int)Msg::Cancel;
+        CHECK(!pump_ended_match(false, &host, 0));
+        CHECK(host.propose(rb_values(), 0) == Reason::TickModeMismatch);
+        r.pump();
+        CHECK(r.p[0].net.drop_once == -1 && client.state() == State::Open && all_clean(r));
+        host.end_match();   // the main thread handles pump_fail before the next network tick
+        CHECK(host.settings_refusal_pending());
+        CHECK(pump_ended_match(true, &host, 999) && r.p[0].net.q.empty());
+        CHECK(pump_ended_match(true, &host, 1000) && r.p[0].net.q.size() == 1);
+        r.p[1].net.drop_once = (int)Msg::CancelReceipt;
+        r.now = 1000; r.pump();
+        CHECK(client.state() == State::Cancelled && client.reason() == Reason::TickModeMismatch);
+        CHECK(client.reason_text() == "JSP_NET_CRI_PER_TICK differs (host 1, peer slot 1 = 2)");
+        CHECK(r.p[1].net.drop_once == -1 && host.settings_refusal_pending());
+        CHECK(pump_ended_match(true, &host, 2000) && r.p[0].net.q.size() == 1);
+        r.now = 2000; r.pump();   // a terminal client receipts a repeated refusal after its first receipt was lost
+        CHECK(!host.settings_refusal_pending() && pump_ended_match(true, &host, 10000) && r.p[0].net.q.empty());
+        CHECK(host.start(0) == Reason::NotReady && all_clean(r));
+    }
+    {   // Close before the first scheduled retry. Lose both the original Cancel and the first close retry.
+        Room r(0x07); r.make_host(); r.make_client(1, r.caps);
+        Caps changed = r.caps; changed.tick_modes[TickMode::CriPerTick] = 2;
+        r.make_client(2, changed);
+        auto& host = *r.p[0].host;
+        CHECK(host.begin(77, r.roster, 1, 0) == Reason::None);
+        r.join_all();
+        r.p[0].net.drop_type = (int)Msg::Cancel;
+        CHECK(host.propose(rb_values(), 0) == Reason::TickModeMismatch && host.settings_refusal_pending());
+        CHECK(r.p[0].net.q.empty());
+        r.p[2].net.hold = (int)Msg::CancelReceipt;
+        unsigned polls = 0;
+        host.finish_settings_refusal([&] {
+            r.now += 100;
+            if (++polls == 1) {
+                CHECK(r.p[0].net.q.empty());
+                r.p[0].net.drop_type = -1;
+            } else {
+                CHECK(r.p[0].net.q.size() == (polls == 2 ? 2u : 1u));
+                if (polls == 3) CHECK(!r.p[0].net.q.empty() && r.p[0].net.q.front().to == 2);
+            }
+            r.pump();
+            if (polls == 2) {
+                CHECK(host.pending_repeats() == 1 && !r.p[2].net.held.empty());
+                if (r.p[2].net.held.size() == kHeaderSize + 4) {
+                    auto receipt = r.p[2].net.held;
+                    receipt[kHeaderSize] ^= 1;   // another join epoch
+                    host.on_message(2, receipt.data(), receipt.size(), r.now);
+                    receipt = r.p[2].net.held;
+                    receipt[kHeaderSize - 4] ^= 1;   // another manifest revision
+                    host.on_message(2, receipt.data(), receipt.size(), r.now);
+                    CHECK(host.pending_repeats() == 1);
+                } else CHECK(false);
+            }
+        });
+        CHECK(polls == 3 && !host.settings_refusal_pending() && r.p[0].net.q.empty());
+        r.make_host();
+        CHECK(r.p[0].host->begin(78, r.roster, 1, r.now) == Reason::None);
+        r.tick(10000);
+        for (int i : {1, 2})
+            CHECK(r.p[i].cl->state() == State::Cancelled &&
+                  r.p[i].cl->reason_text() == "JSP_NET_CRI_PER_TICK differs (host 1, peer slot 2 = 2)");
+    }
+    for (uint32_t retries : {0u, 2u}) {   // The close path also terminates when the link delivers nothing.
+        Config cfg; cfg.retries = retries;
+        Room r(0x03); r.make_host(cfg);
+        Caps changed = r.caps; changed.tick_modes[TickMode::CriPerTick] = 2;
+        r.make_client(1, changed);
+        auto& host = *r.p[0].host;
+        CHECK(host.begin(77, r.roster, 1, 0) == Reason::None);
+        r.join_all();
+        r.p[0].net.drop_type = (int)Msg::Cancel;
+        CHECK(host.propose(rb_values(), 0) == Reason::TickModeMismatch);
+        unsigned polls = 0;
+        host.finish_settings_refusal([&] { ++polls; r.pump(); });
+        CHECK(polls == retries && !host.settings_refusal_pending());
+        CHECK(r.p[1].cl->state() == State::Open && all_clean(r));
+    }
+    for (Reason reason : {Reason::HostCancelled, Reason::SessionFailed, Reason::Timeout}) {
+        Config cfg; cfg.liveness_ms = 2 * cfg.hello_timeout_ms;
+        Room r(0x07); r.make_host(cfg); r.make_client(1, r.caps);
+        auto& host = *r.p[0].host;
+        CHECK(host.begin(77, r.roster, 1, 0) == Reason::None);
+        r.join_all();
+        if (reason == Reason::Timeout) host.tick(cfg.hello_timeout_ms);
+        else host.cancel(reason);
+        CHECK(host.reason() == reason && host.pending_repeats() > 0 && !host.settings_refusal_pending());
+        r.p[0].net.q.clear();
+        unsigned polls = 0;
+        host.finish_settings_refusal([&] { ++polls; });
+        CHECK(polls == 0 && r.p[0].net.q.empty());   // ordinary rematches and closes are free to replace the Host immediately
     }
     // m6: a roster change with a new member re-proposes once the new member said hello
     {

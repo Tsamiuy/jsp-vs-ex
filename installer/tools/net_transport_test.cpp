@@ -2,6 +2,8 @@
 // epochs (restarted peer, stale packets), rendezvous validation (stray datagrams), bounded queues, heartbeat thread, roster masks.
 // Packet admission uses an in-memory adapter. The rest uses real localhost UDP. Build and run: installer/tools/net_session_test.sh.
 #include "jsp_net_session.h"
+#include "jsp_net_m2_link.h"
+#include "jsp_session_handshake.h"
 
 #include "backend.h"
 #include "zpp/zpp_bits.h"
@@ -24,23 +26,26 @@ template <class F> static bool until(int ms, UdpMux* a, UdpMux* b, F done) { (vo
 // A local adapter fixture with no socket. Read the receiver's magic from its normal sync request
 // so each injected message tests sender admission even when its session magic matches.
 static uint16_t sync_magic;
+static unsigned sync_responses;
 static GekkoNetAdapter capture_sync{
     [](GekkoNetAddress*, const char* data, int size) {
         std::vector<uint8_t> bytes(data, data + size);
         Gekko::NetPacket packet{};
         zpp::bits::in in(bytes);
-        if (success(in(packet.header, packet.body)) && packet.header.type == Gekko::SyncRequest)
+        if (!success(in(packet.header, packet.body))) return;
+        if (packet.header.type == Gekko::SyncRequest)
             sync_magic = std::get<Gekko::SyncMsg>(packet.body).rng_data;
+        if (packet.header.type == Gekko::SyncResponse) ++sync_responses;
     },
     nullptr,
     [](void*) {}  // Injected results refer to stack objects alive until HandleData returns.
 };
 
-static void deliver(Gekko::MessageSystem& receiver, uint8_t from, Gekko::PacketType type, const Gekko::MsgBody& body)
+static void deliver(Gekko::MessageSystem& receiver, uint8_t from, Gekko::PacketType type, const Gekko::MsgBody& body, bool sync_request = false)
 {
     std::vector<uint8_t> bytes;
     zpp::bits::out out(bytes);
-    const Gekko::MsgHeader header{type, sync_magic};
+    const Gekko::MsgHeader header{type, sync_request ? uint16_t{0} : sync_magic};
     const bool encoded = success(out(header, body));
     CHECK(encoded);
     if (!encoded) return;
@@ -65,6 +70,26 @@ static void add_remote(Gekko::MessageSystem& receiver, int handle, uint8_t endpo
 
 namespace jspnet {
 struct NetSessionTest {
+    static void settings_drain()
+    {
+        const int failures_before = g_fail;
+        UdpMux mux;
+        M2LinkT<jpsm::Transport> link(mux);
+        const Endpoint admitted{0, 1};
+        link.set_peer(1, admitted);
+        auto& queue = mux.q_[kTagSettings];
+        queue.push_back({admitted, {1}, 0});
+
+        size_t calls = 0;
+        const size_t drained = link.drain([&](uint8_t, const uint8_t*, size_t, uint64_t) {
+            // Replenish as a concurrent mux pump could. Stop after the expected batch to keep the baseline finite.
+            if (++calls <= UdpMux::kMaxQueued) queue.push_back({admitted, {1}, 0});
+        });
+        CHECK(drained == UdpMux::kMaxQueued && queue.size() == 1);
+        CHECK(link.drain([](uint8_t, const uint8_t*, size_t, uint64_t) {}) == 1);
+        std::printf("%s settings drain budget\n", g_fail == failures_before ? "ok" : "FAIL");
+    }
+
     static void receive_adapter(const SessionPlan& plan, const Endpoint& admitted,
                                 const Endpoint& other_ip, const Endpoint& other_port)
     {
@@ -186,6 +211,20 @@ static void packet_admission()
         CHECK(inputs.size() == 2 && inputs.front()[0] == 41 && inputs.back()[0] == 42);
         const auto& claims = player.remotes[0]->peer_claims;
         CHECK(claims.count(2) && claims.at(2) == 1);
+
+        const Gekko::SyncMsg sync{123};
+        const auto magic = player.remotes[1]->session_magic;
+        sync_responses = 0;
+        deliver(player, other_peer, Gekko::SyncRequest, sync, true);
+        for (int i = 0; i < 6; ++i)
+            deliver(player, other_peer, Gekko::SyncResponse, sync);
+        CHECK(player.remotes[1]->GetStatus() == Gekko::Disconnected);
+        CHECK(player.remotes[1]->sync_num == 0 && player.remotes[1]->session_magic == magic);
+        player.SendPendingOutput(&capture_sync);
+        CHECK(sync_responses == 0);
+        deliver(player, host, Gekko::SyncResponse, sync);
+        player.SendPendingOutput(&capture_sync);
+        CHECK(sync_responses == 1);
     }
     std::printf("%s packet admission (%d checks, %d failed)\n", g_fail ? "FAIL" : "ok", g_n, g_fail);
 }
@@ -193,6 +232,7 @@ static void packet_admission()
 int main(int argc, char** argv)
 {
     packet_admission();
+    NetSessionTest::settings_drain();
     if (argc == 2 && std::strcmp(argv[1], "--admission-only") == 0) return g_fail ? 1 : 0;
 
     // ---- Endpoint: 6-byte wire form, independent of padding ----

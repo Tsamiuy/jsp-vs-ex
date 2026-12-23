@@ -266,6 +266,11 @@ inline Verdict judge(const View& v, const View* saved, const Cfg& c)
 
 enum class Mode { Off = 0, Log = 1, Wait = 2 };   // JSP_SNAPSHOT_SYNC: 0 no census, 1 census in the log only (default), 2 wait for idle
 
+inline bool blocks_away_fibers(bool quiesce_enforced, const char* fibers)
+{
+    return quiesce_enforced && !(fibers && fibers[0] == '0');
+}
+
 struct GateResult {
     unsigned unfrozen_waits = 0;   // rollback session: unfrozen 1 ms waits for the RSX to go idle (gate())
     bool ok = true; unsigned tries = 0; unsigned reasons = 0; unsigned first_reasons = 0, first_notes = 0; Verdict verdict; View view;   // first_reasons: the reasons of the first sample (what made the gate retry)

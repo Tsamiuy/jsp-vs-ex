@@ -6,7 +6,10 @@
 
 #include "jsp_session_registry.h"
 #include "jsp_session_digest.h"
+#include "jsp_snapshot_core.h"
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace jpsm {
@@ -19,9 +22,10 @@ enum class Reason : uint8_t {
     WrongSender, OutOfRange, Unsupported, CheatActive, RestartRequired, NoStartupEvidence, ApplyFailed,
     DigestMismatch, Timeout, HostCancelled, PeerLeft, RosterChanged, LocalLeave, PeerRejected, NotReady, DebugSwitch, ReaderError, LayerLost, RestoreFailed, HostLost, PeerLost,
     SessionRefused,  // the rollback session layer refused to start on one side (its own text goes to the log)
-    SessionFailed    // the rollback session failed on one side during the match (snapshot or state error; its own text goes to the log)
+    SessionFailed,   // the rollback session failed on one side during the match (snapshot or state error; its own text goes to the log)
+    TickModeMismatch
 };
-inline constexpr uint8_t kLastReason = static_cast<uint8_t>(Reason::SessionFailed);
+inline constexpr uint8_t kLastReason = static_cast<uint8_t>(Reason::TickModeMismatch);
 inline bool valid_reason(uint8_t r) { return r >= 1 && r <= kLastReason; }
 
 inline const char* explain(Reason r)
@@ -58,9 +62,42 @@ inline const char* explain(Reason r)
     case Reason::SessionFailed: return "the rollback session failed on another player (snapshot or state error, see its log); the match ended";
     case Reason::SessionRefused: return "the rollback session could not start on one player (see its log); the match was cancelled";
     case Reason::ReaderError: return "the game could not apply the settings (reader error)";
+    case Reason::TickModeMismatch: return "rollback tick setting differs";
     }
     return "unknown";
 }
+
+// FIX (field report, "1 vs 1 can't be done"): a cheat refusal says which option and on which PC. The old line ("a cheat or training option
+// is on") named no option, and the client named JSP_ROLLBACK, its default field, because a host's Cancel carries only the reason.
+// Where: Here = this PC's own option (field known), Host = the host's Cancel (field unknown), Other = a client's Reject at the host (field known),
+// Room (FIX review M2) = a host's Cancel in a room of 3-4 players: another client's Reject sends the same Cancel, so the culprit is unknown.
+// FIX (review L4): each text is at most about 110 characters (the message line shrinks a longer one); the field goes to the log line only.
+enum class Where : uint8_t { Here, Host, Other, Room };
+inline const char* cheat_label(Id id)
+{
+    switch (id) {
+    case Id::UnlockAll: return "Unlock everything";
+    case Id::TrainInfStamina: return "the Training infinite stamina option";
+    case Id::TrainNormalGain: return "the Training normal gauge gain option";
+    default: return nullptr;
+    }
+}
+// player: for Other in a room of 3-4 players, the culprit's player number (1-4; 0 = not known or 2 players: "the other player")
+inline std::string cheat_text(Where w, Id id, int player = 0)
+{
+    const char* l = cheat_label(id);
+    std::string what = l ? std::string(l) : std::string("a cheat or training option");
+    switch (w) {
+    case Where::Here: return "This PC has " + what + " on. Turn it off in the launcher to play online.";   // FIX (release review L7): not "is on on"
+    case Where::Other: return (player > 0 ? "Player " + std::to_string(player) + "'s PC has " : std::string("The other player's PC has ")) + what + " on. It must be off to play online.";
+    case Where::Room: return "A player's PC has Unlock everything or a training cheat on. It must be off to play online.";
+    default: return "The host's PC has Unlock everything or a training cheat on. It must be off to play online.";
+    }
+}
+// Which text: at the host, its own refusal (culprit = its slot) or a client's; at a client, its own Reject (Failed) or the host's Cancel, which in
+// a room of more than 2 players may come from another client's Reject.
+inline Where cheat_where_host(uint8_t culprit, uint8_t host_slot) { return culprit == host_slot ? Where::Here : Where::Other; }
+inline Where cheat_where_client(bool cancel, int players) { return !cancel ? Where::Here : players > 2 ? Where::Room : Where::Host; }
 
 struct Manifest {
     uint64_t session = 0;
@@ -84,6 +121,38 @@ struct Cur {
     uint64_t get(int k) { if (i + k > n) { bad = true; return 0; } uint64_t v = 0; for (int j = 0; j < k; ++j) v |= uint64_t(p[i + j]) << (8 * j); i += k; return v; }
     bool done() const { return !bad && i == n; }
 };
+}
+
+inline uint64_t snapshot_exclusion_fingerprint(const char* text, bool ls)
+{
+    std::vector<jss::Range> exclusions;
+    if (!jss::parse_ranges(text, &exclusions) || exclusions.empty()) return 0;
+
+    // Include the whole potential stack region. A page that is uncommitted now can be captured later.
+    std::vector<jss::Range> clipped;
+    jss::visit_capture_windows(ls, jss::kCallbackStackBase, [&](uint32_t lo, uint64_t hi) {
+        for (const auto& range : exclusions) {
+            const uint64_t first = std::max(lo, range.a), last = std::min(hi, jss::end_of(range));
+            if (first < last) clipped.push_back({static_cast<uint32_t>(first), static_cast<uint32_t>(last - first)});
+        }
+    });
+    if (clipped.empty()) return 0;
+
+    std::vector<uint8_t> bytes;
+    const auto encode = [&](const std::vector<jss::Range>& ranges) {
+        wire::put(bytes, ranges.size(), 8);
+        for (const auto& range : ranges) {
+            wire::put(bytes, range.a, 4);
+            wire::put(bytes, range.n, 4);
+        }
+    };
+    // Capture drops pages covered by individual exclusions and preserves the union of all excluded bytes elsewhere.
+    encode(jss::inner_pages(clipped));
+    encode(jss::normalise(std::move(clipped)));
+    const auto digest = sha256(bytes.data(), bytes.size());
+    wire::Cur prefix{digest.data(), digest.size()};
+    const uint64_t fingerprint = prefix.get(8);
+    return fingerprint ? fingerprint : 1;
 }
 
 inline std::vector<uint8_t> encode_manifest(const Manifest& m)
@@ -122,7 +191,7 @@ inline Reason decode_manifest(const uint8_t* d, size_t n, Manifest* out)
     return Reason::None;
 }
 
-enum class Msg : uint8_t { Hello = 1, Propose = 2, Ack = 3, Reject = 4, Start = 5, Cancel = 6, KeepAlive = 7 };
+enum class Msg : uint8_t { Hello = 1, Propose = 2, Ack = 3, Reject = 4, Start = 5, Cancel = 6, KeepAlive = 7, CancelReceipt = 8 };
 
 struct Header { Msg type; uint64_t session; uint32_t revision; };
 inline void put_header(std::vector<uint8_t>& b, Msg t, uint64_t session, uint32_t rev)
@@ -139,7 +208,7 @@ inline Reason decode_header(const uint8_t* d, size_t n, Header* h)
     const uint8_t t = static_cast<uint8_t>(c.get(1));
     const uint16_t schema = static_cast<uint16_t>(c.get(2));
     h->session = c.get(8); h->revision = static_cast<uint32_t>(c.get(4));
-    if (t < 1 || t > 7) return Reason::Malformed;
+    if (t < static_cast<uint8_t>(Msg::Hello) || t > static_cast<uint8_t>(Msg::CancelReceipt)) return Reason::Malformed;
     h->type = static_cast<Msg>(t);
     return schema == kSchema ? Reason::None : Reason::SchemaMismatch;
 }
@@ -149,14 +218,22 @@ inline std::vector<uint8_t> encode_hello(uint64_t session, uint8_t slot, const C
     std::vector<uint8_t> b; put_header(b, Msg::Hello, session, 0);
     wire::put(b, slot, 1); wire::put(b, c.epoch, 4); wire::put(b, c.build, 4); wire::put(b, (c.rollback ? 1 : 0) | (c.debug_active ? 2 : 0), 1);
     for (size_t i = 0; i < kCount; ++i) { wire::put(b, c.lo[i], 4); wire::put(b, c.hi[i], 4); wire::put(b, c.mask[i], 4); }
+    for (size_t i = 0; i < kTickModeCount; ++i) wire::put(b, c.tick_modes.values[i], tick_mode_bytes(static_cast<TickMode>(i)));
     return b;
 }
 inline Reason decode_hello(const uint8_t* d, size_t n, uint8_t* slot, Caps* c)
 {
+    if (n < kHeaderSize) return Reason::Malformed;
     wire::Cur cur{ d + kHeaderSize, n - kHeaderSize };
     *slot = static_cast<uint8_t>(cur.get(1)); c->epoch = static_cast<uint32_t>(cur.get(4)); c->build = static_cast<uint32_t>(cur.get(4));
     const uint64_t rb = cur.get(1);
     for (size_t i = 0; i < kCount; ++i) { c->lo[i] = static_cast<uint32_t>(cur.get(4)); c->hi[i] = static_cast<uint32_t>(cur.get(4)); c->mask[i] = static_cast<uint32_t>(cur.get(4)); }
+    for (size_t i = 0; i < kTickModeCount; ++i) {
+        const auto mode = static_cast<TickMode>(i);
+        const uint64_t value = cur.get(tick_mode_bytes(mode));
+        if (!valid_tick_mode(mode, value)) return Reason::Malformed;
+        c->tick_modes.values[i] = value;
+    }
     if (!cur.done() || rb > 3 || *slot >= kMaxRoster) return Reason::Malformed;
     c->rollback = rb & 1; c->debug_active = (rb & 2) != 0; c->schema = kSchema;
     return Reason::None;

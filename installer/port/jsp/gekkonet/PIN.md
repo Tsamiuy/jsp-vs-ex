@@ -17,6 +17,8 @@ The rollback session library used by the experimental rollback netcode (`jsp_net
   and reports a failed draw as a session-creation failure. It filters packets by the registered endpoints and accepts spectator streams
   from the spectator's host. In two-endpoint sessions, a disconnect claim must come from the actor's endpoint. Rooms with three or more
   playing endpoints can also recover a disconnected actor's inputs from another registered player. The wire format is unchanged. Re-apply it when updating.
+  The fourth, in `backend.cpp`, keeps disconnected actors out of the sync exchange. A new
+  session can sync the actor again. Re-apply it when updating.
   Left out: the asio copy (the port has its own UDP transport and builds with
   `GEKKONET_NO_ASIO`), the examples, the documentation (also zpp_bits' README) and the upstream build files.
 - Built by `installer/port/jsp/CMakeLists.txt` as part of the game exe (`GEKKONET_STATIC`, `GEKKONET_NO_ASIO`, `ws2_32`).
