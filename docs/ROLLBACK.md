@@ -261,6 +261,24 @@ Over re-psn instead of a typed address (with an optional relay): see "Rollback o
 4. During the fight only inputs travel. If no input arrives for over a second the screen shows *Reconnecting... N s*;
    holding F9 for 1.5 s ends the match. If the other PC stays silent past the grace time (5 s by default), the match ends
    with *Opponent disconnected*. A detected desync ends the match too. After any of these the fight continues offline on each PC.
+5. Sound is tied to the game tick, so both PCs' sound library acts on the same ticks. Each tick the mixer is allowed its 6.25
+   blocks and the library's sound server runs at that tick's time. The server's manual asks for 60 runs a second, and one run per
+   30 Hz tick is half of that. The tick's blocks are now mixed
+   in `JSP_NET_CRI_PER_TICK` parts (default 2, 1 to 4; 1 is the old single run) with a server run after each part, at the tick's time
+   minus the rest of the tick, so every PC and every re-run makes the same steps. Both PCs must use the same value: it is compared
+   before the match, and a difference stops the match start with `JSP_NET_CRI_PER_TICK differs (host ..., peer slot ... = ...)`.
+   It only applies while the audio lock and the sound-server lock are both on (they are, unless a test switch turned one off).
+   These waits now end the match for both players instead of being logged and passed over: the lock cannot start (a start now needs the
+   mixer's acknowledgement within the same 250 ms as the previous lock's last block and the notify receivers), the mixer does not finish
+   a part of a tick within 250 ms, the lock refuses a part, the sound server does not come back from a cycle within 250 ms (or does not
+   park within 1.5 s at the start), or the sound library's file threads or SPU jobs are still busy after 500 ms before or after a cycle. The
+   screen shows *Rollback session ended: ...* (or *could not start*), and the other PC is told the reason by a Cancel that repeats every
+   100 ms over the same 5 s as before. Everyday stalls of that size can therefore end a match: an audio device change or re-open, the
+   PC going to sleep, a starved audio thread, a long disk stall, and now a file loader or file thread that is not idle within the limit of up to 3 s. The re-run ticks after a rollback run the same parts and cycles (their
+   cost has not been measured), and the idle check counts a notify queue whose lock is contended as busy. Rollback audio locking is Windows
+   only (as the tick-locked audio always was): other systems' mix thread never acknowledges a lock. Host-tested (the allowance rules, the
+   game-side loop against the patch's header, the stalled sound server and file threads); built and run on no machine yet, not run in a
+   game, not heard, not tried between two PCs.
 
 **Known limits (experimental):**
 
@@ -280,6 +298,141 @@ Over re-psn instead of a typed address (with an optional relay): see "Rollback o
 - When a match ends early (disconnect, desync, F9), the fight continues offline; there is no return to the menu for both.
 - The log grows quickly while a match runs (per-tick lines for checking); a support bundle includes it and the one of the launch before, and its `facts.txt` sums up the `[net]` lines (started or refused, path, synchronized, rollback and desync counts, the last status line of the [status badge](#rollback-status-badge)) before the size cap shortens the log.
 - Rollback over re-psn has run once against a real server, on one home network; it has not been tried across real routers, and the relay has not been used yet (see its section below).
+
+### When a restore cannot be made safe
+
+These guards only exist inside a rollback match (`JSP_ROLLBACK=1`); none of them runs in the offline game. They were written from field
+failures where a rollback went ahead while one of the game's helper threads was in the middle of a job. Their rules are host-tested;
+none has run in a real match from this code yet.
+
+- **A restore that cannot be made safe is refused.** Before a restore the snapshot gate checks that every helper thread is parked where it
+  was at the saved tick (`JSP_SNAPSHOT_SITE`, on in a rollback match). Threads whose name starts with a prefix in `JSP_SNAPSHOT_SITE_SAFE`
+  (default `CRI`, any letter case: the sound library's threads, whose moves came back within the 50 ms in the logs we have) keep the short
+  give-up (`JSP_SNAPSHOT_SITE_MS`, 50). Any other moved thread that is parked at another wait site has finished or changed its job and cannot
+  come back: it is refused at that point. One that is still running is waited for, unfrozen between freezes, for up to
+  `JSP_SNAPSHOT_SITE_REFUSE_MS` (1500 in a rollback match; `0` gives every thread the short give-up as before). The exception is a thread
+  that was **idle** at the save (its save-time wait is the file loader's, the job server's, the job workers' or the video server's idle wait)
+  and is inside a job now: it comes back to that wait when the job ends, so it gets the long wait too, not the early refusal
+  (`JSP_SNAPSHOT_SITE_IDLE=0` removes this). The opposite case (busy at the save, idle now) cannot come back and is still refused at once; the
+  loader barrier below makes the saves see the loader idle, so this case is rare, but it can still end a fight. A desync is
+  possible too if a job the loader started and finished after the save is not undone by the restore. When the restore
+  is refused, no memory is touched (`[snap] site ... REFUSED after N ms`, with the reason), the fight ends with "rollback refused", the
+  snapshot is not marked failed (the next match in the same process can roll back), and the other PC is told by the failure message and
+  re-arms as after any failure. The refuse time is one of the settings both PCs compare before a match: two PCs with different values are
+  refused with the key named, because they would answer the same restore differently; so is `JSP_SNAPSHOT_SITE_IDLE`. `JSP_SNAPSHOT_SITE_SAFE`
+  changes the restore outcome of one PC only and is not compared, so it counts as a test switch: it applies only with
+  `JSP_ROLLBACK_ALLOW_DEBUG=1` (otherwise the default applies and one `[snap] ... ignored` line says so).
+- **A NULL-call loop ends the match at once** (`JSP_NET_NULLCALL_GUARD`, on; `0` turns it off). A guest thread that makes 32 NULL
+  indirect calls (or calls to a target that can never be a function: below `0x10000`, or misaligned outside the mapped data range) between
+  two tick boundaries is looping on a broken object; the toolkit returns from each such call, so it never ends. The snapshot gate gives up
+  on it at once instead of waiting its whole budget, the match ends with one `[net] NULL-call loop` line (printed from whichever path sees
+  it first: the boundary, or the commit or rollback the gate stopped) and the other PC is told. A gate that stopped this way is treated like
+  a refusal, not as a snapshot failure: memory and the ring are untouched, the threads run again, and the next match in the same process
+  starts with a fresh baseline. A bad target is skipped (register 3 untouched, as the toolkit's unresolved path leaves it) so the toolkit's
+  own "stuck calling" exit cannot end the process first. **The guard only ends the match: it does not repair anything, and the cause of the
+  loop (a thread working on a job queue that was rewound under it) is still there.** The register hold below fixes the cause found so far
+  (the sound library's threads); the guard stays as the net under it. The guard keeps the game's own indirect-call hook as its chain and installs itself again at each match start
+  if another hook replaced it (it logs this); a hook that replaced ours must not chain back to ours.
+- **A desync is named on every PC.** A Desync in the same batch of session events as a Disconnected is handled first, and the session is
+  polled once before the abort so every peer receives this PC's checksum while it is still connected and logs the same DESYNC line with
+  both hashes.
+- **Skipped helper-thread register write-backs are logged** per thread (tick, thread, the wait it was in then and now).
+  `JSP_NET_REGS_SKIP_FAIL=1` (off) ends the fight on one.
+- **The helper threads are held while their registers are saved and written back** (`jsp_thread_hold.h`, Windows; on in a rollback
+  match). The sound library's threads run on other host threads while the main thread copies their registers, so a save could read a
+  half-updated set and a write-back could land on a thread that had moved on: that was the cause of the "stuck calling 0x0000000F" loop.
+  Both now run with those threads suspended. A write-back is also skipped when a thread's stack depth (r1) is not the one it had at the
+  save, as well as its wait site (`[net] helper thread registers NOT written back: ... parked at the same call site at another stack depth`). A thread that could not be suspended is counted, its write-back is
+  skipped and logged (`NotHeld`), and the match goes on unless `JSP_NET_REGS_SKIP_FAIL=1`. `JSP_NET_REGS_HOLD=0` (hold off) and
+  `JSP_NET_REGS_RACE_US` (a test delay inside the copy) are test switches: honoured only with `JSP_ROLLBACK_ALLOW_DEBUG=1`.
+- **The file loader is at its idle wait at every tick boundary** (`JSP_NET_LOADER_WAIT`, on in a rollback match; `0` turns it off). The
+  game's loader thread (`sp_file_server_load_thread`) runs its jobs on its own time, so one PC could finish a job a tick before the other,
+  or in the middle of a save. At the top of each boundary, before the session update where a tick is saved or a rollback restored, the
+  game **waits in place** (1 ms sleeps, the session polled) until the loader is back at its idle wait with no job posted **and** the sound
+  library's file threads and SPU jobs are idle, in the same pass (the loader is looked at once more after the file wait). **A tick is never run
+  or saved with any of them busy, and there is never a frame without a tick because of it**: such a frame would flip and move the game's
+  vblank count, and a slow PC would drift from the other. The limit is for the whole boundary, hold included (a loader that is idle for one look and busy again does not restart it), and the file wait inside it is shortened to what is left of it. The wait ends at the limit, then the match ends for both players
+  (`Rollback session ended: the file loader stayed busy for N s (at 0x...)`, the peer told as for an audio failure). The limit is 3 s at most
+  and 1.5 s under the match's grace time (`JSP_NET_GRACE_S`, default 5 s, agreed by both PCs), never below 0.5 s. The peer's disconnect
+  timer is reset by any packet it receives; this PC keeps polling during the wait and its keepalive thread sends the same health packets, so
+  the peer does not time out. The peer predicts up to 8 ticks ahead and then waits; the frame clock's own no-flip failure is 60 s. A closing
+  window, an already failed session or the cancel key (F9 held) stops the wait; events that arrive meanwhile (a disconnect, a desync, a KO)
+  are handled once, right after it. The window itself keeps answering during the wait (its own thread pumps its messages, toolkit patch 7937,
+  on by default); the picture stands still for at most the limit. A slow disk gives a hitch; a hang ends the match, and the end line names
+  where the loader stood (its call site, wait kind and job word). A wait over 250 ms is logged once per match with the longest time. The
+  loader thread is looked up again whenever its id is gone or renamed (an ended loader waits for nothing), and the file threads are looked up
+  again when a thread appears that the last scan did not see. **Not ruled out:** a job that waits for something only the held main thread
+  provides (the game's loader state machine is stepped by the main thread): the wait would then run to the limit and end the match. The value
+  is compared before the match like the other settings.
+- **The sound barrier tests exactly whether the file threads are idle** (`JSP_NET_FS_EXACT`, on in a rollback match; `0` = the earlier
+  test). The sound library's file threads may sit in their wait with a request already posted (the toolkit polls that wait every 1 ms), so
+  "in the wait" is not "idle". Toolkit patch 7950 counts every lwcond signal and the count each wait went in with, patch 7951 counts SPU
+  job starts; a thread counts as idle only if no signal came after its wait began and no SPU job started during the barrier. The wait
+  before a sound-server cycle and the one after it keep the 500 ms bound and end the match like the other audio waits. The same wait also runs
+  once before the session update (in the in-place wait above), where a tick is saved or a rollback restored, so that a save of tick T cannot
+  catch a file thread still working on what tick T - 1 posted (the wait after the update alone left that open). With the exact
+  test on, the wait right after the first of two cycles in a tick is skipped (`JSP_NET_FS_MID=1` keeps it): the wait before the second
+  cycle covers it. `PS3_LWCOND_WAKE=1` (off) makes a waiting thread wake on its signal instead of after its 1 ms sleep (patch 7952).
+  `JSP_NET_FS_EXACT`, `JSP_NET_FS_MID`, `PS3_LWCOND_WAKE` and `JSP_NET_LOADER_WAIT` are tick modes: two PCs with different values (or a
+  PC on a build without them, which reports the off values) are refused with the key named.
+- **The freeze leaves GPU driver threads running** (`JSP_SNAPSHOT_SKIP_DRIVER`, on; `0` freezes them). A thread whose start address is in
+  a GPU user-mode driver or the D3D runtime, or whose description is "D3D Background Thread", waits long to be suspended at idle priority
+  and held a freeze for tens of milliseconds. The graphics backend copies guest memory into D3D's own buffers on its own threads and never
+  hands guest memory to D3D, so a driver thread only touches the driver's memory (the reasoning is in `jsp_snapshot_hostthr.h`; it has not
+  been proved on a game run), and the frozen-interval write check still watches the saved pages. This default also applies to a snapshot
+  run without rollback (`JSP_SNAPSHOT=1`).
+- **A poll before the final-frame skip test** (`JSP_ROLLBACK_SKIP_FINAL=1`, opt-in): the session is polled once per iteration before the
+  test that skips the snapshot of a frame no later rollback can reach, so a remote input that arrived during the tick counts. The match
+  end line `[net] predicted saves confirmed after: ...` shows how many ticks the saves of predicted frames took to become final.
+- **Not covered:** `JSP_SNAPSHOT_GATE=ev` (the event gate) has no refusal, stop or site-wait handling; the snapshot refuses to start with it
+  under a rollback session, so it only exists in snapshot-only measurement runs.
+
+### Pacing two PCs: input delay, time sync, prediction window, stalls
+
+Inside a rollback match only (`JSP_ROLLBACK=1`); the offline game and the game's own Online Battle do not run any of this. Everything in this
+list changes **when** a PC waits or which frame its own inputs are stamped with, never which inputs a tick simulates (every input travels with its
+frame, so both PCs simulate the same ones), so these keys are **not** compared between the two PCs and not part of the settings handshake
+(`kSchema` stays 8). They are listed as local pacing keys in `jsp_session_registry.h` (`kLocalPacing`), and `bash installer/tools/session_manifest_test.sh`
+fails when `adapt_settings` reads a key that is neither listed there nor a gated test switch, or when a listed key is a registry field or a debug
+switch. The one value here that does change what is simulated, the start delay `JSP_INPUT_DELAY`, stays a host-proposed setting (default 2, unchanged).
+
+- **A deadband on the input delay** (`JSP_INPUT_DELAY_AUTO_DEADBAND_MS`, 4). A reading raises the delay only when the need is more than the
+  current ticks x 33.3 ms + 4 ms, and votes to lower it only when the lower tick count covers the need + 4 ms. Before, a link whose need sat
+  right on a tick line (66 to 68 ms) changed the delay back and forth every few seconds. `0` removes the band.
+- **No depth trigger while the time sync is stretching for a slower PC** (`JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US`, 9000 us, about 3.1 frames ahead; `0` = never skip). The
+  deep-rollback trigger raised the delay and held it for 20 s each time; against a PC that runs at 20 ticks a second that renewed the hold for
+  minutes at 4 ticks. While this PC's clock really applies a stretch above the limit (the largest in about the last second), the trigger
+  raises and holds nothing and logs `input delay N kept: ... stretches its ticks ... for a slower peer` (the first time in a match, then
+  every 20th).
+- **A slow-link start** (`JSP_INPUT_DELAY_AUTO_SLOW_START=1`; **off** unless set; `_SLOW_START_MS` 100, `_SLOW_START_DELAY` 3,
+  `_SLOW_START_SAMPLES` 3). From the sync until the first reading at 4 s, the smallest measured round trip decides once: 100 ms or more raises
+  this PC's delay to 3 at once (never lowers). Each PC decides alone. Not measured on two PCs; a simulation suggested it helps near 100 ms.
+- **The time sync follows a slow PC** (`JSP_TIMESYNC_GAIN_US` 5000, `JSP_TIMESYNC_MAX_US` 25000). The PC that runs ahead stretches its next tick
+  period. Up to 1.5 frames ahead the stretch is what it was (1 ms a frame, 1 ms at most, so two equal PCs are unchanged); beyond that each
+  further frame ahead adds the gain, up to the maximum, so a PC that runs at 20 ticks a second is followed instead of the other PC waiting at the
+  prediction window and rolling back every tick. `JSP_TIMESYNC_GAIN_US=1000 JSP_TIMESYNC_MAX_US=2000` is the earlier rule up to 2.5 frames ahead.
+  The frame clock applies at most 50000 us a tick and `JSP_TIMESYNC_MAX_US` is clamped to that same number (`jpdr::kTimesyncCapUs`; the
+  clock used to cut every stretch at 2000 us), and the depth trigger and the audio are given the stretch the clock actually took. The audio
+  output (patch 3008) can play only 8 % of a tick as feed-forward, so it is told at most 2666 us; a longer tick shows up as late blocks, which
+  its slow pace (3009, 3012) follows with a short concealed gaps are possible while its buffer adapts, and it recovers when the tick returns
+  to normal; this has been worked out from the code and has not been measured on this build. The limit of the depth trigger sits above anything a healthy pair reads: GekkoNet's frames ahead is half the difference of the two
+  PCs' (frames behind the other PC's received input frame + own input delay). That received frame carries the other PC's delay, so the delay
+  difference counts whole: equal links read about 0 and input delays 1 and 4 read 3.0 frames, 8500 us, under the limit; route asymmetry on top
+  is not covered. A PC at 20 ticks a second reads 4 to 5 frames and is skipped. **Limit:** a PC that is only slightly slow (about 25 ticks a
+  second, roughly 6700 us) is under the limit, so it is not skipped and keeps the raise-and-hold behaviour.
+- **The prediction window** (`JSP_ROLLBACK_PREDICTION`, 1 to 8, default 6) is unchanged from before; it is listed with the others as local.
+- **A stall ends the match on both PCs with its reason.** When the frame clock gives up on the guest (no flip or no vblank taken for 60 s) the
+  keepalive worker ends the session. The pump thread now sends the handshake Cancel (`SessionFailed`) as soon as the match is running, is not
+  the bench, the session has failed **and** the frame clock has failed (`jsr::stall_cancel_due`), once per match; the boundary's own end
+  sends it only when the pump thread has not. The other PC then shows the same cancelled-match text instead of a plain "Opponent disconnected".
+  Before, the Cancel left only from the main thread's boundary, which a frozen game thread never reaches.
+- **`JSP_TEST_SLOW_MS`** (a copy sleeps this many ms at every session update, to play a slow PC in a two-copy run) is a gated test switch: it applies
+  only with `JSP_ROLLBACK_ALLOW_DEBUG=1`.
+
+With no switch set, a rollback match now runs the deadband (4 ms), the depth-trigger stretch limit (9000 us), the stronger time-sync
+stretch (above 1.5 frames ahead, now really reaching the frame clock) and the pump-thread Cancel; the slow-link start is off. Nothing outside a rollback match changes. Their
+rules are host-tested (`net_delay_rule_test.sh`, `stall_rule_test.sh`, `net_debug_gate_test.sh`, `session_manifest_test.sh`); none has run in a
+match from this code.
 
 ### Rollback status badge
 

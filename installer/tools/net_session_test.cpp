@@ -113,6 +113,8 @@ static int tick_modes_test(const std::string& scenario)
             host_modes[TickMode::SnapshotSiteMs] = 1000;
         }
     }
+    if (scenario == "snapshot_site_refuse_ms") host_modes[TickMode::SnapshotSiteRefuseMs] = 1500;
+    if (scenario == "snapshot_site_idle") host_modes[TickMode::SnapshotSiteIdle] = 1;
     if (scenario == "hash_scene") client_modes[TickMode::HashScene] = read_tick_mode(TickMode::HashScene, "1");
     if (scenario == "hash_start") client_modes[TickMode::HashStart] = 1001;
     if (scenario == "hash_disabled") {
@@ -126,6 +128,12 @@ static int tick_modes_test(const std::string& scenario)
         client_modes[TickMode::FsMid] = 1;
     }
     if (scenario == "lwcond_wake") client_modes[TickMode::LwcondWake] = 1;
+    if (scenario == "loader_wait") host_modes[TickMode::LoaderWait] = 1;   // the game's default is on: a peer with the loader barrier off is refused
+    if (scenario == "barrier_defaults") {   // both PCs at the game's defaults of the sound and loader barriers: exact test, middle wait skipped, no real wake, loader barrier on
+        for (auto* m : {&host_modes, &client_modes}) {
+            (*m)[TickMode::FsExact] = 1; (*m)[TickMode::FsMid] = 0; (*m)[TickMode::LwcondWake] = 0; (*m)[TickMode::LoaderWait] = 1;
+        }
+    }
     host_modes.effective_cadence();
     client_modes.effective_cadence();
     constexpr uint64_t session = 77;

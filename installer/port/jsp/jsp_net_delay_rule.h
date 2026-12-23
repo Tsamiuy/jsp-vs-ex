@@ -21,11 +21,29 @@
 // the low side (median - 10th percentile: a stall only makes answers late) and no decision goes above the start delay + 1; from 10 s on, samples taken in
 // the first 5 s are no longer used. A rematch on the same link may start at settled() of the match before (jsp_net_game.cpp, JSP_INPUT_DELAY_AUTO_CARRY).
 // One reading raises (JSP_INPUT_DELAY_AUTO_UP_VOTES, 1); lowering is one tick at a time after five calm readings (10 s).
+// FIX (2 <-> 3 flapping: fights changed delay 9-12 times with the need at 66.3-67.8 ms, right on the 2-tick line): a deadband of
+// JSP_INPUT_DELAY_AUTO_DEADBAND_MS (4). A reading raises only when the need is more than the current ticks x 33.3 + 4 ms, and votes to lower only when the
+// lower count covers the need + 4 ms; inside the band it counts as "keep" (the votes reset as before).
 // Rollback depth: rollbacks deeper than JSP_INPUT_DELAY_AUTO_DEEP_TICKS (2) are events (rollbacks within 300 ms of the last one are the same event: the testers'
 // deep rollbacks came in pairs on consecutive ticks). JSP_INPUT_DELAY_AUTO_DEEP_COUNT (2) events within JSP_INPUT_DELAY_AUTO_DEEP_WINDOW_MS (10000) raise the delay
 // by one at once, and no reading lowers it for JSP_INPUT_DELAY_AUTO_HOLD_MS (20000). Rollbacks in the first FIRST_MS after the sync are not counted (the stall).
 // What this peer sees is the other peer's inputs arriving late, which the OTHER peer's delay covers; on a two-PC link both directions see much the same, so
 // both peers raise. JSP_INPUT_DELAY_AUTO_DEEP_COUNT=0 turns the depth trigger off.
+// FIX (delay 4 for 194 s: a PC running at 20 ticks a second gave the other PC deep rollbacks, and every trigger renewed the 20 s hold): while this PC
+// stretches its ticks for a slower peer (Reading::stretch_us, the time sync's largest stretch in about the last second) by more than
+// JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US (9000) us, the trigger raises nothing and holds nothing (its events are dropped, counted in deep_skips): the time
+// sync, not this PC's input delay, is what answers a slow peer. 0 = never skip.
+// ENHANCEMENT (slow-link start, rule 2; the game keeps it OFF unless JSP_INPUT_DELAY_AUTO_SLOW_START=1, jsp_net_game.cpp adapt_settings; Params::slow_ms 0 = off): the
+// manifest's start delay holds until the first reading at 4 s, and on a link near 100 ms that start may hold rollbacks (a host simulation suggested it, not
+// measured on two PCs). From the sync until the first reading, every new round trip is noted (the one GekkoNet measured before the sync, in the session's
+// handshake time, counts as the first); once JSP_INPUT_DELAY_AUTO_SLOW_START_SAMPLES (3) are in, or 2 s after the sync with at least one, the smallest of
+// them (and of GekkoNet's average) decides once: JSP_INPUT_DELAY_AUTO_SLOW_START_MS (100) or more raises the delay to 3 (JSP_INPUT_DELAY_AUTO_SLOW_START_DELAY,
+// capped at MAX; never lowers). The smallest, because the fight-start stall only makes answers late. The line is a MEASURED round trip, which carries up to
+// a tick or two of answer wait (GekkoNet answers at the next poll: a 60 ms link measured 94-100 ms in a two-copy test on one PC), hence 100 and not 80: 80
+// would start about half of the 60 ms links at 3 (simulation, not measured). The guard's base stays the delay before this raise, so
+// before 10 s a reading still goes no higher than the manifest's delay + 1. Rule 2 lowers it later as usual (five calm readings) if the link does not need it.
+// Each PC decides from its own round trips and sets only its own delay, as every other decision here: the two PCs need not agree (a PC near 100 ms may stay
+// at 2 while the other goes to 3), and that is the same per-side asymmetry the rule already makes all match long.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -62,6 +80,17 @@ struct Params {
     int deep_window_ms = 10000;   // JSP_INPUT_DELAY_AUTO_DEEP_WINDOW_MS
     int deep_merge_ms = 300;
     int hold_ms = 20000;          // JSP_INPUT_DELAY_AUTO_HOLD_MS
+    int deadband_ms = 4;          // JSP_INPUT_DELAY_AUTO_DEADBAND_MS (rule 2's trip; 0 = none)
+    // 9000 us = 3.1 frames ahead (1000 + 5000 us a frame beyond 1.5). GekkoNet's frames ahead is half the difference of the two PCs' advantages, each = frames behind
+    // the other PC's received input frame + own input delay; that received frame carries the other PC's delay, so the delay difference enters WHOLE: equal links
+    // give about 0, input delays 1 and 4 (the range) give 3.0 = 8500 us, which stays under the limit. Route asymmetry on top (0.5 frame) is not covered. A PC at 20 ticks
+    // a second settles 4-5 frames ahead (about 17000 us) and is skipped; one only slightly slow (about 25 ticks a second, roughly 6700 us) is not.
+    int deep_stretch_us = 9000;   // JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US: no depth trigger while the time sync stretches more than this (0 = never skip)
+    // slow-link start (rule 2; see the top)
+    int slow_ms = 100;            // JSP_INPUT_DELAY_AUTO_SLOW_START_MS (a measured round trip); 0 = off (JSP_INPUT_DELAY_AUTO_SLOW_START=0)
+    int slow_delay = 3;           // JSP_INPUT_DELAY_AUTO_SLOW_START_DELAY
+    int slow_samples = 3;         // JSP_INPUT_DELAY_AUTO_SLOW_START_SAMPLES: decide once this many round trips are in
+    int slow_by_ms = 2000;        // ... or this long after the sync, with at least one
 
     void clamp()
     {
@@ -74,17 +103,22 @@ struct Params {
         up_votes = std::max(up_votes, 1); down_votes = std::max(down_votes, 1);
         deep_ticks = std::max(deep_ticks, 1); deep_count = std::min(std::max(deep_count, 0), kMaxDeep);
         deep_window_ms = std::max(deep_window_ms, 1000); hold_ms = std::max(hold_ms, 0);
+        deadband_ms = std::min(std::max(deadband_ms, 0), 16); deep_stretch_us = std::max(deep_stretch_us, 0);
+        slow_ms = std::max(slow_ms, 0); slow_delay = std::min(std::max(slow_delay, 0), 8);
+        slow_samples = std::min(std::max(slow_samples, 1), 8); slow_by_ms = std::min(std::max(slow_by_ms, 0), first_ms);
     }
 };
 
 // What step() reads from the session (only when it needs it): GekkoNet's 5 s average round trip and jitter, its last single round trip, how many round
-// trips it measured so far (rtt_seq: last_ping is new only when this moved), and this peer's delay.
-struct Reading { double ping_avg = -1, jitter = 0, last_ping = -1; uint32_t rtt_seq = 0; int cur = 0; };
+// trips it measured so far (rtt_seq: last_ping is new only when this moved), this peer's delay, and the time sync's stretch of this PC's ticks (us, the
+// largest in about the last second; > 0 only while this PC runs ahead of the other).
+struct Reading { double ping_avg = -1, jitter = 0, last_ping = -1; uint32_t rtt_seq = 0; int cur = 0; uint32_t stretch_us = 0; };
 
 struct Decision {
     int want = -1;                // >= 0: set this delay now (differs from Reading::cur)
     int cur = 0;
-    const char* why = "";         // "trip" (a reading) or "rollbacks" (the depth trigger)
+    const char* why = "";         // "trip" (a reading), "rollbacks" (the depth trigger), "slow peer" (the depth trigger skipped: want stays -1) or "slow link"
+                                  // (the slow-link start; ping = the round trip it used)
     double ping = 0, jitter = 0;  // rule 1: GekkoNet's average and jitter; rule 2: median RTT and spread (percentile - median)
     double need_ms = 0;
     double ping_avg = -1, jitter_avg = 0;   // GekkoNet's average and jitter at this reading (the log line)
@@ -100,7 +134,11 @@ struct State {
     uint64_t deep_t[kMaxDeep] = {}; int deep_n = 0; uint64_t last_deep = 0;
     uint64_t hold_until = 0;
     uint32_t deep_raises = 0;
+    uint32_t deep_skips = 0;      // depth triggers skipped while this PC stretched its ticks for a slower peer
+    uint32_t stretch_us = 0;      // the stretch of the skipped trigger (the log line)
     uint64_t at_ms[9] = {}; uint64_t last_t = 0;   // time spent at each delay (note_time), for settled()
+    // slow-link start: 0 = still looking, 1 = decided (raised or not), 2 = no decision before the first reading (rule 2 alone)
+    int slow_state = 0; int slow_n = 0; uint32_t slow_seq = 0; double slow_min = -1; uint64_t slow_next = 0;
 };
 
 // Time at the current delay: call once per live tick with the delay in effect (cheap, no stats).
@@ -164,13 +202,40 @@ Decision step(State& s, const Params& p, uint64_t now, Read&& read)
         d.want = want;
         return d;
     }
-    // rule 2: the depth trigger first
+    // rule 2: the slow-link start, from the sync until it decided or the first reading (see the top)
+    if (p.slow_ms > 0 && s.slow_state == 0) {
+        if (now >= s.start + (uint64_t)p.first_ms) s.slow_state = 2;   // no decision before the first reading: rule 2 alone
+        else if (now >= s.slow_next) {
+            s.slow_next = now + (uint64_t)p.sample_ms;
+            const Reading r = read();
+            if (r.last_ping > 0 && (s.slow_n == 0 || r.rtt_seq != s.slow_seq)) {   // a round trip not noted yet
+                s.slow_seq = r.rtt_seq; s.slow_n++;
+                if (s.slow_min < 0 || r.last_ping < s.slow_min) s.slow_min = r.last_ping;
+                if (r.ping_avg > 0 && r.ping_avg < s.slow_min) s.slow_min = r.ping_avg;
+            }
+            if (s.slow_n >= p.slow_samples || (s.slow_n > 0 && now >= s.start + (uint64_t)p.slow_by_ms)) {
+                s.slow_state = 1;
+                d.cur = r.cur; d.ping = s.slow_min; d.ping_avg = r.ping_avg; d.jitter_avg = r.jitter; d.why = "slow link";
+                const int want = std::min(p.slow_delay, p.hi);
+                if (s.slow_min >= p.slow_ms && want > r.cur) {
+                    if (s.start_delay < 0) s.start_delay = r.cur;   // the guard's base stays the delay before this raise
+                    d.want = want;
+                }
+                return d;
+            }
+        }
+    }
+    // the depth trigger
     if (p.deep_count > 0 && s.deep_n >= p.deep_count) {
         int k = 0; for (int i = 0; i < s.deep_n; i++) if (now - s.deep_t[i] <= (uint64_t)p.deep_window_ms) s.deep_t[k++] = s.deep_t[i];
         s.deep_n = k;
         if (s.deep_n >= p.deep_count) {
             s.deep_n = 0;
             const Reading r = read(); d.cur = r.cur; d.why = "rollbacks"; d.ping_avg = r.ping_avg; d.jitter_avg = r.jitter;
+            if (p.deep_stretch_us > 0 && r.stretch_us > (uint32_t)p.deep_stretch_us) {   // FIX (delay 4 for 194 s): the slow peer's rollbacks; no raise, no hold
+                d.why = "slow peer"; s.deep_skips++; s.stretch_us = r.stretch_us;
+                return d;
+            }
             s.hold_until = now + (uint64_t)p.hold_ms; s.up = s.down = 0;
             if (s.start_delay < 0) s.start_delay = r.cur;
             const bool capped = now < s.start + (uint64_t)p.guard_ms && r.cur >= s.start_delay + p.guard_raise;
@@ -203,6 +268,10 @@ Decision step(State& s, const Params& p, uint64_t now, Read&& read)
     d.ping = med; d.jitter = hi - med;
     d.need_ms = (med - wait_ms) / 2.0 + (hi - med) + margin;
     int want = ticks_for(d.need_ms, p);
+    // FIX (2 <-> 3 flapping): the deadband. Up only past the current ticks + DEADBAND_MS (a delay below MIN still goes up to MIN), down only when the lower
+    // count covers the need + DEADBAND_MS; inside the band the reading is a "keep".
+    if (want > r.cur && r.cur >= p.lo && d.need_ms <= r.cur * kTickMs + p.deadband_ms) want = r.cur;
+    else if (want < r.cur && ticks_for(d.need_ms + p.deadband_ms, p) >= r.cur) want = r.cur;
     if (guarded && want > s.start_delay + p.guard_raise) want = std::max(r.cur, s.start_delay + p.guard_raise);
     if (want > r.cur) { s.down = 0; if (++s.up < p.up_votes) return d; s.up = 0; }
     else if (want < r.cur) {
@@ -213,6 +282,43 @@ Decision step(State& s, const Params& p, uint64_t now, Read&& read)
     } else { s.up = s.down = 0; return d; }
     d.want = want;
     return d;
+}
+
+// FIX (time sync can't follow a slow PC): the PC that runs ahead stretches its next tick period by
+// (frames ahead - 0.5) ms, capped at 2 ms. A PC that ran the fight at 20 ticks/s (50 ms a tick) needed ~17 ms a tick, so it kept running
+// ahead to the prediction window, predicted every tick and rolled back 1292 times in 207 s (snapshot and replay hitches, 18.8 s waiting at the window).
+// Up to 1.5 frames ahead the stretch is as before (1 ms a frame, 1 ms at most: two equal PCs are unchanged); beyond that each further frame ahead adds
+// JSP_TIMESYNC_GAIN_US (5000) us, up to JSP_TIMESYNC_MAX_US (25000) us a tick, so the ahead PC settles about 4-5 frames ahead of a 20 ticks/s PC instead of
+// at the window, and its own input delay covers the trip. Only when this PC flips moves (per PC; the inputs a tick simulates are unchanged).
+// JSP_TIMESYNC_GAIN_US=1000 JSP_TIMESYNC_MAX_US=2000 is the earlier rule.
+// The stretch peak for Reading::stretch_us at `now`: 0 when the peak was taken more than `max_age_ms` ago (the peak is updated only on
+// iterations where GekkoNet updated, so a stall over a second would otherwise keep an old peak).
+inline uint32_t stretch_recent(uint32_t peak_us, uint64_t peak_ms, uint64_t now, uint64_t max_age_ms = 1000)
+{
+    return peak_ms && now >= peak_ms && now - peak_ms <= max_age_ms ? peak_us : 0u;
+}
+
+// The hard cap of the pending stretch of one lockstep period: the frame clock (jsp_stepper.cpp) applies at most this, and JSP_TIMESYNC_MAX_US is clamped to it
+// (jsp_net_game.cpp), so a requested stretch is never cut by the clock. net_delay_rule_test.sh checks that neither file keeps a number of its own.
+inline constexpr uint32_t kTimesyncCapUs = 50000;
+// What the clock holds after `add` more is requested while `pending` is not yet taken (saturating at the cap); applied = result - pending.
+inline uint32_t stretch_pending(uint32_t pending, uint32_t add)
+{
+    return add >= kTimesyncCapUs || pending >= kTimesyncCapUs - add ? kTimesyncCapUs : pending + add;
+}
+// What the audio output is told: patch 3008 plays at most LK_SKEW_MAX_PCT (8 %) of a 33333 us tick as feed-forward and the rest of a longer tick is its slow pace,
+// which it measures itself from the blocks' arrival. Publishing more gives the same total skew, but with the level above the cushion the feedback's trim is lost and
+// the slow pace is credited more than was played, so the clamped value is published. net_delay_rule_test.sh ties the number to the patch.
+inline constexpr uint32_t kAudioStretchCapUs = 2666;
+inline uint32_t audio_stretch_us(uint32_t applied) { return applied < kAudioStretchCapUs ? applied : kAudioStretchCapUs; }
+
+inline uint32_t timesync_stretch_us(float ahead, int gain_us, int max_us)
+{
+    if (!(ahead > 0.5f)) return 0;
+    const double base = (std::min(ahead, 1.5f) - 0.5f) * 1000.0;
+    const double more = ahead > 1.5f ? (ahead - 1.5f) * (double)gain_us : 0.0;
+    const double us = std::min(base + more, (double)max_us);
+    return us > 0 ? (uint32_t)us : 0u;
 }
 
 }  // namespace jpdr

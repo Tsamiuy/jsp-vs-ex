@@ -117,6 +117,20 @@ int main(int argc, char** argv)
     for (int i = 0; i < jps::k_launcher_only_count; ++i) { const char* k = jps::k_launcher_only[i].key; CHECK(is_synchronized(k) || is_local_only(k)); }
     CHECK(jps::k_action_count > 0 && is_local_only("(key and pad bindings)"));
     for (int i = 0; i < jps::k_action_count; ++i) CHECK(!is_synchronized(jps::k_actions[i].id));   // no binding is a synchronized field
+    {   // the per-PC pacing keys (kLocalPacing): never a registry field, never a settings-page key, never a debug switch that refuses a session, no duplicates
+        size_t n = 0;
+        for (const LocalSetting& l : kLocalPacing) {
+            n++;
+            CHECK(l.name && l.why && l.why[0] && is_local_pacing(l.name));
+            CHECK(!is_synchronized(l.name) && !is_local_only(l.name));
+            for (const DebugSwitch& d : kDebugSwitches) CHECK(std::strcmp(d.name, l.name) != 0);
+            size_t same = 0; for (const LocalSetting& o : kLocalPacing) same += !std::strcmp(o.name, l.name);
+            CHECK(same == 1);
+        }
+        CHECK(n >= 20);
+        CHECK(!is_local_pacing("JSP_INPUT_DELAY") && !is_local_pacing("JSP_INPUT_DELAY_AUTOX") && !is_local_pacing("JSP_TEST_SLOW_MS") && !is_local_pacing(""));   // the start value is synchronized; a test switch is gated
+        CHECK(is_synchronized("JSP_INPUT_DELAY"));
+    }
     for (size_t i = 0; i < kCount; ++i) { CHECK(rule((Id)i).lo <= rule((Id)i).def && rule((Id)i).def <= rule((Id)i).hi); CHECK(!is_local_only(rule((Id)i).name)); }
     for (size_t i = (size_t)Id::ModelDetail; i <= (size_t)Id::Render60; ++i) {   // the graphics profile follows jpss
         jpss::Key k; CHECK(shares_jpss((Id)i, &k));
@@ -171,6 +185,8 @@ int main(int argc, char** argv)
       c.tick_modes[TickMode::SnapshotSite] = 1;
       c.tick_modes[TickMode::SnapshotSiteMs] = 1000;
       c.tick_modes[TickMode::SnapshotQuiesceFibers] = 0;
+      c.tick_modes[TickMode::SnapshotSiteRefuseMs] = 1500;
+      c.tick_modes[TickMode::SnapshotSiteIdle] = 1;
       auto h = encode_hello(9, 2, c); CHECK(h.size() <= kMaxMessage);
       CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::None && slot == 2 && o.build == 5 && !o.rollback && o.hi == c.hi &&
             o.tick_modes.values == c.tick_modes.values);
@@ -885,6 +901,56 @@ int main(int argc, char** argv)
         w.p[1].net.drop_type = (int)Msg::Ack; w.p[0].host->propose(rb_values(), 0); w.pump();
         for (uint64_t t = 1000; t <= 9000; t += 1000) { w.now = t; w.p[0].host->tick(t); w.p[0].net.q.clear(); }
         CHECK(w.p[0].host->pending_repeats() == 0);
+    }
+    // A rollback failure Cancel must survive the loss of its first datagram and reach the other role within the disconnect reason's 300 ms window
+    // (it repeats every 100 ms for the same 5 s window as Config::retries * Config::retry_ms); the ended match's pump keeps driving it on either role.
+    for (bool host_failed : {true, false}) {
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& host = *r.p[0].host;
+        auto& client = *r.p[1].cl;
+        CHECK(host.start(0) == Reason::None);
+        r.pump();
+        host.handover(); client.handover();
+        r.p[host_failed ? 0 : 1].net.drop_once = (int)Msg::Cancel;
+        if (host_failed) { host.cancel(Reason::SessionFailed); host.end_match(); }
+        else { client.abort(Reason::SessionFailed); client.match_ended(); }
+        r.pump();
+        CHECK(terminal(host_failed ? host.state() : client.state()));
+        CHECK((host_failed ? client.state() : host.state()) == State::Started);
+        r.run_to(100, host_failed, !host_failed);
+        CHECK((host_failed ? client.reason() : host.reason()) == Reason::SessionFailed);
+        CHECK(all_clean(r));
+        for (uint64_t time = 200; time <= 4900; time += 100) r.run_to(time, host_failed, !host_failed);
+        CHECK((host_failed ? host.pending_repeats() : client.pending_repeats()) == 1);   // 49 of 50 repeats sent: the window is 5 s, not 0.5 s
+        r.run_to(5000, host_failed, !host_failed);
+        CHECK((host_failed ? host.pending_repeats() : client.pending_repeats()) == 0);
+    }
+    {   // the same through the pump's ended-match path: nothing before the first repeat is due, then one datagram per repeat, on the client too
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& client = *r.p[1].cl;
+        CHECK(r.p[0].host->start(0) == Reason::None);
+        r.pump();
+        r.p[0].host->handover(); client.handover();
+        r.p[1].net.drop_once = (int)Msg::Cancel;
+        client.abort(Reason::SessionFailed); client.match_ended();
+        CHECK(client.pending_repeats() == 1 && !pump_ended_match(false, &client, 1000) && r.p[1].net.q.empty());
+        CHECK(pump_ended_match(true, &client, 99) && r.p[1].net.q.empty());
+        CHECK(pump_ended_match(true, &client, 100) && r.p[1].net.q.size() == 1 && client.pending_repeats() == 1);
+        CHECK(pump_ended_match(true, &client, 150) && r.p[1].net.q.size() == 1);
+        CHECK(pump_ended_match(true, &client, 200) && r.p[1].net.q.size() == 2 && client.pending_repeats() == 1);
+    }
+    {   // the client's ended-match pump drives only a SessionFailed Cancel: a client that ended on another reason is left to the pump thread
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& client = *r.p[1].cl;
+        CHECK(r.p[0].host->start(0) == Reason::None);
+        r.pump();
+        r.p[0].host->handover(); client.handover();
+        client.abort(Reason::LocalLeave); client.match_ended();
+        r.p[1].net.q.clear();
+        CHECK(pump_ended_match(true, &client, 100000) && r.p[1].net.q.empty());
     }
     // m8: a throwing reader cannot leave the layer active
     {

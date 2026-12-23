@@ -1,0 +1,570 @@
+Patch 3014: the tick-locked audio's target and its tick's end are published together, so the parts of a tick (a sound server cycle between them) share one output burst; the lock starts once the mixer acknowledged it.
+
+- ps3_audio_lock_set_tick_target(blocks, tick_end) publishes the target and the tick's end together under a short lock (libs/audio/audio_lock_tick.h),
+  separate from mixing, device output and guest notification. An explicit tick keeps its end until it completes, is rewound or ends. The final block
+  of a tick latches the next output burst before it publishes done. ps3_audio_lock_set_target(blocks) stays as the legacy form (no explicit end) and
+  now returns 0 when an explicit tick is incomplete; the caller must check it.
+- Why: the game runs its sound server more than once per tick (JSP_NET_CRI_PER_TICK) and raises the target in parts within one boundary, with a
+  server cycle between them. An intermediate idle must not reset the slow pace (3009), the refill debt (3010), the fast pace (3012) or the per-tick
+  counters.
+- Guest-visible blocks mixed, read index and notify events follow patch 3005. A legacy rearm keeps the retiring block's completion even if that block
+  already left.
+- ps3_audio_lock_start() starts a lock: the mixer acknowledges the allowance after its last free-running iteration, before the game checks the notify
+  queues (ps3_audio_lock_idle answers "not idle" until then). It returns 0 while a block of the previous lock is still retiring.
+- The idle probe treats a contended notify-queue lock as busy, so the game can check its own deadline instead of blocking on that lock.
+- Windows only, as patch 3005's lock is: the tick-locked branch is the Windows mix thread's. The mix thread of other systems never takes a lock's
+  blocks nor acknowledges its start, so ps3_audio_lock_start's allowance is never acknowledged there and ps3_audio_lock_idle stays 0. A rollback match
+  with the audio lock therefore needs Windows (the port's only supported system); a game side that waits on the acknowledgement fails its start elsewhere.
+- Without a lock (target < 0) nothing here runs: the free-running mix thread is unchanged.
+
+diff --git a/libs/audio/audio_lock_tick.h b/libs/audio/audio_lock_tick.h
+new file mode 100644
+--- /dev/null
++++ b/libs/audio/audio_lock_tick.h
+@@ -0,0 +1,134 @@
++/* J-Stars patch 3014: the publication lock covers allowance state and
++ * completion counters. No mixer, device or guest work holds it. */
++#ifndef AUDIO_LOCK_TICK_H
++#define AUDIO_LOCK_TICK_H
++
++#ifdef _WIN32
++#include <windows.h>
++typedef SRWLOCK AudioLockPublishMutex;
++#define AUDIO_LOCK_PUBLISH_MUTEX_INIT SRWLOCK_INIT
++#define audio_lock_publish_enter AcquireSRWLockExclusive
++#define audio_lock_publish_leave ReleaseSRWLockExclusive
++#else
++#include <pthread.h>
++typedef pthread_mutex_t AudioLockPublishMutex;
++#define AUDIO_LOCK_PUBLISH_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
++#define audio_lock_publish_enter pthread_mutex_lock
++#define audio_lock_publish_leave pthread_mutex_unlock
++#endif
++
++typedef struct {
++    AudioLockPublishMutex mutex;
++    long long end;
++    int next_burst;
++    int in_flight;
++    int retired;
++    int awaiting_mixer;
++} AudioLockTick;
++
++#define AUDIO_LOCK_TICK_INIT { AUDIO_LOCK_PUBLISH_MUTEX_INIT, -1, 1, 0, 0, 0 }
++
++static inline int audio_lock_tick_start(AudioLockTick* tick, volatile long long* target, volatile long long* done)
++{
++    audio_lock_publish_enter(&tick->mutex);
++    const int ready = !tick->in_flight && __atomic_load_n(target, __ATOMIC_RELAXED) < 0;
++    if (ready) {
++        tick->end = -1;
++        tick->next_burst = 1;
++        tick->retired = 0;
++        __atomic_store_n(&tick->awaiting_mixer, 1, __ATOMIC_RELAXED);
++        __atomic_store_n(done, 0, __ATOMIC_RELEASE);
++        __atomic_store_n(target, 0, __ATOMIC_RELEASE);
++    }
++    audio_lock_publish_leave(&tick->mutex);
++    return ready;
++}
++
++static inline int audio_lock_tick_publish(AudioLockTick* tick, volatile long long* target, volatile long long* done,
++                                          long long blocks, long long end)
++{
++    audio_lock_publish_enter(&tick->mutex);
++    const long long previous = __atomic_load_n(target, __ATOMIC_RELAXED);
++    const long long mixed = __atomic_load_n(done, __ATOMIC_RELAXED);
++    /* Explicit publication cannot rearm a retiring block. The legacy setter
++     * can rearm it as in patch 3005; its completion counts in that allowance. */
++    const int restarting_in_flight = end >= 0 && previous < 0 && tick->in_flight;
++    const int previous_part_done = mixed >= previous || (tick->end < 0 && end < 0);
++    const int keeps_boundary = tick->end < 0 || mixed >= tick->end || tick->end == end;
++    const int valid_target = end < 0 || (blocks >= mixed && blocks <= end);
++    const int valid = blocks < 0 || (!restarting_in_flight && previous_part_done && keeps_boundary && valid_target);
++    if (valid) {
++        if (blocks >= 0) {
++            if (end < 0 && tick->retired) __atomic_store_n(done, mixed + 1, __ATOMIC_RELEASE);
++            tick->retired = 0;
++        }
++        tick->end = blocks < 0 ? -1 : end;
++        if (blocks < 0 || previous < 0) tick->next_burst = 1;
++        if (blocks < 0) __atomic_store_n(&tick->awaiting_mixer, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(target, blocks, __ATOMIC_RELEASE);
++    }
++    audio_lock_publish_leave(&tick->mutex);
++    return valid;
++}
++
++/* Called between mix steps, after moving the guest read indices. */
++static inline void audio_lock_tick_rewind(AudioLockTick* tick, volatile long long* target,
++                                         volatile long long* done, long long blocks)
++{
++    audio_lock_publish_enter(&tick->mutex);
++    tick->end = -1;
++    tick->next_burst = 1;
++    tick->retired = 0;
++    __atomic_store_n(done, blocks, __ATOMIC_RELEASE);
++    __atomic_store_n(target, blocks, __ATOMIC_RELEASE);
++    audio_lock_publish_leave(&tick->mutex);
++}
++
++typedef enum {
++    AUDIO_LOCK_IDLE,
++    AUDIO_LOCK_MUTED,
++    AUDIO_LOCK_OUTPUT,
++    AUDIO_LOCK_BURST
++} AudioLockBlock;
++
++/* One mixer owns the block until complete. A null mute pointer means no output callback. */
++static inline AudioLockBlock audio_lock_tick_begin(AudioLockTick* tick, const volatile long long* target,
++                                                  const volatile long long* done, const volatile int* mute)
++{
++    audio_lock_publish_enter(&tick->mutex);
++    const long long allowance = __atomic_load_n(target, __ATOMIC_RELAXED);
++    /* The mixer enters here after its last free-running iteration, including
++     * submission and notification. Acknowledge even a zero-block start. */
++    if (allowance >= 0 && __atomic_load_n(&tick->awaiting_mixer, __ATOMIC_RELAXED))
++        __atomic_store_n(&tick->awaiting_mixer, 0, __ATOMIC_RELEASE);
++    AudioLockBlock block = AUDIO_LOCK_IDLE;
++    if (allowance >= 0 && __atomic_load_n(done, __ATOMIC_RELAXED) < allowance) {
++        tick->in_flight = 1;
++        block = AUDIO_LOCK_MUTED;
++        if (mute && !__atomic_load_n(mute, __ATOMIC_RELAXED)) {
++            block = tick->next_burst ? AUDIO_LOCK_BURST : AUDIO_LOCK_OUTPUT;
++            tick->next_burst = 0;
++        }
++    }
++    audio_lock_publish_leave(&tick->mutex);
++    return block;
++}
++
++static inline void audio_lock_tick_complete(AudioLockTick* tick, const volatile long long* target, volatile long long* done)
++{
++    audio_lock_publish_enter(&tick->mutex);
++    const long long allowance = __atomic_load_n(target, __ATOMIC_RELAXED);
++    if (allowance >= 0) {
++        const long long mixed = __atomic_load_n(done, __ATOMIC_RELAXED) + 1;
++        if (mixed >= (tick->end < 0 ? allowance : tick->end)) tick->next_burst = 1;
++        __atomic_store_n(done, mixed, __ATOMIC_RELEASE);
++    } else {
++        /* Notification already ran. Preserve its count for a legacy rearm;
++         * an explicit session start resets the counters after retirement. */
++        tick->retired = 1;
++    }
++    tick->in_flight = 0;
++    audio_lock_publish_leave(&tick->mutex);
++}
++
++#endif
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -22,6 +22,7 @@
+ #include <math.h>
+ #include "ps3emu/log_first.h"
+ #include "audio_wasapi_recover.h"
++#include "audio_lock_tick.h"   /* patch 3014: tick target and output boundary */
+ #include "ps3emu/thread_name.h"
+ #include "../../runtime/syscalls/sys_event.h"   /* patch 3005: g_sys_event_queues (ps3_audio_lock_idle) */
+ 
+@@ -882,10 +883,12 @@ volatile long long g_ps3_audio_lock_target = -1;
+ volatile long long g_ps3_audio_lock_done = 0;
+ volatile int g_ps3_audio_lock_mute = 0;
+ /* J-Stars patch 3008: the time-sync stretch of the tick period that starts at this boundary, in microseconds (0 = none), written by the game thread
+- * before ps3_audio_lock_set_target (whose release store publishes it with the target). Read by the output side only (lk_submit_block), never by the
++ * before ps3_audio_lock_set_tick_target (whose release store publishes it with the target). Read by the output side only (lk_submit_block), never by the
+  * guest-visible part of the lock. */
+ volatile int g_ps3_audio_lock_stretch_us = 0;
++static AudioLockTick s_lock_tick = AUDIO_LOCK_TICK_INIT;
+ #ifdef _WIN32
++static int s_lk_burst = 1;   /* mix thread only */
+ static HANDLE s_lock_wake = NULL;   /* the mix thread sleeps on it while it has mixed every block it may (never a spin: it runs at TIME_CRITICAL) */
+ /* Held for one whole locked block (mix, output, notify, publish) and by ps3_audio_lock_rewind: a rewind never lands inside a block. Statically
+  * initialised (no init order with cellAudioInit); lock order: this, then s_audio_mutex or an event queue's lock, never the other way. */
+@@ -897,14 +900,35 @@ static pthread_mutex_t s_lock_step = PTHREAD_MUTEX_INITIALIZER;
+ #define lock_step_enter() pthread_mutex_lock(&s_lock_step)
+ #define lock_step_leave() pthread_mutex_unlock(&s_lock_step)
+ #endif
+-/* Sets the total the mix thread may have mixed and wakes it. Release: the mute flag written before it is seen with it. */
+-void ps3_audio_lock_set_target(long long blocks)
++static void audio_lock_wake(void)
+ {
+-    __atomic_store_n(&g_ps3_audio_lock_target, blocks, __ATOMIC_RELEASE);
+ #ifdef _WIN32
+-    if (s_lock_wake) SetEvent(s_lock_wake);
++    HANDLE wake = __atomic_load_n(&s_lock_wake, __ATOMIC_ACQUIRE);
++    if (wake) SetEvent(wake);
+ #endif
+ }
++
++int ps3_audio_lock_start(void)
++{
++    if (!audio_lock_tick_start(&s_lock_tick, &g_ps3_audio_lock_target, &g_ps3_audio_lock_done)) return 0;
++    audio_lock_wake();
++    return 1;
++}
++
++/* Publish with the short allowance lock, even when a mix step is stalled. */
++int ps3_audio_lock_set_tick_target(long long blocks, long long tick_end)
++{
++    if (!audio_lock_tick_publish(&s_lock_tick, &g_ps3_audio_lock_target, &g_ps3_audio_lock_done, blocks, tick_end)) return 0;
++    audio_lock_wake();
++    return 1;
++}
++
++int ps3_audio_lock_set_target(long long blocks)
++{
++    const int accepted = ps3_audio_lock_set_tick_target(blocks, -1);
++    if (!accepted) fprintf(stderr, "[audio-lock] rejected legacy target %lld: an explicit tick is incomplete\n", blocks);
++    return accepted;
++}
+ /* One queue's state, read under the queue's own lock (the one sys_event_queue_receive and the push hold): a receive takes the event (count--) and
+  * leaves (waiters--) in one locked section, so no half-done receive can look like a drained queue with its receiver parked. The lock is never
+  * destroyed (sys_event_queue_destroy leaves it for this kind of late reader), so the unlocked `active` test before it is safe, as in the receive. */
+@@ -912,9 +936,9 @@ static int audio_lock_queue_busy(sys_event_queue_info* q)
+ {
+     if (!__atomic_load_n(&q->active, __ATOMIC_ACQUIRE)) return 0;
+ #ifdef _WIN32
+-    EnterCriticalSection(&q->lock);
++    if (!TryEnterCriticalSection(&q->lock)) return 1;
+ #else
+-    pthread_mutex_lock(&q->lock);
++    if (pthread_mutex_trylock(&q->lock) != 0) return 1;
+ #endif
+     const int busy = q->active && (q->count > 0 || q->waiters < 1);
+ #ifdef _WIN32
+@@ -930,6 +954,7 @@ int ps3_audio_lock_idle(void)
+ {
+     const long long target = __atomic_load_n(&g_ps3_audio_lock_target, __ATOMIC_ACQUIRE);
+     if (target < 0) return 1;
++    if (__atomic_load_n(&s_lock_tick.awaiting_mixer, __ATOMIC_ACQUIRE)) return 0;
+     if (__atomic_load_n(&g_ps3_audio_lock_done, __ATOMIC_ACQUIRE) < target) return 0;
+     for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {
+         if (!s_notify_queues[i].in_use) continue;
+@@ -939,17 +964,15 @@ int ps3_audio_lock_idle(void)
+     }
+     return 1;
+ }
+-/* Called while the mix thread is idle (done == target): the read index of every running port and the counters move to `blocks`. Under the step lock,
+- * so even after audio_lock_wait gave up (250 ms) it lands between two blocks, and the mix thread reads done and target as one pair. */
++/* The read index of every running port and the counters move to `blocks`. The step lock keeps a rewind between blocks. */
+ void ps3_audio_lock_rewind(long long blocks)
+ {
+     lock_step_enter();
+-    const long long d = g_ps3_audio_lock_done - blocks;
++    const long long d = __atomic_load_n(&g_ps3_audio_lock_done, __ATOMIC_RELAXED) - blocks;
+     mutex_lock(&s_audio_mutex);
+     for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) if (s_ports[p].in_use) s_ports[p].read_index -= (u64)d;
+     mutex_unlock(&s_audio_mutex);
+-    __atomic_store_n(&g_ps3_audio_lock_target, blocks, __ATOMIC_RELEASE);
+-    __atomic_store_n(&g_ps3_audio_lock_done, blocks, __ATOMIC_RELEASE);
++    audio_lock_tick_rewind(&s_lock_tick, &g_ps3_audio_lock_target, &g_ps3_audio_lock_done, blocks);
+     lock_step_leave();
+ }
+ #ifdef _WIN32   /* the tick-locked branch is the Windows mix thread's */
+@@ -959,12 +982,16 @@ void ps3_audio_lock_rewind(long long blocks)
+ static int audio_lock_step(void (*output)(void))
+ {
+     lock_step_enter();
+-    const long long target = __atomic_load_n(&g_ps3_audio_lock_target, __ATOMIC_ACQUIRE), done = g_ps3_audio_lock_done;
+-    if (target < 0 || done >= target) { lock_step_leave(); return 0; }
++    const AudioLockBlock block = audio_lock_tick_begin(&s_lock_tick, &g_ps3_audio_lock_target, &g_ps3_audio_lock_done,
++                                                      output ? &g_ps3_audio_lock_mute : NULL);
++    if (block == AUDIO_LOCK_IDLE) { lock_step_leave(); return 0; }
+     audio_mix_one_block();
+-    if (!g_ps3_audio_lock_mute && output) output();
++    if (block >= AUDIO_LOCK_OUTPUT) {
++        if (block == AUDIO_LOCK_BURST) s_lk_burst = 1;
++        output();
++    }
+     audio_notify_event_queues();
+-    __atomic_store_n(&g_ps3_audio_lock_done, done + 1, __ATOMIC_RELEASE);
++    audio_lock_tick_complete(&s_lock_tick, &g_ps3_audio_lock_target, &g_ps3_audio_lock_done);
+     lock_step_leave();
+     return 1;
+ }
+@@ -1006,7 +1033,7 @@ _Static_assert(LK_OUTMAX >= LK_N + LK_N * LK_SKEW_MAX_PCT / 100 + 2, "LK_OUTMAX
+ static int    s_lk_ff = 1;
+ static unsigned long long s_lk_ff_bursts; static double s_lk_ff_sum, s_lk_tot_min, s_lk_tot_max; static int s_lk_ff_max;
+ static int    s_lk_smooth = -1, s_lk_cushion_ms = 50, s_lk_drc = 4, s_lk_log = 0, s_lk_low_ms = 12, s_lk_conceal_ms = 150;
+-static int    s_lk_active = 0, s_lk_burst = 1, s_lk_have_last = 0;
++static int    s_lk_active = 0, s_lk_have_last = 0;
+ static float  s_lk_out[LK_OUTMAX * 2], s_lk_tmp[LK_OUTMAX * 2], s_lk_fill[LK_N * 2];
+ static float  s_lk_prev[2]; static double s_lk_pos = 0.0, s_lk_ema = -1.0, s_lk_skew = 0.0;
+ static float  s_lk_ring[LK_H * 2]; static unsigned long long s_lk_ring_w = 0;   /* the last LK_H frames sent */
+@@ -1581,12 +1608,16 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+      * With no device, pace on the performance counter instead. */
+     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+     unsigned long long blocks = 0;
+-    if (!s_lock_wake) s_lock_wake = CreateEventW(NULL, FALSE, FALSE, NULL);   /* patch 3005 */
++    HANDLE wake = __atomic_load_n(&s_lock_wake, __ATOMIC_ACQUIRE);
++    if (!wake) {
++        wake = CreateEventW(NULL, FALSE, FALSE, NULL);
++        __atomic_store_n(&s_lock_wake, wake, __ATOMIC_RELEASE);
++    }
+     while (s_mix_thread_running) {
+         if (__atomic_load_n(&g_ps3_audio_lock_target, __ATOMIC_ACQUIRE) >= 0) {   /* patch 3005: tick-locked (see ps3_audio_lock_idle) */
+             if (!s_lk_active) lk_begin();   /* patch 3007 */
+             /* patch 3007: the output side (cushion, rate control, concealment, counters) */
+-            if (!audio_lock_step(lk_submit_block)) { s_lk_burst = 1; lk_idle_tail(); WaitForSingleObject(s_lock_wake, 2); continue; }
++            if (!audio_lock_step(lk_submit_block)) { lk_idle_tail(); WaitForSingleObject(wake, 2); continue; }
+             QueryPerformanceCounter(&q0); blocks = 0;   /* back on the clock from here when the lock ends */
+             continue;
+         }
+diff --git a/libs/audio/tests/test_audio_lock_race.c b/libs/audio/tests/test_audio_lock_race.c
+--- a/libs/audio/tests/test_audio_lock_race.c
++++ b/libs/audio/tests/test_audio_lock_race.c
+@@ -106,7 +106,7 @@ static void test_contention(double seconds)
+     q->active = 1;
+     s_notify_queues[0].in_use = 1; s_notify_queues[0].key = q->key;
+ 
+-    g_ps3_audio_lock_done = 0; ps3_audio_lock_set_target(0);
++    CHECK(ps3_audio_lock_start());
+     HANDLE th[2] = { (HANDLE)_beginthreadex(NULL, 0, guest_audio_thread, q, 0, NULL), (HANDLE)_beginthreadex(NULL, 0, mix_thread, NULL, 0, NULL) };
+     SetThreadPriority(th[1], THREAD_PRIORITY_ABOVE_NORMAL);   /* ahead of the others, as the real mix thread (TIME_CRITICAL there; not here, where it spins) */
+     LARGE_INTEGER f, t0, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+@@ -114,9 +114,9 @@ static void test_contention(double seconds)
+     do {
+         r = r * 1103515245u + 12345u;
+         const long long step = 6 + ((r >> 16) % 4 == 0);
+-        g_ps3_audio_lock_mute = (r >> 20) % 3 == 0;
++        __atomic_store_n(&g_ps3_audio_lock_mute, (r >> 20) % 3 == 0, __ATOMIC_RELAXED);
+         target += step; mixed_total += step;
+-        ps3_audio_lock_set_target(target);
++        CHECK(ps3_audio_lock_set_target(target));
+         while (!ps3_audio_lock_idle()) {}   /* the game thread's audio_lock_wait, without the 250 ms give-up */
+         /* idle: the guest took every block's event and finished working on it, and the read index went with the blocks */
+         CHECK(__atomic_load_n(&s_taken, __ATOMIC_ACQUIRE) == mixed_total);
+@@ -131,11 +131,11 @@ static void test_contention(double seconds)
+         QueryPerformanceCounter(&t);
+     } while ((double)(t.QuadPart - t0.QuadPart) / f.QuadPart < seconds);
+     /* a rewind while a block is in flight (audio_lock_wait gave up): it waits for the block and lands between two blocks */
+-    ps3_audio_lock_set_target(target + 400);
+-    while (g_ps3_audio_lock_done < target + 50) {}
++    CHECK(ps3_audio_lock_set_target(target + 400));
++    while (__atomic_load_n(&g_ps3_audio_lock_done, __ATOMIC_ACQUIRE) < target + 50) {}
+     ps3_audio_lock_rewind(target);
+     CHECK(g_ps3_audio_lock_done == target && g_ps3_audio_lock_target == target && (long long)port->read_index == target);
+-    s_stop = 1; ps3_audio_lock_set_target(-1);
++    s_stop = 1; CHECK(ps3_audio_lock_set_target(-1));
+     WaitForMultipleObjects(2, th, TRUE, INFINITE); CloseHandle(th[0]); CloseHandle(th[1]);
+     printf("contention: %lld ticks, %lld blocks mixed, %lld rewinds, %lld sent: the guest had taken and finished every block at each idle\n",
+            ticks, mixed_total, rewinds, (long long)s_outputs);
+@@ -143,6 +143,52 @@ static void test_contention(double seconds)
+     memset(port, 0, sizeof(*port));
+ }
+ 
++static HANDLE s_test_mix_blocked, s_test_mix_release;
++
++static void stall_mix_output(void)
++{
++    SetEvent(s_test_mix_blocked);
++    CHECK(WaitForSingleObject(s_test_mix_release, 5000) == WAIT_OBJECT_0);
++}
++
++static unsigned __stdcall one_mix_step(void* arg)
++{
++    (void)arg;
++    CHECK(audio_lock_step(stall_mix_output));
++    return 0;
++}
++
++static unsigned __stdcall stop_locked_mix(void* arg)
++{
++    (void)arg;
++    CHECK(!ps3_audio_lock_set_tick_target(9, 12));
++    CHECK(ps3_audio_lock_set_tick_target(-1, -1));
++    CHECK(!ps3_audio_lock_start());
++    return 0;
++}
++
++static void test_stalled_mix(void)
++{
++    CHECK(ps3_audio_lock_start());
++    __atomic_store_n(&g_ps3_audio_lock_mute, 0, __ATOMIC_RELAXED);
++    CHECK(ps3_audio_lock_set_tick_target(6, 6));
++    s_test_mix_blocked = CreateEventW(NULL, FALSE, FALSE, NULL);
++    s_test_mix_release = CreateEventW(NULL, FALSE, FALSE, NULL);
++    CHECK(s_test_mix_blocked && s_test_mix_release);
++    HANDLE mix = (HANDLE)_beginthreadex(NULL, 0, one_mix_step, NULL, 0, NULL);
++    CHECK(mix && WaitForSingleObject(s_test_mix_blocked, 2000) == WAIT_OBJECT_0);
++    HANDLE stop = (HANDLE)_beginthreadex(NULL, 0, stop_locked_mix, NULL, 0, NULL);
++    CHECK(stop);
++    const DWORD stopped_during_output = WaitForSingleObject(stop, 2000);
++    SetEvent(s_test_mix_release);
++    CHECK(WaitForSingleObject(mix, 2000) == WAIT_OBJECT_0);
++    CHECK(stopped_during_output == WAIT_OBJECT_0);
++    CHECK(g_ps3_audio_lock_done == 0 && ps3_audio_lock_start());
++    CHECK(ps3_audio_lock_set_tick_target(-1, -1));
++    CloseHandle(mix); CloseHandle(stop); CloseHandle(s_test_mix_blocked); CloseHandle(s_test_mix_release);
++    puts("audio lock: real mix step allowed teardown during stalled output");
++}
++
+ /* ---- fake WASAPI device ---- */
+ typedef struct { IAudioClient c; IAudioRenderClient r; IAudioClientVtbl cv; IAudioRenderClientVtbl rv;
+                  UINT32 cap, padding, pend; unsigned long long got; float buf[16384 * 2]; int released;
+@@ -668,6 +714,7 @@ int main(int argc, char** argv)
+     CHECK(vm_base);
+     _putenv("AUDIO_LOCK_STRETCH=0");   /* patch 3011: parts 1-6 are 3010's; part 7 turns it on */
+     test_contention(argc > 1 ? atof(argv[1]) : 2.0);
++    test_stalled_mix();
+     test_reopen_in_burst();
+     test_conceal_room();
+     test_stretch_feed_forward();
+diff --git a/libs/audio/tests/test_audio_lock_tick.c b/libs/audio/tests/test_audio_lock_tick.c
+new file mode 100644
+--- /dev/null
++++ b/libs/audio/tests/test_audio_lock_tick.c
+@@ -0,0 +1,152 @@
++/* Portable regression for allowance publication, stalled output and completion. */
++#include "../audio_lock_tick.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++
++#define CHECK(condition) do { \
++    if (!(condition)) { fprintf(stderr, "line %d: %s\n", __LINE__, #condition); exit(1); } \
++} while (0)
++
++static volatile long long target = -1, done;
++static volatile int mute;
++static AudioLockTick tick = AUDIO_LOCK_TICK_INIT;
++
++static int publish(long long blocks, long long end)
++{
++    return audio_lock_tick_publish(&tick, &target, &done, blocks, end);
++}
++
++static void mix(AudioLockBlock expect)
++{
++    const AudioLockBlock block = audio_lock_tick_begin(&tick, &target, &done, &mute);
++    CHECK(block == expect);
++    if (block != AUDIO_LOCK_IDLE) audio_lock_tick_complete(&tick, &target, &done);
++}
++
++static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
++static int output_entered, release_output, publisher_finished;
++
++static void* stalled_output(void* arg)
++{
++    (void)arg;
++    CHECK(audio_lock_tick_begin(&tick, &target, &done, &mute) == AUDIO_LOCK_BURST);
++    pthread_mutex_lock(&gate);
++    output_entered = 1;
++    pthread_cond_broadcast(&changed);
++    while (!release_output) pthread_cond_wait(&changed, &gate);
++    pthread_mutex_unlock(&gate);
++    audio_lock_tick_complete(&tick, &target, &done);   /* includes the guest notify */
++    return NULL;
++}
++
++static void* abandon(void* arg)
++{
++    (void)arg;
++    CHECK(!publish(9, 12));
++    CHECK(publish(-1, -1));   /* session teardown must return during the stall */
++    CHECK(!audio_lock_tick_start(&tick, &target, &done));
++    pthread_mutex_lock(&gate);
++    publisher_finished = 1;
++    pthread_cond_broadcast(&changed);
++    pthread_mutex_unlock(&gate);
++    return NULL;
++}
++
++static void test_stalled_output(void)
++{
++    pthread_t mixer, publisher;
++    CHECK(publish(6, 6));
++    CHECK(pthread_create(&mixer, NULL, stalled_output, NULL) == 0);
++    pthread_mutex_lock(&gate);
++    while (!output_entered) pthread_cond_wait(&changed, &gate);
++    CHECK(pthread_create(&publisher, NULL, abandon, NULL) == 0);
++    struct timespec deadline;
++    CHECK(timespec_get(&deadline, TIME_UTC) == TIME_UTC);
++    deadline.tv_sec += 2;
++    while (!publisher_finished && !pthread_cond_timedwait(&changed, &gate, &deadline)) {}
++    const int returned_during_stall = publisher_finished;
++    release_output = 1;
++    pthread_cond_broadcast(&changed);
++    pthread_mutex_unlock(&gate);
++    CHECK(pthread_join(mixer, NULL) == 0);
++    CHECK(pthread_join(publisher, NULL) == 0);
++    CHECK(returned_during_stall);
++    CHECK(target == -1 && done == 0);  /* late completion never reaches a new match */
++    CHECK(audio_lock_tick_start(&tick, &target, &done));
++}
++
++int main(void)
++{
++    CHECK(audio_lock_tick_start(&tick, &target, &done));
++    CHECK(publish(0, 0));   /* first tick has no blocks */
++    mix(AUDIO_LOCK_IDLE);
++    CHECK(publish(3, 6));
++    mix(AUDIO_LOCK_BURST);
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_IDLE);   /* intermediate idle */
++    CHECK(!publish(9, 12)); /* the old part is done, but the tick is incomplete */
++    CHECK(publish(6, 6));
++    mix(AUDIO_LOCK_OUTPUT);
++    CHECK(done == 4);
++    CHECK(!publish(9, 12)); /* done=4, target=end=6 must survive the next grant attempt */
++    CHECK(!publish(6, 6));  /* an outstanding explicit part cannot be submitted again */
++    CHECK(done == 4 && target == 6 && tick.end == 6);
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_OUTPUT);
++    CHECK(publish(9, 12));  /* no idle observation at 6 */
++    mix(AUDIO_LOCK_BURST);
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_IDLE);
++
++    audio_lock_tick_rewind(&tick, &target, &done, 6); /* abandon the partial tick */
++    CHECK(target == 6 && done == 6 && tick.end == -1);
++    CHECK(publish(9, 12));
++    mute = 1;
++    mix(AUDIO_LOCK_MUTED);
++    mute = 0;
++    mix(AUDIO_LOCK_BURST); /* a muted block does not consume the marker */
++    mix(AUDIO_LOCK_OUTPUT);
++    CHECK(publish(12, 12));
++    for (int i = 0; i < 3; i++) mix(AUDIO_LOCK_OUTPUT);
++    CHECK(publish(15, 18));
++    mix(AUDIO_LOCK_BURST);
++
++    CHECK(publish(-1, -1));
++    CHECK(audio_lock_tick_start(&tick, &target, &done));
++    test_stalled_output();
++    CHECK(publish(2, -1));  /* legacy allowance without an explicit end */
++    mix(AUDIO_LOCK_BURST);
++    CHECK(publish(3, -1));  /* legacy callers may extend it mid-burst */
++    mix(AUDIO_LOCK_OUTPUT);
++    mix(AUDIO_LOCK_OUTPUT);
++    CHECK(publish(4, -1));
++    mix(AUDIO_LOCK_BURST);
++
++    CHECK(publish(6, 6));
++    CHECK(audio_lock_tick_begin(&tick, &target, &done, &mute) == AUDIO_LOCK_BURST);
++    CHECK(!publish(6, -1)); /* legacy may not overwrite an incomplete explicit tick */
++    CHECK(publish(-1, -1));
++    CHECK(!publish(6, 6));
++    CHECK(publish(5, -1));  /* the retiring block still counts for a legacy rearm */
++    audio_lock_tick_complete(&tick, &target, &done);
++    CHECK(target == 5 && done == 5);
++    CHECK(publish(6, -1));
++    mix(AUDIO_LOCK_BURST);
++
++    CHECK(publish(7, -1));
++    CHECK(audio_lock_tick_begin(&tick, &target, &done, &mute) == AUDIO_LOCK_BURST);
++    CHECK(publish(-1, -1));
++    audio_lock_tick_complete(&tick, &target, &done);   /* one mix/notify already ran */
++    CHECK(publish(7, -1));
++    CHECK(done == 7);
++    mix(AUDIO_LOCK_IDLE);   /* rearm at the same target must not mix/notify twice */
++    CHECK(publish(8, -1));
++    mix(AUDIO_LOCK_BURST);
++
++    puts("audio lock tick handoff: split targets, immediate publish, incomplete tick, stalled output, rewind, restart and legacy rearm before and after retirement passed");
++    return 0;
++}

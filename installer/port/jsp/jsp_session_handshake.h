@@ -6,6 +6,8 @@
 // nothing here reads a clock; timeouts only end the lobby handshake and never gate simulation. Single-threaded.
 // Datagrams may be lost: Hello, Propose, Ack, Reject and Cancel are repeated a bounded number of times (Config::retries every
 // retry_ms) until the answer arrives. A client receipts a tick-mode Cancel, even on duplicate delivery. Start and other Cancels have no answer.
+// A Cancel for a failed rollback session (Reason::SessionFailed) repeats every 100 ms at most, so it follows the first one inside the other side's
+// disconnect wait; the repeat count is scaled so the total window stays Config::retries * Config::retry_ms (5 s by default).
 // Every exit path (reject, cancel, timeout, leave, error, destruction) removes the session layer this object installed, and only that:
 // a newer session's layer in the shared EffectiveValues survives the delayed teardown of an older object.
 #ifndef JSP_SESSION_HANDSHAKE_H
@@ -70,10 +72,13 @@ inline Reason check_caps(const Caps& c, const Values& v, Id* id)
 // Bounded repetition of unanswered messages.
 class Resender {
 public:
-    void send(Transport& tx, uint8_t peer, Msg type, std::vector<uint8_t> bytes, uint64_t now, const Config& cfg)
+    void send(Transport& tx, uint8_t peer, Msg type, std::vector<uint8_t> bytes, uint64_t now, const Config& cfg,
+              uint64_t retry_ms = 0, uint32_t retries = 0)   // 0 = the Config's interval / repeat count
     {
         tx.send(peer, bytes.data(), bytes.size());
-        if (cfg.retries) items_.push_back({ peer, type, std::move(bytes), cfg.retries, now + cfg.retry_ms });
+        if (!retry_ms) retry_ms = cfg.retry_ms;
+        if (!retries) retries = cfg.retries;
+        if (retries && cfg.retries) items_.push_back({ peer, type, std::move(bytes), retries, now + retry_ms, retry_ms });
     }
     void drop(Msg type, int peer = -1)
     {
@@ -81,13 +86,13 @@ public:
             if (items_[i].type == type && (peer < 0 || items_[i].peer == peer)) items_.erase(items_.begin() + i); else ++i;
         }
     }
-    void tick(Transport& tx, uint64_t now, const Config& cfg)
+    void tick(Transport& tx, uint64_t now)
     {
         for (size_t i = 0; i < items_.size();) {
             Item& it = items_[i];
             if (now >= it.due) {
                 tx.send(it.peer, it.bytes.data(), it.bytes.size());
-                it.due = now + cfg.retry_ms;
+                it.due = now + it.interval;
                 if (--it.left == 0) { items_.erase(items_.begin() + i); continue; }
             }
             ++i;
@@ -106,9 +111,20 @@ public:
     }
     size_t pending() const { return items_.size(); }
 private:
-    struct Item { uint8_t peer; Msg type; std::vector<uint8_t> bytes; uint32_t left; uint64_t due; };
+    struct Item { uint8_t peer; Msg type; std::vector<uint8_t> bytes; uint32_t left; uint64_t due, interval; };
     std::vector<Item> items_;
 };
+// The repeat interval of a Cancel: a rollback session failure follows its first Cancel quickly enough for the peer's GekkoNet disconnect wait.
+inline uint64_t cancel_retry_ms(Reason reason, const Config& cfg)
+{
+    return reason == Reason::SessionFailed && cfg.retry_ms > 100 ? 100 : cfg.retry_ms;
+}
+// ... and how often it repeats: the same total window as Config::retries * Config::retry_ms (5 s by default), at that interval.
+inline uint32_t cancel_retries(Reason reason, const Config& cfg)
+{
+    const uint64_t every = cancel_retry_ms(reason, cfg);
+    return every && every < cfg.retry_ms ? static_cast<uint32_t>(cfg.retries * cfg.retry_ms / every) : cfg.retries;
+}
 struct TickModeDifference {
     TickMode mode = TickMode::Count;
     uint8_t slot = kMaxRoster;
@@ -294,7 +310,7 @@ public:
     void tick(uint64_t now)
     {
         now = now_ = (now > now_ ? now : now_);   // time is monotonic inside the object: an older `now` never makes `now - last_heard` wrap
-        rs_.tick(tx_, now, cfg_);
+        rs_.tick(tx_, now);
         if (state_ == State::Idle || terminal(state_)) return;
         {
             // liveness (the checks stop after handover(), the keep-alives do not): a peer that said hello and then went silent is dropped from the roster (before Start) or ends the match (after)
@@ -479,7 +495,8 @@ private:
         if (r == Reason::TickModeMismatch || r == Reason::SchemaMismatch) rs_.drop(Msg::Cancel);
         for (uint8_t p = 0; p < kMaxRoster; ++p)
             if ((roster_ & (1u << p)) && p != slot_ && (tell_culprit || p != culprit))
-                rs_.send(tx_, p, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, peers_caps_[p].epoch, tick_difference_), now_, cfg_);
+                rs_.send(tx_, p, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, peers_caps_[p].epoch, tick_difference_), now_, cfg_,
+                         detail::cancel_retry_ms(r, cfg_), detail::cancel_retries(r, cfg_));
         release();
         state_ = s; reason_ = r; bad_peer_ = culprit;
     }
@@ -540,7 +557,7 @@ public:
     void abort(Reason r)
     {
         if (state_ == State::Idle || terminal(state_)) { release(); return; }
-        rs_.send(tx_, host_, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, epoch_), now_, cfg_);
+        rs_.send(tx_, host_, Msg::Cancel, detail::cancel_bytes(session_, revision_, r, epoch_), now_, cfg_, detail::cancel_retry_ms(r, cfg_), detail::cancel_retries(r, cfg_));
         end(State::Cancelled, r);
     }
     void match_ended() { release(); rs_.drop(Msg::Ack); if (!terminal(state_)) state_ = State::Ended; }
@@ -548,7 +565,7 @@ public:
     void tick(uint64_t now)
     {
         now = now_ = (now > now_ ? now : now_);   // time is monotonic inside the object: an older `now` never makes `now - last_heard` wrap
-        rs_.tick(tx_, now, cfg_);
+        rs_.tick(tx_, now);
         if (state_ != State::Open && state_ != State::Proposed && state_ != State::Started) return;
         // No fixed start timeout: the host may sit in character select. The client waits while the host's keep-alives arrive.
         if (!handover_ && now - last_heard_ >= cfg_.liveness_ms) {
@@ -726,6 +743,14 @@ private:
     Manifest manifest_; Digest digest_{}, applied_{};
     detail::Resender rs_;
 };
+
+// The same for a terminal Client, only for its SessionFailed Cancel (the 100 ms repeats of patch 3014 would otherwise end with the match); every other
+// client repeat stays as before (driven by the pump thread, not by the ended-match pump).
+inline bool pump_ended_match(bool ended, Client* client, uint64_t now)
+{
+    if (ended && client && terminal(client->state()) && client->reason() == Reason::SessionFailed && client->pending_repeats()) client->tick(now);
+    return ended;
+}
 
 } // namespace jpsm
 #endif

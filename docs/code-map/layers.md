@@ -32,7 +32,7 @@ flowchart TD
     G7["game's own online + net probe"]
     G8["rollback (opt-in, JSP_ROLLBACK=1)"]
   end
-  subgraph L4["L4 ps3recomp v0.19.0 runtime + 205 patches"]
+  subgraph L4["L4 ps3recomp v0.19.0 runtime + 209 patches"]
     RT["runtime/ppu (loader, HLE, fs, sysprx)<br/>runtime/syscalls (lv2)<br/>runtime/spu"]
     LIBS["libs/* (cellGcmSys + rsx_d3d12_backend, cellAudio, cellPad,<br/>cellSpurs, cellFs, np_psnr ...)"]
   end
@@ -90,7 +90,7 @@ flowchart TD
 ### L2 jsp.exe startup
 
 From process start to `ppu_run`; see [section 4](#4-startup-sequence). The order is fixed by the Windows loader and `main.cpp`.
-The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:132-173` handles with a two-party rendezvous.
+The order of static constructors across files is not, which `jsp/jsp_net_game.cpp:138-179` handles with a two-party rendezvous.
 
 ### L3 Game glue (`installer/port/jsp/`)
 
@@ -212,31 +212,35 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_online.cpp` | Before `main()`: `repsn.ini` / `community.ini` and `--psnr` / `--username` to the environment of the game's own online (`jsp_online_boot`, `:712-739`, run by a static constructor at `:740`) |
 | `jsp_net_probe.cpp` | Opt-in sys_net call-site probe (toolkit 7905); `jsp_register_net_probe` (`:99`) |
 | `jsp_rollback.cpp` | The three rollback entry points that the start-up code calls: guest reservation (`jsp_rollback.cpp:27`), after the function table (`jsp_rollback.cpp:41`), HLE registrations (`jsp_rollback.cpp:49`) |
-| `jsp_net_game.cpp` | The game side of the session: start decision (`EnvInit`, `:156`), `jsp_net_game_install` (`:1746`), `conn_open` / `conn_close` (`:1656`, `:1717`), `boundary` (`:1399`), match end rules, tick locks, bench, replays, adaptive delay, badge and message line |
-| `jsp_net_online.h` | Pure: the in-game Online page's Netcode choice, the start decision `resolve_env` (`:309-348`), the rollback defaults `kDefaults` (`:204`), the bench depth, the F9 hold |
+| `jsp_net_game.cpp` | The game side of the session: start decision (`EnvInit`, `:162`), `jsp_net_game_install` (`:2331`), `conn_open` / `conn_close` (`:2229`, `:2290`), `boundary` (`:1898`), match end rules, tick locks, bench, replays, adaptive delay, badge and message line |
+| `jsp_net_online.h` | Pure: the in-game Online page's Netcode choice, the start decision `resolve_env` (`:316-354`), the rollback defaults `kDefaults` (`:204`), the bench depth, the F9 hold |
 | `jsp_net_session.cpp`, `jsp_net_session.h` | `UdpMux`, `MessageHub`, `DirectRendezvous`, `PumpThread`, `NetSession` (GekkoNet wrapper: Game, Stress and Replay modes, keepalive thread, host abort) |
 | `jsp_net_glue.h` | Pure: `Glue::iteration`, the per-iteration driver between `NetSession` and the stepper |
 | `jsp_net_m2_link.h` | `M2LinkT` and `M2Pump`: the settings handshake over the `UdpMux` 'S' tag, and its pump thread |
 | `jsp_net_repsn.h`, `jsp_net_repsn_client.h` | `RePsnRendezvous` (a room on the re-psn server, punch, relay) and `PsnrClientTransport` (toolkit 7918's client) |
 | `jsp_net_badge.h` | Pure: the opt-in status badge and status line (`JSP_ROLLBACK_BADGE=1`) |
-| `jsp_net_delay_rule.h` | Pure: the adaptive input delay decision (rule 2 by default) |
+| `jsp_net_delay_rule.h` | Pure: the adaptive input delay decision (rule 2 by default, deadband, depth-trigger stretch limit, opt-in slow-link start) and the time sync's stretch rule |
 | `jsp_net_pick.h` | Pure, not yet used by the game: the two-PC character pick (wire message, `PickAgreement`, `roster_apply`); host test `net_pick_test.sh` |
 | `jsp_net_ko_rule.h` | Pure: KO / time-up end of a match and the live confirmation watermark for a disconnect |
 | `jsp_net_team_rule.h` | Pure: reads the fight's team size; a rollback match is 2 vs 2 only |
 | `jsp_net_debug_gate.h` | Pure: the test switches that apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` |
 | `jsp_host_abort.h` | The frame clock's failure request to the session's keepalive worker |
 | `jsp_session_handshake.h` | Pure: host and client handshake state machines (Hello, Propose, Ack, Start, Cancel) |
-| `jsp_session_registry.h` | Pure: every session setting, synchronized or local, its canonical value, and `host_proposal` (`:215`) |
+| `jsp_session_registry.h` | Pure: every session setting, synchronized or local (`kLocalOnly`; `kLocalPacing` for the rollback pacing keys), its canonical value, and `host_proposal` (`:294`) |
 | `jsp_session_manifest.h` | Pure: the canonical match manifest and control messages |
 | `jsp_session_digest.h` | Pure: SHA-256 of the manifest bytes |
 | `jsp_session_effective.h` | Pure: effective values with the temporary session layer on top; `host_proposal` with startup evidence (`:52`) |
 | `jsp_session_reader.h` | Temporary session inputs for the real settings readers |
 | `jsp_session_settings.h` | Pure: the settings agreement contract and the shared graphics profile (`jpss`) |
-| `jsp_stepper.cpp`, `jsp_stepper.h` | Maps GekkoNet frames to game ticks; replay clock, lockstep clock, canonical pad and pad info hooks, local pad peek, the replay flag `jsp_stepper_in_replay` (`jsp_stepper.cpp:208`) |
+| `jsp_stepper.cpp`, `jsp_stepper.h` | Maps GekkoNet frames to game ticks; replay clock, lockstep clock, canonical pad and pad info hooks, local pad peek, the replay flag `jsp_stepper_in_replay` (`jsp_stepper.cpp:209`) |
 | `jsp_step_effects.h` | Pure: host side effects during a replay (suppressed, deduplicated or held for confirmation) |
-| `jsp_stall_rule.h` | Pure: the frame clock's lost-flip write-off (toolkit 7927) and the 60 s failure |
+| `jsp_stall_rule.h` | Pure: the frame clock's lost-flip write-off (toolkit 7927), the 60 s failure and `stall_cancel_due` (the pump thread's handshake Cancel) |
 | `jsp_snapshot.cpp` | The per-tick snapshot ring on write-watched guest memory: freeze, census, gate, copy workers, thread audit |
 | `jsp_snapshot_core.h`, `jsp_snapshot_flow.h`, `jsp_snapshot_ops.h`, `jsp_snapshot_ring.h`, `jsp_snapshot_sync.h` | Pure parts of the snapshot: range sets, the per-tick decision flow, platform-operation order, the dirty-page undo ring, the park and sync gate |
+| `jsp_snapshot_hostthr.h` | Pure: which host threads the freeze leaves running (GPU driver and D3D runtime threads, by start module and description; `JSP_SNAPSHOT_SKIP_DRIVER=0` freezes them) |
+| `jsp_rb_guard.h` | Pure: the rules of the rollback guards (NULL-call loop count and call-target kinds, desync-first order, write-back skip kinds with the held-thread and stack-depth checks, the loader boundary wait: its bound, the in-place wait step and its limit from the grace, the thread lookup) |
+| `jsp_fs_idle.h` | Pure: the sound barrier's exact idle test (lwcond signal counters, SPU job starts), its causes, and the `JSP_NET_FS_EXACT` / `JSP_NET_FS_MID` switch rules |
+| `jsp_thread_hold.h` | Windows only: `jth::Hold` suspends the helper threads around the register save and write-back |
 | `jsp_thread_registry.cpp`, `jsp_thread_registry.h` | The host thread table for the snapshot freeze, kept by the TLS callback; the audit |
 | `jsp_thread_bit.h` | Pure: guest thread id (1-64) to its bit in a 64-bit mask |
 | `jsp_audit_start.h` | Pure: the background thread-audit worker's start, retried at every scheduled audit, with a synchronous fallback |
@@ -245,7 +249,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | The game's sound archive held in RAM in a rollback session (`jsp_sound_preload_install` from `jsp_net_game_install`, `jsp_sound_preload_fight_start` at each session start; `JSP_SOUND_PRELOAD_MB`, 0 off); the rule file is pure |
 | `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
-### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 205 patches)
+### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 209 patches)
 
 - Compiled into the exe per lift (`CMakeLists.txt:164-169`): `runtime/ppu/ppu_loader.cpp` (ELF load, `ppu_run`, function table,
   indirect calls and `g_ppu_icall_hook` from patch 0500), `ppu_hle.cpp` (`ps3_hle_register_ctx`, `ppu_hle_init`), `ppu_fs.cpp`,
@@ -273,7 +277,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 |---|---|---|---|
 | 1 | TLS callback `jsp_tls_cb` (process attach, then every thread attach and detach) | `jsp/jsp_thread_registry.cpp:41-93` | Runs before the C runtime is set up; reads `JSP_ROLLBACK` and `JSP_SNAPSHOT_THREADS` once and registers threads only then |
 | 2 | Static constructor `JspOnlineInit` calls `jsp_online_boot()` | `jsp/jsp_online.cpp:740` | Reads `repsn.ini` / `community.ini`, parses `--psnr` / `--username` itself, sets the environment, reports with `jsp_net_env_part(2)` (`:738`) |
-| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:173` | The rollback start decision runs when both 2 and 3 have reported |
+| 3 | Static constructor `EnvInit` | `jsp/jsp_net_game.cpp:179` | The rollback start decision runs when both 2 and 3 have reported |
 | 4 | Namespace-scope initialisers | `jsp/feat_3v3.cpp:59` (puts the 15 `SIX_*` defaults), `jsp/jsp_game.cpp:729`, `:1512` | Environment read before `main()` |
 | 5 | Lifted SPU registration constructors | generated `build/spu/...` | inferred from `CMakeLists.txt:178-181` |
 
@@ -318,10 +322,10 @@ Lift-time hooks, baked into L5 by `step_lift`:
 | Entry | Where | When |
 |---|---|---|
 | `frame_clock` thread loop | `main.cpp:342-553` | 60 Hz vblank from the performance counter; `cellGcmTickVBlank` / `TickFlip`, FIFO drain, present on a new guest flip, window messages |
-| `jsp_rollback_clock_turbo` | `jsp_stepper.cpp:546`, called at `main.cpp:381` | every frame-clock pass; replay speed-up while rollback runs |
+| `jsp_rollback_clock_turbo` | `jsp_stepper.cpp:553`, called at `main.cpp:381` | every frame-clock pass; replay speed-up while rollback runs |
 | Guest vblank / flip callbacks | `g_ps3_guest_caller`, `main.cpp:659`, `:716` | the runtime calls the handlers the game registered |
 | Finished-frame hooks | set in `jsp_game.cpp:4903-4923` | called by the D3D12 backend before present (patches 2509-2511, 2920) |
-| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:367-385` | redrawn on change, blended at present (2517) |
+| Present-time overlay | `jsp_port_menu.cpp`, `jsp_net_game.cpp:376-394` | redrawn on change, blended at present (2517) |
 | Pad filters | `jsp_game.cpp` `game_pad_filter`, `jsp_port_menu.cpp`, `jsp_fight_hash.cpp` | once per pad read (6500, 6501) |
 | Indirect-call hook | `training_icall`, `jsp_game.cpp:2686` | every guest indirect call (0500) |
 | Rollback tick | `0x0014EA68` (fight hash), `0x00642C3C` BeginFrame (session) | per simulation tick, rollback only |

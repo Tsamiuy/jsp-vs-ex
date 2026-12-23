@@ -165,6 +165,35 @@ inline bool is_local_only(const char* name)
     for (const LocalSetting& l : kLocalOnly) if (!std::strcmp(l.name, name)) return true;
     return false;
 }
+// Rollback pacing keys that stay per PC and are NOT synchronized: each one changes only WHEN this PC waits, stretches a tick or which frame its own inputs are
+// stamped with (GekkoNet sends every input with its frame, so both PCs simulate the same inputs whatever the two values are), never which inputs a tick
+// simulates. Read once by adapt_settings (jsp_net_game.cpp). session_manifest_test.sh requires that every key adapt_settings reads is listed here (or is a gated test
+// switch, jsp_net_debug_gate.h) and that every key listed here is read there; session_manifest_test.cpp that none is a registry field or a debug switch.
+// JSP_INPUT_DELAY (the start value) is NOT here: it is a registry field the host proposes.
+inline constexpr LocalSetting kLocalPacing[] = {
+    { "JSP_INPUT_DELAY_AUTO", "adaptive input delay on/off: this PC's own delay only" },
+    { "JSP_INPUT_DELAY_RULE", "which decision rule this PC uses for its own delay" },
+    { "JSP_INPUT_DELAY_AUTO_MIN", "this PC's own delay range" }, { "JSP_INPUT_DELAY_AUTO_MAX", "this PC's own delay range" },
+    { "JSP_INPUT_DELAY_AUTO_MARGIN_MS", "rule 1 margin" }, { "JSP_INPUT_DELAY_AUTO_FIRST_MS", "rule 2 first reading" },
+    { "JSP_INPUT_DELAY_AUTO_PCT", "rule 2 percentile" }, { "JSP_INPUT_DELAY_AUTO_SAMPLES", "rule 2 window" },
+    { "JSP_INPUT_DELAY_AUTO_HIGH_PING_MS", "rule 2 margin line" }, { "JSP_INPUT_DELAY_AUTO_HIGH_MARGIN_MS", "rule 2 margin" },
+    { "JSP_INPUT_DELAY_AUTO_UP_VOTES", "rule 2 votes" }, { "JSP_INPUT_DELAY_AUTO_DOWN_VOTES", "rule 2 votes" },
+    { "JSP_INPUT_DELAY_AUTO_DEEP_TICKS", "depth trigger" }, { "JSP_INPUT_DELAY_AUTO_DEEP_COUNT", "depth trigger" },
+    { "JSP_INPUT_DELAY_AUTO_DEEP_WINDOW_MS", "depth trigger" }, { "JSP_INPUT_DELAY_AUTO_HOLD_MS", "depth trigger" },
+    { "JSP_INPUT_DELAY_AUTO_DEADBAND_MS", "deadband around the tick boundaries of this PC's own delay" },
+    { "JSP_INPUT_DELAY_AUTO_DEEP_STRETCH_US", "no depth trigger while this PC's time sync stretches more than this" },
+    { "JSP_INPUT_DELAY_AUTO_SLOW_START", "slow-link start on/off: this PC's own delay only (off unless set to 1)" },
+    { "JSP_INPUT_DELAY_AUTO_SLOW_START_MS", "slow-link start line" }, { "JSP_INPUT_DELAY_AUTO_SLOW_START_DELAY", "slow-link start delay" },
+    { "JSP_INPUT_DELAY_AUTO_SLOW_START_SAMPLES", "slow-link start samples" },
+    { "JSP_ROLLBACK_PREDICTION", "prediction window: how far this PC runs ahead on predicted inputs before it waits; the inputs a tick simulates do not change" },
+    { "JSP_TIMESYNC_GAIN_US", "time sync: how much longer this PC's tick period gets per frame ahead (a wait, not an input)" },
+    { "JSP_TIMESYNC_MAX_US", "time sync: the largest stretch of one tick period on this PC" },
+};
+inline bool is_local_pacing(const char* name)
+{
+    for (const LocalSetting& l : kLocalPacing) if (!std::strcmp(l.name, name)) return true;
+    return false;
+}
 // Debug and measurement switches outside jsp_settings.h that change simulation timing, input, randomness or scene flow. They are
 // debug-only: a session refuses to start while any is in effect (Reason::DebugSwitch). A switch counts only when its value differs from
 // the reader's default behaviour, checked against each reader:
@@ -289,7 +318,7 @@ inline std::string value_text(Id id, uint32_t v)
 enum class TickMode : uint8_t {
     AudioLock, CriLock, CriPerTick, GuestClock, ThreadRegs, ReplayClock, Start, SparseSaving,
     SnapshotLs, SnapshotIo, SnapshotSuspend, SnapshotExclude, HashCount, HashStart, HashScene, HashRngPtrs, HashSetup, HashCamCache, HashFighter,
-    SnapshotSite, SnapshotSiteMs, FsExact, FsMid, LwcondWake, LoaderWait, SnapshotSiteIdle, SnapshotQuiesceFibers,
+    SnapshotSite, SnapshotSiteMs, FsExact, FsMid, LwcondWake, LoaderWait, SnapshotSiteIdle, SnapshotQuiesceFibers, SnapshotSiteRefuseMs,
     Count
 };
 inline constexpr size_t kTickModeCount = static_cast<size_t>(TickMode::Count);
@@ -300,7 +329,7 @@ inline constexpr std::array<const char*, kTickModeCount> kTickModeSuffixes{{
     "FIGHT_HASH", "FIGHT_HASH_START", "FIGHT_HASH_SCENE", "FIGHT_HASH_RNG_PTRS", "FIGHT_HASH_SETUP",
     "FIGHT_HASH_CAM_CACHE", "FIGHT_HASH_FIGHTER",
     "SNAPSHOT_SITE", "SNAPSHOT_SITE_MS", "NET_FS_EXACT", "NET_FS_MID", "LWCOND_WAKE",
-    "NET_LOADER_WAIT", "SNAPSHOT_SITE_IDLE", "SNAPSHOT_QUIESCE_FIBERS"
+    "NET_LOADER_WAIT", "SNAPSHOT_SITE_IDLE", "SNAPSHOT_QUIESCE_FIBERS", "SNAPSHOT_SITE_REFUSE_MS"
 }};
 inline std::string tick_mode_key(TickMode mode)
 {
@@ -331,14 +360,14 @@ inline uint8_t read_tick_mode(TickMode mode, const char* text)
 inline constexpr int tick_mode_bytes(TickMode mode)
 {
     if (mode == TickMode::SnapshotExclude) return 8;
-    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs) return 4;
+    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs || mode == TickMode::SnapshotSiteRefuseMs) return 4;
     return 1;
 }
 
 inline bool valid_tick_mode(TickMode mode, uint64_t value)
 {
     if (mode == TickMode::SnapshotExclude) return true;   // 0 = no effective exclusions; otherwise a fingerprint of the removed pages and byte masks
-    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs) return value <= UINT32_MAX;
+    if (mode == TickMode::HashStart || mode == TickMode::HashCount || mode == TickMode::SnapshotSiteMs || mode == TickMode::SnapshotSiteRefuseMs) return value <= UINT32_MAX;
     return mode == TickMode::CriPerTick ? value >= 1 && value <= 4 : value <= 1;
 }
 
@@ -347,7 +376,7 @@ struct TickModes {
         1, 1, 1, 1, 1, 1, 1, 0,            // audio, clocks, registers and session start
         0, 1, 1, 0,                        // snapshot coverage
         1000000, 1, 0, 0, 1, 0, 0,         // hash window and coverage
-        1, 50, 0, 0, 0, 0, 0, 1           // restore sites, file and fiber barriers
+        1, 50, 0, 0, 0, 0, 0, 1, 0        // restore sites, file and fiber barriers, the restore refusal deadline
     };
     uint64_t& operator[](TickMode mode) { return values[static_cast<size_t>(mode)]; }
     uint64_t operator[](TickMode mode) const { return values[static_cast<size_t>(mode)]; }

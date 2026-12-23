@@ -7,7 +7,7 @@ static int fails = 0;
 int main()
 {
     using namespace jpdg;
-    const char* want[] = { "JSP_NET_LINK", "JSP_AUDIO_TICKLOCK", "JSP_NET_CRI_LOCK", "JSP_NET_GUEST_CLOCK", "JSP_NET_THREAD_REGS", "JSP_ROLLBACK_LIMITED_SAVING", "JSP_ROLLBACK_START",
+    const char* want[] = { "JSP_NET_LINK", "JSP_TEST_SLOW_MS", "JSP_AUDIO_TICKLOCK", "JSP_NET_CRI_LOCK", "JSP_NET_GUEST_CLOCK", "JSP_NET_THREAD_REGS", "JSP_NET_REGS_HOLD", "JSP_NET_REGS_RACE_US", "JSP_ROLLBACK_LIMITED_SAVING", "JSP_ROLLBACK_START",
                            "JSP_ROLLBACK_INPUTS", "JSP_ROLLBACK_INPUTS_SKIP" };
     CHECK(sizeof kGated / sizeof kGated[0] == sizeof want / sizeof want[0]);
     for (const char* k : want) CHECK(is_gated(k));
@@ -33,6 +33,21 @@ int main()
         ig = true; const char* v = honoured(k, "1", true, &ig); CHECK(v && v[0] == '1' && !ig);
         ig = true; CHECK(honoured(k, nullptr, false, &ig) == nullptr && !ig);
     }
+    // the snapshot's site-rule switches (jsp_snapshot.cpp snap_gated): the same rule
+    const char* want_snap[] = { "JSP_SNAPSHOT_SITE_SAFE" };
+    CHECK(sizeof kGatedSnap / sizeof kGatedSnap[0] == sizeof want_snap / sizeof want_snap[0]);
+    for (const char* k : want_snap) {
+        CHECK(is_gated(k));
+        ig = false; CHECK(honoured(k, "none", false, &ig) == nullptr && ig);   // set on one PC without the allow switch: the default applies, reported
+        ig = true; const char* v = honoured(k, "none", true, &ig); CHECK(v && !std::strcmp(v, "none") && !ig);
+    }
+    // the barrier switches that ARE compared between the PCs (TickMode::FsExact / FsMid / LwcondWake / LoaderWait) stay ungated: gating them would drop a value one PC set
+    // while the other kept it, and the comparison would then see equal values for different behaviour
+    CHECK(!is_gated("JSP_NET_FS_EXACT") && !is_gated("JSP_NET_FS_MID") && !is_gated("PS3_LWCOND_WAKE") && !is_gated("JSP_NET_LOADER_WAIT") && !is_gated("JSP_NET_CRI_PER_TICK"));
+    // control: the hold's two switches are not compared, so each is gated (set on one PC without the allow switch: dropped and reported)
+    ig = false; CHECK(honoured("JSP_NET_REGS_HOLD", "0", false, &ig) == nullptr && ig);
+    ig = false; CHECK(honoured("JSP_NET_REGS_RACE_US", "500", false, &ig) == nullptr && ig);
+    CHECK(!is_gated("JSP_SNAPSHOT_SITE") && !is_gated("JSP_SNAPSHOT_SITE_MS") && !is_gated("JSP_SNAPSHOT_SITE_REFUSE_MS") && !is_gated("JSP_SNAPSHOT_SITE_IDLE"));   // the compared ones stay ungated
     CHECK(!is_gated("JSP_FIGHT_HASH") && !is_gated("JSP_FIGHT_HASH_START") && !is_gated("JSP_FIGHT_HASH_SCENEX"));   // the hash itself and its window stay ungated
     // an ungated key passes through (the gate is not a general filter)
     ig = true; CHECK(honoured("JSP_ROLLBACK_BADGE", "1", false, &ig) && !ig);
