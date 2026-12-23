@@ -60,6 +60,8 @@
 #include "jsp_snapshot_sync.h"
 #include "jsp_snapshot_flow.h"
 #include "jsp_thread_registry.h"
+#include "jsp_net_debug_gate.h"
+#include "jsp_snapshot_hostthr.h"   // jsh: GPU driver threads the freeze leaves running (JSP_SNAPSHOT_SKIP_DRIVER)
 #include "jsp_audit_start.h"   // jau::Starter: the background audit worker's start and the synchronous fallback (registry_audit_tick)
 
 #ifdef _WIN32
@@ -157,6 +159,21 @@ unsigned g_sync_tries = 2000;       // JSP_SNAPSHOT_SYNC_TRIES
 unsigned g_sync_ms = 0;             // JSP_SNAPSHOT_SYNC_MS: wall-time budget of the commit gates since the last budget reset (0 = none; rollback mode sets kGateBudgetMs of jsp_net_game.cpp)
 double g_gate_used_ms = 0;          // gate time (waits, freezes, resumes) summed since the last jsp_snapshot_ext_budget_reset(): ONE budget across all gates between two session updates
 void (*g_idle_hook)() = nullptr;     // jsp_snapshot_ext_set_idle_hook(): called every ~20 ms from the gate's waits so the network is serviced while a commit waits (main thread only)
+// FIX (NULL-call loop): jsp_snapshot_ext_set_stop_hook(): asked between the gate's tries; nonzero = give up now (a guest thread loops on NULL calls, so
+// nothing the gate waits for will come): the gate fails at once instead of after its 15 s budget.
+int (*g_stop_hook)() = nullptr;
+// the last rollback was REFUSED by the site rule (jsy::Cfg::site_refuse_ms) before any memory was touched: jsp_snapshot_ext_rollback returns 3.
+bool g_rb_refused = false; uint32_t g_rb_refusals = 0;
+// FIX: JSP_SNAPSHOT_SITE_SAFE changes the restore outcome of this PC alone and is not in the settings handshake (JSP_SNAPSHOT_SITE_IDLE and _REFUSE_MS are: TickMode): honoured only with
+// JSP_ROLLBACK_ALLOW_DEBUG=1 (jsp_net_debug_gate.h, kGatedSnap), else the built-in default applies and one line says the value was ignored.
+const char* snap_gated(const char* key)
+{
+    const char* a = std::getenv(jpdg::kAllowKey); bool ignored = false;
+    const char* v = jpdg::honoured(key, std::getenv(key), a && *a && a[0] != '0', &ignored);
+    if (ignored) std::fprintf(stderr, "[snap] %s=%s ignored: a rollback test switch, honoured only with %s=1 (set on one PC alone it changes what a restore does)\n", key, std::getenv(key), jpdg::kAllowKey);
+    return v;
+}
+std::string g_site_safe = "CRI";   // JSP_SNAPSHOT_SITE_SAFE: comma-separated thread name prefixes whose moves keep the short give-up ("none" = no thread)
 Clock::time_point g_idle_last = Clock::now();
 unsigned gate_budget_ms()            // what is left of g_sync_ms; 1 when used up (the gate then tries once more and fails loudly)
 {
@@ -404,6 +421,112 @@ std::atomic<uint32_t> g_exempt_tid[kExempt];
 void exempt_add(uint32_t tid) { for (auto& e : g_exempt_tid) { uint32_t z = 0; if (e.compare_exchange_strong(z, tid)) return; } }
 bool freeze_exempt(unsigned long tid) { for (const auto& e : g_exempt_tid) { const uint32_t x = e.load(std::memory_order_relaxed); if (!x) return false; if (x == tid) return true; } return false; }
 
+// ENHANCEMENT (rollback latency, freeze tail): GPU driver / graphics runtime threads are left running by the freeze (why it is safe:
+// jsp_snapshot_hostthr.h). JSP_SNAPSHOT_SKIP_DRIVER=0 freezes them as before. Classified outside the freeze (threads running: the start module lookup
+// takes the loader lock, the description allocates); inside the freeze only GetThreadTimes (a plain query, no lock, no allocation) confirms that the
+// handle still names the thread that was classified.
+bool g_skip_drv = true;
+jsh::SkipList g_drv_skip;                          // registry mode: rebuilt by drv_refresh() in prepare(), read by suspend()
+jsh::Ent g_drv_ent[jtr::kSlots];                   // registry mode: per slot (main thread only)
+uint32_t g_drv_pass = 0, g_drv_lines = 0;
+std::atomic<uint32_t> g_drv_left{0};               // threads left running, summed over every freeze pass (logged with the driver lines)
+#ifdef _WIN32
+uint64_t thread_ctime(HANDLE h)
+{
+    FILETIME c{}, e{}, k{}, u{};
+    if (!GetThreadTimes(h, &c, &e, &k, &u)) return 0;
+    return ((uint64_t)c.dwHighDateTime << 32) | c.dwLowDateTime;
+}
+// The class from the start address (ThreadQuerySetWin32StartAddress = 9); `start` gets module+offset for the log.
+jsh::Cls drv_start_class(HANDLE h, char* start, size_t n)
+{
+    std::snprintf(start, n, "?");
+    using Q = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+    static const Q q = reinterpret_cast<Q>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread")));
+    void* sa = nullptr;
+    if (!q || q(h, 9, &sa, sizeof sa, nullptr) != 0 || !sa) return jsh::Maybe;
+    HMODULE m = nullptr; char path[MAX_PATH] = {0};
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)sa, &m) || !GetModuleFileNameA(m, path, sizeof path)) {
+        std::snprintf(start, n, "0x%llx", (unsigned long long)(uintptr_t)sa);
+        return jsh::Maybe;
+    }
+    const char* b = std::strrchr(path, '\\'); b = b ? b + 1 : path;
+    std::snprintf(start, n, "%s+0x%llx", b, (unsigned long long)((uintptr_t)sa - (uintptr_t)m));
+    return jsh::from_start(b, m == GetModuleHandleA(nullptr));
+}
+// The thread's description in UTF-8 ("" = none or unreadable; Windows 10 1607+, looked up).
+void drv_name(HANDLE h, char* out, size_t n)
+{
+    out[0] = 0;
+    using GTD = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    static const GTD gtd = reinterpret_cast<GTD>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription")));
+    PWSTR w = nullptr;
+    if (!gtd || FAILED(gtd(h, &w)) || !w) return;
+    if (w[0] && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, nullptr, nullptr) <= 0) out[0] = 0;
+    LocalFree(w);
+}
+// One line per thread the freeze starts to leave running (threads running; at most 40 per process).
+void drv_log(unsigned long tid, HANDLE h, const char* start, const char* name)
+{
+    if (g_drv_lines >= 40) return;
+    g_drv_lines++;
+    std::fprintf(stderr, "[snap] freeze leaves a GPU driver thread running: tid %lu start %s name \"%s\" prio %d (%u left running so far over all freeze passes; JSP_SNAPSHOT_SKIP_DRIVER=0 freezes it)\n",
+                 tid, start, name[0] ? name : "unnamed", GetThreadPriority(h), g_drv_left.load(std::memory_order_relaxed));
+}
+// Toolhelp mode (collect_threads, threads running): classify one thread now, with no cache. true = leave it running.
+bool drv_classify_now(unsigned long tid, HANDLE h)
+{
+    char start[160], name[96];
+    jsh::Cls c = drv_start_class(h, start, sizeof start);
+    name[0] = 0;
+    if (c == jsh::Maybe) { drv_name(h, name, sizeof name); if (jsh::driver_name(name)) c = jsh::Driver; }
+    if (c != jsh::Driver) return false;
+    static uint32_t seen[64]; static int ns = 0;   // log each tid once
+    bool known = false;
+    for (int i = 0; i < ns; i++) known = known || seen[i] == (uint32_t)tid;
+    if (!known) { if (ns < 64) seen[ns++] = (uint32_t)tid; if (!name[0]) drv_name(h, name, sizeof name); drv_log(tid, h, start, name); }
+    return true;
+}
+// Registry mode, prepare() (threads running, outside any freeze): classify the LIVE slots that are new since the last pass and rebuild the skip list.
+// A slot read here can change under us (its thread ends): the creation time is read again after every query, and the freeze compares it a last time.
+// MUST NOT run while threads are suspended or the registry's birth gate is raised: GetModuleHandleExA / GetModuleFileNameA take the loader lock, and a
+// thread born during a freeze waits in its TLS attach callback HOLDING it (jsp_thread_registry.h). GateOps::suspend resumes (freeze_end) before it calls
+// prepare() again on a retry; keep that order. If the gate is up anyway, nothing is classified and every thread is frozen (the old way).
+void drv_refresh()
+{
+    g_drv_skip.clear();
+    g_drv_pass++;
+    jtr::Registry& R = jsp_thread_registry();
+    if (R.freezing.load(std::memory_order_seq_cst)) return;   // never expected: see above
+    for (int i = 0; i < jtr::kSlots; i++) {
+        jsh::Ent& e = g_drv_ent[i];
+        if (R.s[i].state.load(std::memory_order_acquire) != jtr::Live) { e = jsh::Ent(); continue; }
+        const uint32_t tid = R.s[i].tid; void* const h = R.s[i].h;
+        if (R.s[i].state.load(std::memory_order_acquire) != jtr::Live || !h) { e = jsh::Ent(); continue; }
+        char start[160] = "?", name[96] = "";
+        if (e.cls == jsh::Unknown || e.tid != tid || e.h != h) {
+            e = jsh::Ent(); e.tid = tid; e.h = h;
+            e.ctime = thread_ctime((HANDLE)h);
+            e.cls = e.ctime ? drv_start_class((HANDLE)h, start, sizeof start) : jsh::Other;
+            if (thread_ctime((HANDLE)h) != e.ctime) { e = jsh::Ent(); continue; }   // the handle changed meaning under the query: classify again next pass
+        }
+        if (jsh::want_name_check(e, g_drv_pass)) {
+            drv_name((HANDLE)h, name, sizeof name);
+            if (thread_ctime((HANDLE)h) != e.ctime) { e = jsh::Ent(); continue; }
+            jsh::name_checked(e, jsh::driver_name(name));
+        }
+        if (e.cls != jsh::Driver) continue;
+        if (!e.logged) {
+            e.logged = true;
+            if (!std::strcmp(start, "?")) (void)drv_start_class((HANDLE)h, start, sizeof start);
+            if (!name[0]) drv_name((HANDLE)h, name, sizeof name);
+            drv_log(tid, (HANDLE)h, start, name);
+        }
+        g_drv_skip.add(tid, h, e.ctime);
+    }
+}
+#endif
+
 struct Th { void* h; unsigned long tid; bool paused = false, context = false; uintptr_t ip = 0; bool gone = false; };
 // Why the last enumeration / freeze failed (raw numbers; formatted only after the threads run again). step: 1 snapshot, 2 enumeration end, 3 OpenThread, 4 SuspendThread, 5 GetThreadContext.
 // run soak-s1 stopped with a bare `failures=0x1` at k=3943, right after cellAudio's thread reported a failed endpoint, i.e. a thread was coming or going.
@@ -438,6 +561,7 @@ std::vector<Th> collect_threads(bool* complete, PauseFail* why = nullptr, unsign
     for (; found; found = Thread32Next(s, &t)) {
         if (t.th32OwnerProcessID != pid || t.th32ThreadID == self || freeze_exempt(t.th32ThreadID)) continue;
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, t.th32ThreadID);
+        if (h && g_skip_drv && drv_classify_now(t.th32ThreadID, h)) { CloseHandle(h); g_drv_left.fetch_add(1, std::memory_order_relaxed); continue; }   // a GPU driver thread: left running
         if (h) v.push_back({h, t.th32ThreadID});
         else {
             const DWORD e = GetLastError();
@@ -540,6 +664,9 @@ struct Suspended {
             jtr::Registry& R = jsp_thread_registry();
             R.reclaim([](void* h) { jsp_thread_registry_close(h); }, [](void* h) { return jsp_thread_registry_ended(h); });
             th.clear(); th.reserve(jtr::kSlots); complete = true;
+#ifdef _WIN32
+            if (g_skip_drv) drv_refresh(); else g_drv_skip.clear();   // the GPU driver threads this freeze leaves running
+#endif
             return;
         }
         ppu_alive_at_listing = ppu_alive_mask(); th = collect_threads(&complete, &fail, &gone_n);
@@ -564,7 +691,14 @@ struct Suspended {
             const size_t n = R.copy_live(buf, jtr::kSlots, (uint32_t)GetCurrentThreadId(), &ovf);
             if (ovf) { fail = {7, 0, 2}; return false; }
             th.clear();
-            for (size_t i = 0; i < n; i++) if (!freeze_exempt(buf[i].tid)) th.push_back({buf[i].h, buf[i].tid});   // capacity reserved in prepare(); exempt threads stay running
+            for (size_t i = 0; i < n; i++) {
+                if (freeze_exempt(buf[i].tid)) continue;   // exempt threads stay running
+                // a GPU driver thread classified by drv_refresh() stays running; the creation time proves the handle still names that thread
+                // (GetThreadTimes: a plain query, no lock, no allocation)
+                // (tid and handle first: only the few listed driver threads cost a GetThreadTimes inside the freeze)
+                if (g_drv_skip.find(buf[i].tid, buf[i].h) && g_drv_skip.skip(buf[i].tid, buf[i].h, thread_ctime((HANDLE)buf[i].h))) { g_drv_left.fetch_add(1, std::memory_order_relaxed); continue; }
+                th.push_back({buf[i].h, buf[i].tid});   // capacity reserved in prepare()
+            }
             ppu_alive_at_listing = ppu_alive_mask();
         }
         for (Th& t : th) {
@@ -811,6 +945,7 @@ struct GateOps {
         }
     }
     bool resume() { return sp.resume(); }
+    bool stop() { return g_stop_hook && g_stop_hook() != 0; }   // the session's NULL-call loop flag (jsy::stop_)
     // frozen: a fresh page-readability cache by default (the unfrozen precheck reuses the per-tick one). ENHANCEMENT (rollback latency, A/B):
     // JSP_SNAPSHOT_LWM_CACHE=keep keeps it while the committed layout is unchanged (lwm_cache_keep): measured 7.6 ms of the 8 ms census per sample was this re-query.
     void sample(jsy::View* v) {
@@ -1233,7 +1368,9 @@ struct WwOps {
             g_layout_redo_count++; g_gate_used_ms += ms_since(t_redo);   // the walk and the re-discovery count against the gate budget
         }
         g_last_gate_reasons = gr.reasons;
-        if (g_ext && gr.suspended) rsx_write_guard(k, restore_to, saved, gr.view);   // threads frozen: the ring of RSX-side writes is stable
+        // threads frozen: the ring of RSX-side writes is stable. FIX: not for a gate that captures nothing (a refused restore, a stopped or failed
+        // gate): its view would become the guard's previous capture, and a hazard it set is sticky (the next match's first commit would fail on it)
+        if (g_ext && gr.suspended && gr.ok) rsx_write_guard(k, restore_to, saved, gr.view);
         census_ms = gop.sample_ms; presample_ms = gop.presample_ms; gate_wait_ms = gop.wait_ms;
         t_frozen = gop.t_frozen; frozen = gr.suspended;
         no_saved = restore_to != kNoTick && !saved;
@@ -1518,9 +1655,31 @@ bool ww_layout_changed_full()
     return true;
 }
 
-// One commit (restore_to == kNoTick) or one rollback of the ring; the caller (jsf::ww_pass_end) has already ruled out a layout change. false = fatal (capture_failed ran).
+// FIX (JSP_SNAPSHOT_SITE_SAFE): the guest threads whose name starts with one of the safe prefixes (bit tid - 1), threads running (before a restore's gate).
+// A thread id is reused after a thread ends, so the mask is read again for every restore.
+uint64_t site_safe_mask()
+{
+    uint64_t m = 0;
+    if (g_site_safe.empty()) return 0;
+    for (uint32_t t = 1; t < (uint32_t)jsy::kThr; t++) {
+        uint64_t o[5] = {}; char nm[64] = {0};
+        if (ps3_ppu_thread_view(t, o, nm) && jsy::name_has_prefix(nm, g_site_safe.c_str())) m |= jtb::thread_bit(t);   // ASCII case ignored ("CriThread")
+    }
+    return m;
+}
+std::string tid_list(uint64_t m)   // "18,20" ("-" = none), for the site lines
+{
+    std::string s;
+    for (uint32_t t = 1; t <= 64; t++) if (jtb::has_thread(m, t)) { if (!s.empty()) s += ','; s += std::to_string(t); }
+    return s.empty() ? std::string("-") : s;
+}
+
+// One commit (restore_to == kNoTick) or one rollback of the ring; the caller (jsf::ww_pass_end) has already ruled out a layout change. false = fatal (capture_failed ran),
+// except a rollback the site rule refused before anything was copied (g_rb_refused; FIX): nothing failed, the caller ends the fight.
 bool ww_transaction(uint32_t k, ppu_context* c, uint32_t restore_to)
 {
+    g_rb_refused = false;
+    if (restore_to != kNoTick && g_cfg.block_site && g_cfg.site_refuse_ms) g_cfg.site_safe_mask = site_safe_mask();
     if (restore_to != kNoTick && g_quiesce >= 2 && !g_views.is_clean(restore_to)) {   // only a tick whose capture was clean is a rollback target
         std::fprintf(stderr, "[snap] rollback k=%u -> tick %u refused: the capture of that tick has no clean census (never stored, or it had blocking reasons)\n", k, restore_to);
         capture_failed("WW ROLLBACK-TARGET-NOT-CLEAN"); return false;
@@ -1571,6 +1730,26 @@ bool ww_transaction(uint32_t k, ppu_context* c, uint32_t restore_to)
         if (restore_to == kNoTick) g_last_commit_notes = op.gr.verdict.notes;   // commits log on a change of the note set, on a block, and every 300th tick
     }
     op.verification_line(restore_to == kNoTick ? "commit" : "rollback");
+    // a restore the site rule refused. The gate stopped before collect / apply: guest memory, the ring and the write watch are as they were.
+    // Not a capture failure (rollback stays usable for the next match in this process); the caller ends this fight.
+    if (restore_to != kNoTick && op.gr.site_refused && !(result.failures & ~(unsigned)jso::Pause)) {
+        g_rb_refused = true; g_rb_refusals++;
+        static const char* const kWhy[4] = {"?", "parked at another wait site (its job ended or changed: it cannot come back)", "still running after JSP_SNAPSHOT_SITE_REFUSE_MS",
+                                            "the gate's time budget or tries ran out with only the site blocking"};
+        std::fprintf(stderr, "[snap] site k=%u -> tick %u REFUSED after %lld ms: thread(s) %s away from their wait site at the save, %s (first: tid=%u lr 0x%08X -> 0x%08X; all moved %s, running %s; safe prefixes \"%s\"): nothing restored, the fight ends (JSP_SNAPSHOT_SITE_REFUSE_MS=0 restores anyway)\n",
+                     k, restore_to, op.gr.site_refused_ms, tid_list(op.gr.site_unsafe).c_str(), kWhy[op.gr.site_refuse_why & 3], op.gr.site_tid, op.gr.site_lr_was, op.gr.site_lr_now,
+                     tid_list(op.gr.site_mask).c_str(), tid_list(op.gr.verdict.site_running).c_str(), g_site_safe.c_str());
+        return false;
+    }
+    if (op.gr.stopped) {   // the session's stop hook (a guest NULL-call loop): the guest state is broken, give up now instead of after the gate budget
+        std::fprintf(stderr, "[snap] gate stopped at k=%u (%s): a guest thread is looping on NULL calls, nothing the gate waits for will come (reasons=0x%X)\n", k, restore_to == kNoTick ? "commit" : "rollback", op.gr.reasons);
+        // FIX: like a refusal, not a capture failure when only the pause failed: the gate stopped before collect / apply, so memory, the ring and the write watch are as
+        // they were and the threads are running again; the caller ends the match, and the session end drops the ring, so the next match baselines afresh. capture_failed
+        // would set g_failed for the rest of the process (every later match refused at its first commit until a restart). A rollback is reported as 3, as a refusal;
+        // the caller tells the two apart by its stop flag. Any other failure bit (a resume that failed, ...) is still fatal below.
+        if (!(result.failures & ~(unsigned)jso::Pause)) { if (restore_to != kNoTick) g_rb_refused = true; return false; }
+        capture_failed("WW gate stopped (guest NULL-call loop)", result.failures); return false;
+    }
     if (op.fw_pages) { std::fprintf(stderr, "[snap] FROZEN-WRITES k=%u %s pages=%u first=0x%08X: guest pages written between the freeze's collect/reset and the resume (a thread the freeze did not cover, or main)\n", k, restore_to == kNoTick ? "commit" : "rollback", op.fw_pages, op.fw_first); }
     if (!result.ok()) { capture_failed("WW tick transaction", result.failures); return false; }
     if (restore_to == kNoTick) {
@@ -1595,8 +1774,9 @@ bool ww_transaction(uint32_t k, ppu_context* c, uint32_t restore_to)
         return true;
     }
     if (op.gr.site_waited || (op.gr.first_notes & jsy::NSiteMoved))   // a thread was parked elsewhere than at the target's save (first sample): JSP_SNAPSHOT_SITE=1 waits for it
-        std::fprintf(stderr, "[snap] site k=%u -> tick %u tid=%u lr 0x%08X -> 0x%08X waited=%d gave_up=%d still_moved=%u\n", k, restore_to,
-                     op.gr.site_tid, op.gr.site_lr_was, op.gr.site_lr_now, op.gr.site_waited ? 1 : 0, op.gr.site_gave_up ? 1 : 0, op.gr.verdict.site_moved);
+        std::fprintf(stderr, "[snap] site k=%u -> tick %u tid=%u lr 0x%08X -> 0x%08X waited=%d gave_up=%d still_moved=%u moved=%s unsafe=%s settles=%u\n", k, restore_to,
+                     op.gr.site_tid, op.gr.site_lr_was, op.gr.site_lr_now, op.gr.site_waited ? 1 : 0, op.gr.site_gave_up ? 1 : 0, op.gr.verdict.site_moved,
+                     tid_list(op.gr.site_mask).c_str(), tid_list(op.gr.site_unsafe).c_str(), op.gr.site_settles);
     std::fprintf(stderr, "[snap] ww-rollback k=%u -> tick %u ok=1 pages=%u pending=%zu collect=%.3f rollback=%.3f suspend=%.3f total=%.3f ms prep=%.3f ms reset=%.3f%s\n", k, restore_to,
                  g_ring.stats().last_rollback_pages, g_ww_slots.size(), op.collect_ms, op.apply_ms, op.suspend_ms, total_ms, prep_ms, op.reset_ms, tail);
     rng_line("restored", restore_to);
@@ -1671,7 +1851,7 @@ void flush_rounds()
     for (; reported < g_drv.round() && reported < g_drv.results().size(); reported++) {
         const jss::RoundResult& rr = g_drv.results()[reported];
         std::fprintf(stderr, "[snap] round %zu done: S=%u K=%u %s bad_ticks=%u missing=%u first_bad_tick=%d first_bad_component=%s%s\n", reported, rr.S, rr.K,
-                     rr.aborted ? "ABORTED-LAYOUT-CHANGE" : rr.equal ? "EQUAL" : "MISMATCH", rr.bad_ticks, rr.missing, rr.first_bad_tick,
+                     rr.aborted ? (rr.refused ? "ABORTED-ROLLBACK-REFUSED" : "ABORTED-LAYOUT-CHANGE") : rr.equal ? "EQUAL" : "MISMATCH", rr.bad_ticks, rr.missing, rr.first_bad_tick,
                      rr.first_bad_comp >= 0 ? jss::kCompNameImpl[rr.first_bad_comp] : (rr.first_bad_tick ? "all-only" : "-"), rr.layout_diverged ? " layout-changed-in-replay" : "");
         if (!g_soak) continue;
         g_ss.rounds++; g_ss.k_sum += rr.K; if (rr.K > g_ss.k_max) g_ss.k_max = rr.K;
@@ -1699,6 +1879,7 @@ struct WwEnv {
     bool rebaseline(uint32_t kk) { ww_baseline(kk, c, false); return g_on; }
     bool commit(uint32_t kk) { return ww_transaction(kk, c, kNoTick); }
     bool rollback(uint32_t kk, uint32_t to) { g_t_rb = Clock::now(); g_t_rb_valid = true; return ww_transaction(kk, c, to); }
+    bool refused() const { return g_rb_refused; }   // FIX: the last rollback was refused by the site rule (nothing restored, nothing failed)
     void saved(uint32_t kk) { g_save_k = kk; g_pass1 = true; }
     void restored() { g_pass1 = false; }
     void flush_rounds() { ::flush_rounds(); }
@@ -1719,7 +1900,7 @@ void report()
         const jss::RoundResult& r = g_drv.results()[i];
         if (g_soak && r.done && r.equal) continue;   // soak: the equal rounds were printed as they finished; the end lists only the rest
         std::fprintf(stderr, "[snap] round %zu S=%u K=%u %s bad_ticks=%u missing=%u first_bad_tick=%d first_bad_component=%s\n", i, r.S, r.K,
-                     !r.done ? "NOT-FINISHED" : r.aborted ? "ABORTED-LAYOUT-CHANGE" : r.equal ? "EQUAL" : "MISMATCH", r.bad_ticks, r.missing, r.first_bad_tick,
+                     !r.done ? "NOT-FINISHED" : r.aborted ? (r.refused ? "ABORTED-ROLLBACK-REFUSED" : "ABORTED-LAYOUT-CHANGE") : r.equal ? "EQUAL" : "MISMATCH", r.bad_ticks, r.missing, r.first_bad_tick,
                      r.first_bad_comp >= 0 ? jss::kCompNameImpl[r.first_bad_comp] : (r.first_bad_tick ? "all-only" : "-"));
     }
     if (g_soak) soak_line(g_drv.results().size());
@@ -1765,6 +1946,15 @@ extern "C" int jsp_snapshot_init(uint32_t hash_start, uint32_t hash_n)
     ev = std::getenv("JSP_SNAPSHOT_SYNC_STRICT"); g_cfg.strict = ev && *ev && ev[0] != '0';
     ev = std::getenv("JSP_SNAPSHOT_SITE"); g_cfg.block_site = ev && *ev && ev[0] != '0';
     ev = std::getenv("JSP_SNAPSHOT_SITE_MS"); if (ev && *ev) g_cfg.site_wait_ms = (unsigned)std::strtoul(ev, nullptr, 10);
+    // a moved thread outside the safe prefixes is waited for up to JSP_SNAPSHOT_SITE_REFUSE_MS, then the restore is refused (0 = off: the give-up above)
+    ev = std::getenv("JSP_SNAPSHOT_SITE_REFUSE_MS"); if (ev && *ev) g_cfg.site_refuse_ms = (unsigned)std::strtoul(ev, nullptr, 10);
+    ev = snap_gated("JSP_SNAPSHOT_SITE_SAFE"); if (ev) g_site_safe = ev;
+    // FIX: a thread idle at the save and inside a job at the restore (the file loader @0x0052E658, the job server's receive @0x00578568, the job workers'
+    // @0x00538218 and the video server's @0x00644F28 idle waits) comes back when the job ends: the long wait, not the early refusal (jsy::Cfg::idle_lr).
+    // JSP_SNAPSHOT_SITE_IDLE=0 = every thread parked elsewhere is refused at site_wait_ms (compared between the PCs: TickMode::SnapshotSiteIdle).
+    ev = std::getenv("JSP_SNAPSHOT_SITE_IDLE"); if (!(ev && ev[0] == '0')) for (uint32_t lr : {0x0052E658u, 0x00578568u, 0x00538218u, 0x00644F28u}) g_cfg.add_idle(lr);
+    if (g_cfg.block_site && g_cfg.site_refuse_ms)
+        std::fprintf(stderr, "[snap] site rule: a restore waits %u ms for a moved thread named \"%s\"*, %u ms for any other, then is refused (the fight ends); idle sites that wait the long time: %d (JSP_SNAPSHOT_SITE_IDLE)\n", g_cfg.site_wait_ms, g_site_safe.c_str(), g_cfg.site_refuse_ms, g_cfg.n_idle);
     ev = std::getenv("JSP_SNAPSHOT_SYNC_MS"); if (ev && *ev) g_sync_ms = (unsigned)std::strtoul(ev, nullptr, 10);
     ev = std::getenv("JSP_SNAPSHOT_SYNC_TRIES"); if (ev && *ev) g_sync_tries = (unsigned)std::strtoul(ev, nullptr, 10);
     ev = std::getenv("JSP_SNAPSHOT_QUIESCE"); g_quiesce = ev && *ev ? (ev[0] == '2' ? 2 : ev[0] == '1' ? 1 : 0) : 0;
@@ -1794,6 +1984,8 @@ extern "C" int jsp_snapshot_init(uint32_t hash_start, uint32_t hash_n)
         }
     }
     ev = std::getenv("JSP_SNAPSHOT_LS"); g_ls = ev && *ev && ev[0] != '0';
+    ev = std::getenv("JSP_SNAPSHOT_SKIP_DRIVER"); g_skip_drv = !(ev && *ev == '0');   // (jsp_snapshot_hostthr.h)
+    std::fprintf(stderr, "[snap] GPU driver threads: %s (JSP_SNAPSHOT_SKIP_DRIVER)\n", g_skip_drv ? "left running by the freeze (=0 freezes them, the old way)" : "frozen with the others (=0)");
     ev = std::getenv("JSP_SNAPSHOT_DIRTY"); g_dirty = ev && *ev && ev[0] != '0';
     ev = std::getenv("JSP_SNAPSHOT_WW"); g_ww = ev && *ev && ev[0] != '0' ? (ev[0] == '2' ? 2 : 1) : 0;
     ev = std::getenv("JSP_SNAPSHOT_WW_DEPTH"); if (ev && *ev) g_ww_depth = (uint32_t)std::strtoul(ev, nullptr, 10);
@@ -1961,7 +2153,8 @@ extern "C" uint32_t jsp_snapshot_ext_hash(uint32_t k)
     if (h) g_cw.saved(k, false);   // a hash-only save of a re-run tick also ends its recovery (cost window)
     return h;
 }
-// Restore the state with `to` completed ticks while `k` ticks are done now.
+// Restore the state with `to` completed ticks while `k` ticks are done now. 3 (FIX) = refused by the site rule before any memory was touched: nothing
+// failed, the snapshot stays usable (the caller ends the fight; jsp_snapshot_ext_session_end drops the ring).
 extern "C" int jsp_snapshot_ext_rollback(uint32_t k, uint32_t to, ppu_context* c)
 {
     if (!jsp_snapshot_ext_active()) return 0;
@@ -1973,8 +2166,9 @@ extern "C" int jsp_snapshot_ext_rollback(uint32_t k, uint32_t to, ppu_context* c
     g_cw.rollback_begin(k, to);   // ENHANCEMENT (measurement): the recovery runs until the save of tick k (cost window)
     const bool ok = env.rollback(k, to);
     if (!ok) g_cw.rollback_failed();
-    return ok ? 1 : 0;
+    return jsf::ext_rollback_code(ok, g_rb_refused, g_on);
 }
+extern "C" void jsp_snapshot_ext_set_stop_hook(int (*fn)()) { g_stop_hook = fn; }   // see g_stop_hook
 // Entries the ring evicted because its page POOL was short while an entry slot was free (the reachable depth shrank). 0 = fine; > 0 = the pool is too small
 // (JSP_SNAPSHOT_WW_POOL). The SPAN newest-oldest is not a signal: after a rollback of >= 2 ticks it is below the depth until the ring refills.
 extern "C" uint64_t jsp_snapshot_ext_pool_evicted(void)
@@ -1991,6 +2185,7 @@ extern "C" void jsp_snapshot_ext_set_idle_hook(void (*fn)()) { g_idle_hook = fn;
 extern "C" void jsp_snapshot_ext_guard_summary(void)   // session end: how often RSX-side writes into saved memory happened (the log-only measurement)
 {
     if (g_ext) g_cw.maybe_print(true);   // ENHANCEMENT (measurement): the last cost window of the session
+    if (g_ext && g_rb_refusals) std::fprintf(stderr, "[snap] restores refused by the site rule in this process: %u\n", g_rb_refusals);
     if (!g_ext || !g_rg_commits) return;
     rsx_guard_flush_log();
     std::fprintf(stderr, "[snap] RSX write guard summary: %u commits checked, %u with the previous capture RSX-pending, %u of those had saved-memory RSX writes (data %u, label/semaphore %u, ring wraps %u); %u RSX-side main-memory writes noted in all; hazard=%d; ring extensions (committed set grew, history kept): %u; frozen layout walks %llu (mean %.3f ms, max %.3f ms, skipped %llu), re-checks %u\n",
@@ -2009,5 +2204,7 @@ extern "C" void jsp_snapshot_ext_session_end(void)
     g_ext_hash = 0; g_ext_hash_tick = 0;
     g_cw.rollback_failed();   // no recovery is open across sessions
     g_gate_used_ms = 0;
+    // FIX: the RSX write guard's hazard is about this session's saved memory, which is gone; sticky, it would fail the next match's first commit
+    g_rsx_hazard = false; g_rsx_hazard_logged = false; g_rsx_prev_set = false; g_rsx_prev_pending = false;
 }
 extern "C" int jsp_snapshot_ext_rsx_write_hazard(void) { return g_rsx_hazard ? 1 : 0; }   // an RSX-side write into guest memory happened with commands pending at a commit (write guard)

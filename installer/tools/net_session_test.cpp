@@ -113,6 +113,8 @@ static int tick_modes_test(const std::string& scenario)
             host_modes[TickMode::SnapshotSiteMs] = 1000;
         }
     }
+    if (scenario == "snapshot_site_refuse_ms") host_modes[TickMode::SnapshotSiteRefuseMs] = 1500;
+    if (scenario == "snapshot_site_idle") host_modes[TickMode::SnapshotSiteIdle] = 1;
     if (scenario == "hash_scene") client_modes[TickMode::HashScene] = read_tick_mode(TickMode::HashScene, "1");
     if (scenario == "hash_start") client_modes[TickMode::HashStart] = 1001;
     if (scenario == "hash_disabled") {

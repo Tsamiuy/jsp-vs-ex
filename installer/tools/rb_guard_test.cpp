@@ -1,0 +1,116 @@
+// Host test of installer/port/jsp/jsp_rb_guard.h (the rollback guards of jsp_net_game.cpp): the NULL-call loop counter (once per boundary epoch, per thread, reset
+// by a new epoch), the kind of an indirect-call target, the desync-first order of one batch of session events, and the reasons a helper-thread register write-back
+// is skipped. Run: installer/tools/rb_guard_test.sh
+#include "../port/jsp/jsp_rb_guard.h"
+#include <cstdio>
+#include <string>
+#include <vector>
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+static void test_nullcall()
+{
+    using namespace jrg;
+    NcThread a, b;
+    int fired = 0;
+    for (uint32_t i = 0; i < kNullCallsPerTick - 1; i++) fired += nc_count(a, 7);
+    CHECK(fired == 0 && a.n == kNullCallsPerTick - 1);
+    CHECK(nc_count(a, 7));                                   // the 32nd NULL call of the tick raises the flag
+    for (int i = 0; i < 1000; i++) fired += nc_count(a, 7);  // a loop goes on: no second report in the same epoch
+    CHECK(fired == 0);
+    for (uint32_t i = 0; i < kNullCallsPerTick - 1; i++) fired += nc_count(b, 7);   // another thread counts on its own
+    CHECK(fired == 0);
+    // a new boundary epoch starts the count again: a few NULL calls per tick never reach the limit (the healthy case: none at all)
+    NcThread c;
+    for (uint32_t ep = 0; ep < 500; ep++) for (int i = 0; i < 5; i++) fired += nc_count(c, ep);
+    CHECK(fired == 0);
+    // a loop that spans epochs (the main thread is stuck in a gate: no boundary, no new epoch) still fires within its epoch
+    NcThread d; uint32_t calls = 0; bool hit = false;
+    while (!hit && calls < 10000) { hit = nc_count(d, 42); calls++; }
+    CHECK(hit && calls == kNullCallsPerTick);
+    CHECK(nc_count(d, 43, 1));   // a custom limit of 1 fires on the first call of an epoch
+    std::printf("null-call counter: ok\n");
+}
+
+// The target classes of the NULL-call guard. A call to 0x0000000F (the sound library's file thread) reached the toolkit's stuck counter and exit(3).
+static void test_nc_kind()
+{
+    using namespace jrg;
+    CHECK(nc_kind(0) == NcKind::Null);
+    CHECK(nc_kind(0x0000000Fu) == NcKind::Bad);                 // the target of that crash
+    CHECK(nc_kind(4) == NcKind::Bad && nc_kind(0xFFFCu) == NcKind::Bad && nc_kind(kCodeLow - 4) == NcKind::Bad);
+    CHECK(nc_kind(kCodeLow) == NcKind::None);                   // game .text starts here
+    CHECK(nc_kind(0x004862B0u) == NcKind::None && nc_kind(0x004D429Cu) == NcKind::None && nc_kind(0x0036FA74u) == NcKind::None);   // real entries
+    CHECK(nc_kind(0x004D435Eu) == NcKind::Bad && nc_kind(0x004D435Du) == NcKind::Bad);   // misaligned in the code segment
+    CHECK(nc_kind(0x30012520u) == NcKind::None && nc_kind(0x30012521u) == NcKind::Bad);  // PRX region: aligned ok, misaligned bad
+    // the data range stays the toolkit's (garbage vcall: no-op with r3 = 0), aligned or not
+    CHECK(nc_kind(0x10000000u) == NcKind::None && nc_kind(0x1234567Bu) == NcKind::None && nc_kind(0x2FFFFFFFu) == NcKind::None);
+    CHECK(nc_kind(0x40000000u) == NcKind::None && nc_kind(0xD00F1FD0u) == NcKind::None);   // high and aligned: today's path (HLE inject sentinels)
+    CHECK(nc_kind(0x40000002u) == NcKind::Bad);
+    // the prefilter never hides a target nc_kind() names, and passes over every aligned code target
+    const uint32_t probe[] = {0u, 1u, 0xFu, 0xFFFFu, 0x10000u, 0x10001u, 0x004D435Cu, 0x0FFFFFFCu, 0x0FFFFFFEu, 0x10000000u, 0x10000001u, 0x2FFFFFFDu,
+                              0x30000000u, 0x3FFFFFFFu, 0x40000000u, 0x40000003u, 0xFFFFFFFCu, 0xFFFFFFFFu};
+    for (uint32_t t : probe) { if (nc_kind(t) != NcKind::None) CHECK(nc_suspect(t)); }
+    for (uint32_t t = kCodeLow; t < 0x00800000u; t += 4) if (nc_suspect(t)) { CHECK(!nc_suspect(t)); break; }
+    for (uint32_t t = 0; t < 0x20000u; t++) { const bool bad = nc_kind(t) == NcKind::Bad; if (bad != (t != 0 && (t < kCodeLow || (t & 3u)))) { CHECK(false); break; } }
+    // a loop on a Bad target trips the same per-tick counter as a NULL loop, long before the toolkit's 2000-in-a-row abort
+    NcThread th; uint32_t calls = 0; bool hit = false;
+    while (!hit && calls < 2000) { if (nc_kind(0xFu) != NcKind::None) hit = nc_count(th, 9); calls++; }
+    CHECK(hit && calls == kNullCallsPerTick);
+    std::printf("null-call target kinds: ok\n");
+}
+
+struct Ev { int kind; int id; };   // kind 1 = desync, 2 = disconnected, 0 = other
+static void test_desync_first()
+{
+    std::vector<Ev> v = {{2, 0}, {0, 1}, {2, 2}, {1, 3}, {0, 4}, {1, 5}};
+    jrg::desync_first(v, [](const Ev& e) { return e.kind == 1; });
+    CHECK(v[0].id == 3 && v[1].id == 5);                             // desyncs first, in their order
+    CHECK(v[2].id == 0 && v[3].id == 1 && v[4].id == 2 && v[5].id == 4);   // the rest keep theirs
+    std::vector<Ev> w = {{2, 0}, {0, 1}};
+    jrg::desync_first(w, [](const Ev& e) { return e.kind == 1; });
+    CHECK(w[0].id == 0 && w[1].id == 1);   // no desync: unchanged
+    std::vector<Ev> none;
+    jrg::desync_first(none, [](const Ev& e) { return e.kind == 1; });
+    CHECK(none.empty());
+    std::printf("desync first: ok\n");
+}
+
+static void test_regs_skip()
+{
+    using jrg::RegSkip;
+    CHECK(jrg::regs_skip_kind(false, true, 2, 0x4D3D4C, 2, 0x4D3D4C) == RegSkip::NoSave);
+    CHECK(jrg::regs_skip_kind(true, false, 2, 0x4D3D4C, 0, 0) == RegSkip::Ended);
+    CHECK(jrg::regs_skip_kind(true, true, 2, 0x4D3D4C, 2, 0x4D3D84) == RegSkip::Moved);   // a CRI thread caught away from its idle wait
+    CHECK(jrg::regs_skip_kind(true, true, 2, 0x4D3D4C, 0, 0x4D3D4C) == RegSkip::Moved);   // running guest code now
+    CHECK(jrg::regs_skip_kind(true, true, 1, 0x4D4F30, 1, 0x4D4F30) == RegSkip::None);
+    CHECK(std::string(jrg::regs_skip_name(RegSkip::Moved)) == "not parked in the same wait" && std::string(jrg::regs_skip_name(RegSkip::NoSave)) == "no save of that tick");
+    std::printf("register write-back skips: ok\n");
+}
+
+static int f_a(uint32_t, uint64_t*) { return 1; }
+static int f_b(uint32_t, uint64_t*) { return 2; }
+static void test_hook_plan()
+{
+    using namespace jrg; using F = int (*)(uint32_t, uint64_t*);
+    const auto none = hook_plan<F>(nullptr, &f_a);             // slot empty: install, no chain
+    CHECK(none.install && none.prev == nullptr);
+    const auto game = hook_plan<F>(&f_b, &f_a);                // the game's hook in place: install, chain from it
+    CHECK(game.install && game.prev == &f_b);
+    const auto same = hook_plan<F>(&f_a, &f_a);                // ours still in place: nothing, the chain is kept
+    CHECK(!same.install && same.prev == nullptr);
+    // a replaced hook after ours was installed: planned again from the replacement, and ours is never its own chain
+    const auto repl = hook_plan<F>(&f_b, &f_a);
+    CHECK(repl.install && repl.prev == &f_b && repl.prev != &f_a);
+    std::printf("hook plan: ok\n");
+}
+int main()
+{
+    test_hook_plan();
+    test_nullcall();
+    test_nc_kind();
+    test_desync_first();
+    test_regs_skip();
+    std::printf("%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
+    return fails ? 1 : 0;
+}

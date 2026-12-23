@@ -25,6 +25,12 @@ constexpr const char* kGated[] = {
     "JSP_ROLLBACK_INPUTS_SKIP",      // =N: the recording starts N rows in
 };
 
+// The snapshot's site-rule switch (jsp_snapshot.cpp snap_gated): it changes what THIS PC's restore does (which moved thread keeps the short give-up) and is not in the
+// handshake (the other site-rule keys are: TickMode::SnapshotSite / SiteMs / SiteIdle / SiteRefuseMs). Read only through snap_gated, which applies the same gate.
+constexpr const char* kGatedSnap[] = {
+    "JSP_SNAPSHOT_SITE_SAFE",        // =<prefixes>|none: thread names whose moves keep the short give-up
+};
+
 // FIX (review of split PR A): the per-tick fight hash's A/B switches. Each one puts a part back into `all`, the rollback checksum, that is left out because it
 // differs between PCs whose game state is equal; set on one PC alone it ends the match as a desync. jsp_fight_hash.cpp reads them only through hash_ab (getenv,
 // like the rest of that file), which applies this gate.
@@ -40,6 +46,7 @@ inline bool is_gated(const char* key)
     if (!key) return false;
     for (const char* k : kGated) if (!std::strcmp(k, key)) return true;
     for (const char* k : kGatedHash) if (!std::strcmp(k, key)) return true;
+    for (const char* k : kGatedSnap) if (!std::strcmp(k, key)) return true;
     return false;
 }
 

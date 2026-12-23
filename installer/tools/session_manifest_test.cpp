@@ -171,6 +171,8 @@ int main(int argc, char** argv)
       c.tick_modes[TickMode::SnapshotSite] = 1;
       c.tick_modes[TickMode::SnapshotSiteMs] = 1000;
       c.tick_modes[TickMode::SnapshotQuiesceFibers] = 0;
+      c.tick_modes[TickMode::SnapshotSiteRefuseMs] = 1500;
+      c.tick_modes[TickMode::SnapshotSiteIdle] = 1;
       auto h = encode_hello(9, 2, c); CHECK(h.size() <= kMaxMessage);
       CHECK(decode_hello(h.data(), h.size(), &slot, &o) == Reason::None && slot == 2 && o.build == 5 && !o.rollback && o.hi == c.hi &&
             o.tick_modes.values == c.tick_modes.values);

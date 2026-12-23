@@ -67,6 +67,7 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_snapshot_sync.h"
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
+#include "jsp_rb_guard.h"     // NULL-call loop count, desync-first order, register write-back skips (pure, host-tested)
 
 extern "C" {
 void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
@@ -80,6 +81,7 @@ uint64_t jsp_snapshot_ext_pool_evicted(void);
 void jsp_snapshot_ext_set_budget_ms(unsigned ms);   // the commit gate's wall-time budget
 void jsp_snapshot_ext_budget_reset(void);           // after every session update: one budget from the last update across all gates
 void jsp_snapshot_ext_set_idle_hook(void (*fn)());
+void jsp_snapshot_ext_set_stop_hook(int (*fn)());   // the gate gives up at once while this returns nonzero (a guest NULL-call loop)
 void jsp_snapshot_ext_guard_summary(void);
 void jsp_snapshot_ext_session_end(void);           // FIX (same-link rematch): the next session starts with a full baseline at its tick 1
 int jsp_snapshot_ext_rsx_write_hazard(void);      // write guard: the previous capture had RSX commands pending and an RSX-side write into saved memory landed after it
@@ -697,22 +699,130 @@ void regs_save(uint32_t tick)
     }
     g_regs_saved++;
 }
-void regs_restore(uint32_t tick)
+// DIAGNOSTIC: every skipped write-back is logged (the first kRegsSkipLines of a match, then a count) with the tick, the depth, the thread and its marker kind and
+// caller lr at the save and now, so a split after a rollback can be matched to the thread that was not put back.
+constexpr uint32_t kRegsSkipLines = 16;
+uint32_t g_regs_skip_lines = 0;
+void regs_skip_line(uint32_t tick, uint32_t t, jrg::RegSkip why, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now)
 {
-    if (!g_regs || g.bench) return;
+    if (g_regs_skip_lines++ >= kRegsSkipLines) { if (g_regs_skip_lines == kRegsSkipLines + 1) std::fprintf(stderr, "[net] helper thread registers: further skips in this match not shown (count in the end line)\n"); return; }
+    char nm[64] = "-"; uint64_t o[5] = {};
+    if (t && !ps3_ppu_thread_view(t, o, nm)) std::snprintf(nm, sizeof nm, "(gone)");
+    std::fprintf(stderr, "[net] helper thread registers NOT written back: rollback to tick %u (session tick %u, %u deep), tid %u \"%s\": %s; at the save kind %u lr 0x%08X, now kind %u lr 0x%08X\n",
+                 tick, tick - g.base, g.done_now - tick, t, nm, jrg::regs_skip_name(why), kind_was, lr_was, kind_now, lr_now);
+}
+uint32_t regs_restore(uint32_t tick)   // returns the write-backs skipped by this rollback (JSP_NET_REGS_SKIP_FAIL acts on it)
+{
+    if (!g_regs || g.bench) return 0;
     TickRegs& R = g_regs[tick % kRegRing];
-    if (R.tick != tick) { g_regs_skipped++; return; }
+    if (R.tick != tick) { g_regs_skipped++; regs_skip_line(tick, 0, jrg::RegSkip::NoSave, 0, 0, 0, 0); return 1; }
     static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
+    uint32_t skipped = 0;
     ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
     for (uint32_t t = 1; t < 65; t++) {
         if (!jtb::has_thread(R.mask, t)) continue;
         const ThrRegs& r = R.t[t];
-        if (!alive[t] || kind[t] != r.kind || lr[t] != r.lr) { g_regs_skipped++; continue; }   // not parked in the same wait: leave it
+        const jrg::RegSkip why = jrg::regs_skip_kind(true, alive[t] != 0, r.kind, r.lr, kind[t], lr[t]);   // not parked in the same wait: leave it
+        if (why != jrg::RegSkip::None) { g_regs_skipped++; skipped++; regs_skip_line(tick, t, why, r.kind, r.lr, kind[t], lr[t]); continue; }
         ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
         std::memcpy(c->gpr, r.gpr, sizeof r.gpr); std::memcpy(c->fpr, r.fpr, sizeof r.fpr); std::memcpy(c->vr, r.vr, sizeof r.vr);
         c->cr = r.cr; c->xer = r.xer; c->fpscr = r.fpscr; c->vscr = r.vscr; c->lr = r.lrr; c->ctr = r.ctr;
         g_regs_restored++;
     }
+    return skipped;
+}
+// JSP_NET_REGS_SKIP_FAIL=1 (off by default): a skipped write-back ends the fight (as a refused restore) instead of going on with a helper thread that keeps
+// registers of the undone timeline. Off by default: it is found AFTER the memory went back (it cannot be refused before), and its cause (a race with a thread woken
+// after the gate, or a real move) is not known yet. The log lines above come first.
+bool regs_skip_fail_on() { static const bool v = [] { char b[8] = {}; return jsp_setting_get("JSP_NET_REGS_SKIP_FAIL", b, sizeof b) && b[0] == '1'; }(); return v; }
+
+// JSP_NET_NULLCALL_GUARD=0 turns it off: after a rollback a job worker can loop on NULL indirect calls (the toolkit's guard returns from each with r3 untouched, so
+// the loop never ends), the commit gate then waits its whole budget for a worker that never parks, and the session ends for every PC. An indirect-call hook
+// (toolkit patch 0500, chained in front of the hook already set) counts NULL calls per thread between two tick boundaries; at kNullCallsPerTick it raises a flag.
+// The commit / restore gate gives up on it at once (jsp_snapshot_ext_set_stop_hook) and the boundary ends the match with one log line.
+extern "C" int (*g_ppu_icall_hook)(uint32_t target, uint64_t* gpr);   // patch 0500
+std::atomic<int (*)(uint32_t, uint64_t*)> g_nc_prev{nullptr}; bool g_nc_installed = false;
+std::atomic<bool> g_nc_armed{false}; std::atomic<uint32_t> g_nc_epoch{0}; std::atomic<int> g_nc_storm{0}; bool g_nc_said = false;
+std::atomic<DWORD> g_nc_host_tid{0}; std::atomic<uint32_t> g_nc_r3{0};
+// A call to a target jrg::nc_kind() calls Bad (a small integer such as 0x0000000F, a misaligned address) is counted like a NULL call and, while a match runs,
+// skipped here (nonzero return, r3 untouched: what the toolkit's unresolved path leaves too), so it never reaches the toolkit's stuck-loop counter, whose exit(3)
+// (2000 calls in a row, ps3recomp runtime/ppu/ppu_loader.cpp, not patched) would crash the PC to the desktop. The match then ends as a NULL-call loop (the room stays).
+// Outside a match (not armed) and with JSP_NET_NULLCALL_GUARD=0 nothing changes.
+// Sticky: once a Bad call was seen in a match, Bad calls stay skipped after the match ended (nullcall_end disarms), as the looping thread goes on looping
+// while the room returns to its menu, and the toolkit's counter would abort the process then.
+std::atomic<uint32_t> g_nc_target{0}; std::atomic<uint32_t> g_nc_bad{0}; std::atomic<bool> g_nc_bad_said{false}; std::atomic<bool> g_nc_bad_sticky{false};
+const char* const kNullCallEnd = "a game thread is stuck calling a NULL function (game state error after a rollback)";
+int nc_icall(uint32_t target, uint64_t* gpr)
+{
+    if (jrg::nc_suspect(target) && !g_nc_armed.load(std::memory_order_relaxed) && g_nc_bad_sticky.load(std::memory_order_relaxed)
+        && jrg::nc_kind(target) == jrg::NcKind::Bad) {   // after the match that saw one (see g_nc_bad_sticky): still skipped, not counted
+        int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
+        const int r = prev ? prev(target, gpr) : 0;
+        return r ? r : 1;
+    }
+    if (jrg::nc_suspect(target) && g_nc_armed.load(std::memory_order_relaxed)) {
+        const jrg::NcKind k = jrg::nc_kind(target);
+        if (k != jrg::NcKind::None) {
+            static thread_local jrg::NcThread me;
+            const uint32_t ep = g_nc_epoch.load(std::memory_order_relaxed);
+            if (jrg::nc_count(me, ep) && !g_nc_storm.load(std::memory_order_relaxed)) {
+                g_nc_host_tid.store(GetCurrentThreadId()); g_nc_r3.store((uint32_t)gpr[3]); g_nc_target.store(target);
+                g_nc_storm.store(1);
+            }
+            if (k == jrg::NcKind::Bad) {
+                g_nc_bad.fetch_add(1, std::memory_order_relaxed); g_nc_bad_sticky.store(true, std::memory_order_relaxed);
+                if (!g_nc_bad_said.exchange(true))
+                    std::fprintf(stderr, "[net] bad indirect call target 0x%08X (host tid %lu, r3=0x%08X): skipped and counted as a NULL call while the match runs\n",
+                                 target, (unsigned long)GetCurrentThreadId(), (uint32_t)gpr[3]);
+                int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
+                const int r = prev ? prev(target, gpr) : 0;
+                return r ? r : 1;   // a chained hook that handles it keeps its answer; else skip (r3 untouched)
+            }
+        }
+    }
+    int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
+    return prev ? prev(target, gpr) : 0;
+}
+bool nullcall_guard_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_NULLCALL_GUARD", b, sizeof b) && b[0] == '0'); }(); return v; }
+void nullcall_start()
+{
+    g_nc_storm.store(0); g_nc_said = false; g_nc_target.store(0); g_nc_bad.store(0); g_nc_bad_said.store(false);
+    if (!nullcall_guard_on() || g.bench) return;
+    // stays installed (a hook set after it must not chain to it, see below). Installed again when something cleared the hook (the test-only ICALL_OFF_IN_FIGHT); the chained
+    // hook is published before the hook itself (release), so a guest thread never sees ours with a stale chain
+    // FIX: installed again whenever the hook in place is not ours (cleared, or replaced by another one), chaining from the one now in place. Ours is never its own
+    // chain (jrg::hook_plan), so there is no loop through nc_icall itself; a replacing hook must not chain back to ours (none in this tree does).
+    int (*const cur)(uint32_t, uint64_t*) = __atomic_load_n(&g_ppu_icall_hook, __ATOMIC_ACQUIRE);
+    const jrg::HookPlan<int (*)(uint32_t, uint64_t*)> plan = jrg::hook_plan<int (*)(uint32_t, uint64_t*)>(cur, &nc_icall);
+    if (plan.install) {
+        if (g_nc_installed) std::fprintf(stderr, "[net] NULL-call guard: the indirect-call hook was %s; installed again, chained from %s\n", cur ? "replaced" : "cleared", cur ? "the new one" : "nothing");
+        g_nc_prev.store(plan.prev, std::memory_order_relaxed);
+        __atomic_store_n(&g_ppu_icall_hook, &nc_icall, __ATOMIC_RELEASE);
+        g_nc_installed = true;
+    }
+    g_nc_armed.store(true);
+    jsp_snapshot_ext_set_stop_hook([] { return g_nc_storm.load(); });
+}
+void nullcall_end() { g_nc_armed.store(false); jsp_snapshot_ext_set_stop_hook(nullptr); }
+// At every boundary of a running match: a new epoch; true when a thread hit the limit (the line is printed once per match).
+// The one log line of a NULL-call end, printed once per match from whichever path sees it first: the boundary, a commit the gate stopped, or a rollback it stopped
+// (the last two return into the session update, before the next boundary).
+void nullcall_say()
+{
+    if (!g_nc_said) {
+        g_nc_said = true;
+        const DWORD ht = g_nc_host_tid.load(); uint32_t gt = 0; char nm[64] = "(not a guest thread)";
+        for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char n2[64] = {}; if (ps3_ppu_thread_view(t, o, n2) && (DWORD)o[0] == ht) { gt = t; std::snprintf(nm, sizeof nm, "%s", n2); break; } }
+        std::fprintf(stderr, "[net] NULL-call loop: guest tid %u \"%s\" (host tid %lu) made %u NULL indirect calls within one tick (target 0x%08X, r3=0x%08X, at tick %u, %u bad-target calls skipped): the game state is broken, the match ends now (JSP_NET_NULLCALL_GUARD=0 turns this off)\n",
+                     gt, nm, (unsigned long)ht, jrg::kNullCallsPerTick, g_nc_target.load(), g_nc_r3.load(), g.done_now, g_nc_bad.load());
+    }
+}
+bool nullcall_tick()
+{
+    g_nc_epoch.fetch_add(1, std::memory_order_relaxed);
+    if (!g_nc_storm.load()) return false;
+    nullcall_say();
+    return true;
 }
 // DIAGNOSTIC (JSP_NET_PAGE_DUMP=N, test runs only): every N session ticks of a CONFIRMED tick (a save of a final frame, hash_only), a fingerprint of every committed
 // 4 KB guest page below 0x40000000 is appended to pagedump-<host|join>.bin in the run folder: u32 tick, u32 count, then count x (u32 page index, u64 hash).
@@ -803,7 +913,7 @@ void reset_match()
     g_ad = jpdr::State();   // ENHANCEMENT (adaptive input delay): per match
     g_audio_waits = g_audio_timeouts = 0; g_audio_wait_ms = 0;
     g_hold_ms = 0; g_holds = g_hold_renders = 0;
-    g_regs_saved = g_regs_restored = g_regs_skipped = 0;
+    g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0;
     if (g_regs) for (int i = 0; i < kRegRing; i++) { g_regs[i].tick = 0xFFFFFFFFu; g_regs[i].mask = 0; }   // tick numbers repeat in the next fight
     g_ko_track = 0;   // the offline game as before (set again by start_session)
     // The fight that ended is forgotten: the next fight anchors again from done = 0 (without this a second fight never anchors and done stays where it was),
@@ -820,8 +930,10 @@ void end_with(const std::string& text, bool quiet = false)
     jsp_stepper_lockstep(0);
     cri_lock_end();
     guest_clock_end();
+    nullcall_end();
     save_replay();   // before the stepper is torn down; the session object still holds the recording after a failure
     if (g.glue) std::fprintf(stderr, "[net] saves %llu, of which without a snapshot (final frame) %llu\n", (unsigned long long)g.glue->commits(), (unsigned long long)g.glue->skipped());
+    if (g.glue) std::fputs(g.glue->arrival_summary().c_str(), stderr);   // DIAGNOSTIC: how fast predicted frames became final
     if (g.bench && g.started_ms) bench_line("total", g.bs_total, (double)(GetTickCount64() - g.started_ms) / 1000.0);
     jsp_snapshot_ext_set_idle_hook(nullptr);   // the gate must not call into a finished session
     jsp_snapshot_ext_guard_summary();
@@ -1009,6 +1121,7 @@ public:
         const int64_t t0 = g.bench ? qpc_now() : 0;
         const int r = jsp_snapshot_ext_commit(tick, g.ctx, hash);
         if (g.bench) g.bs.save.add(qpc_ms(t0, qpc_now()));
+        if (r == 0 && g_nc_storm.load()) { nullcall_say(); log("snapshot commit stopped", kNullCallEnd); g.sess.abort(kNullCallEnd); return false; }   // the gate stopped on a NULL-call loop
         if (r == 0) { log("snapshot commit failed", std::to_string(tick)); return false; }
         if (r == 2) { log("snapshot layout changed", "older rollback targets are gone: ending the session"); return false; }
         const uint32_t raw = *hash;
@@ -1044,8 +1157,18 @@ public:
         // (the depth-1 bench stalled before every fight). Kept as it is, at no cost.
         if (tick == g.done_now) return true;
         const int64_t t0 = g.bench ? qpc_now() : 0;
-        const bool ok = jsp_snapshot_ext_rollback(g.done_now, tick, g.ctx) == 1;
+        const int rr = jsp_snapshot_ext_rollback(g.done_now, tick, g.ctx);
+        const bool ok = rr == 1;
         if (g.bench) g.bs.restore.add(qpc_ms(t0, qpc_now()));
+        // Refused before any memory was touched (a helper thread is still away from where the save saw it): this fight ends in order, the snapshot is not failed,
+        // so the room and the link go on (the other PCs are told by the failure Cancel and re-arm, as after any failure on another player)
+        if (rr == 3 && !g_nc_storm.load()) {
+            std::fprintf(stderr, "[net] rollback to tick %u (session tick %u, %u deep) refused: a game helper thread was busy; nothing was restored, this fight ends, the room stays\n",
+                         tick, tick - g.base, g.done_now - tick);
+            g.sess.abort("rollback refused (a game helper thread was busy at the restore; nothing was restored)");
+            return false;
+        }
+        if (!ok && g_nc_storm.load()) { nullcall_say(); log("snapshot rollback stopped", kNullCallEnd); g.sess.abort(kNullCallEnd); return false; }   // 0 or 3: the gate stopped (not a failure of the snapshot)
         if (!ok) { log("snapshot rollback failed", std::to_string(tick)); return false; }
         jpnb::note_rollback(g.bv, (int64_t)g.done_now - (int64_t)tick);
         adapt_note_rollback((int64_t)g.done_now - (int64_t)tick);   // ENHANCEMENT (adaptive input delay, rule 2): the depth trigger
@@ -1054,7 +1177,9 @@ public:
         // (voices ended later on the copy with more rollbacks). The boundary that follows mixes them again.
         if (g_ps3_audio_lock_target >= 0) ps3_audio_lock_rewind(tick > g.base ? audio_blocks_at(tick - 1) : 0);
         g_ko.drop_after(tick);   // FIX (a missed KO): those ticks run again; their re-saves record them anew
-        regs_restore(tick);   // FIX (helper thread registers): back to what they held at that save   // the audio goes back with the tick (the mix thread is idle here)   // the ticks gone back and run again (status badge and status line)
+        const uint32_t regs_skips = regs_restore(tick);   // FIX (helper thread registers): back to what they held at that save   // the audio goes back with the tick (the mix thread is idle here)   // the ticks gone back and run again (status badge and status line)
+        // the memory is already at `tick`: the end (stepper replay off, the local continuation) must see that tick
+        if (regs_skips && regs_skip_fail_on()) { g.done_now = tick; g.sess.abort("helper thread registers could not be written back after a rollback (JSP_NET_REGS_SKIP_FAIL=1)"); return false; }
         g.done_now = tick;
         if (!g.bench && tick_log()) std::fprintf(stderr, "[net] rollback to tick=%u (longest game-thread stretch without a session call since the last rollback: %u ms, keepalive polls so far: %llu)\n", tick, g.sess.take_max_gap_ms(), (unsigned long long)g.sess.keepalive_polls());
         return true;
@@ -1337,6 +1462,7 @@ void start_session(ppu_context* c)
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
     cri_lock_start();
+    nullcall_start();   // the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
     jsp_sound_preload_fight_start();   // FIX (sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
 }
@@ -1491,6 +1617,8 @@ void boundary(ppu_context* c)
     }
     if (jpno::cancel_held(cancel_key(), GetTickCount64(), g.cancel_since)) { g.sess.abort("match ended by the player"); end_with("Match ended"); return; }   // End match: F9 held 1.5 s
     if (g.path_until && GetTickCount64() > g.path_until) { g.path_until = 0; if (g.shown == g.path_line) show(""); }   // never blanks a later message (a reconnect or an end line)
+    // a guest thread loops on NULL calls (the guest state is broken): end now, the other PCs are told why (the gate gave up on it already)
+    if (nullcall_tick()) { g.sess.abort(kNullCallEnd); send_failure_cancel(); end_with(std::string("Match ended: ") + kNullCallEnd); return; }
     const uint64_t u0 = g.glue->updates();
     jsx::Op op = g.glue->iteration(true);   // update is called whenever the stepper has nothing queued (skipping it for pacing stalled both peers in a two-copy test)
     // FIX (time sync, smoothness audit cause 4): GekkoNet's frames-ahead slowdown was a Sleep here, swallowed by the lockstep clock's 33.3 ms hold, so the
@@ -1523,7 +1651,10 @@ void boundary(ppu_context* c)
         g_jsp_main_stage = 5;
     }
     int events_ff = -1;   // FIX (review of PR 248): GekkoNet's final frame read with the events, under the session lock (the live watermark below)
-    for (const SessionEvent& e : g.sess.take_events(&events_ff)) {
+    std::vector<SessionEvent> evs = g.sess.take_events(&events_ff);
+    // a Desync in the same batch as a Disconnected (the PC that found the split leaves right after it) is handled first, so this PC names it
+    jrg::desync_first(evs, [](const SessionEvent& x) { return x.kind == SessionEventKind::Desync; });
+    for (const SessionEvent& e : evs) {
         switch (e.kind) {
         case SessionEventKind::Started: log("gekko session synchronized", ""); if (!g.path_line.empty()) { show(g.path_line); g.path_until = GetTickCount64() + 6000; } else show(""); break;
         case SessionEventKind::Disconnected:   // GekkoNet fires it after the disconnect timeout = the grace window: the match is over
@@ -1540,6 +1671,11 @@ void boundary(ppu_context* c)
             }
             std::fprintf(stderr, "[net] DESYNC at tick %u (stepper tick numbering, session-relative; add the base %u): local=%08x remote=%08x\n", (unsigned)e.tick, g.base, e.local_hash, e.remote_hash);
             if (e.tick <= 3) std::fprintf(stderr, "[net] base mismatch suspected: the desync is at the first compared ticks; the two peers probably armed at different ticks (local base %u; the base is part of the per-tick hash, it is not exchanged)\n", g.base);
+            // GekkoNet queues this PC's checksum of the compared frame in the same update that found the split and sends it at the next poll. The abort below
+            // leaves the session (gekko_disconnect_actor), which marks every peer disconnected BEFORE it flushes, and a disconnected peer gets no broadcast
+            // (backend.cpp SendDataToAll): the checksum would never leave. One poll first sends it to every peer while they are still connected, so each of them
+            // finds the same split and logs DESYNC with both hashes (instead of "Connection lost").
+            g.sess.poll();
             g.sess.abort("desync detected"); end_with("Desync detected: match ended"); return;
         default: break;
         }
@@ -1732,6 +1868,14 @@ jpsm::TickModes local_tick_modes()
     modes[TickMode::SnapshotSiteMs] = !modes[TickMode::SnapshotSite] ? 0 :
         site_ms && *site_ms ? static_cast<uint32_t>(std::strtoul(site_ms, nullptr, 10)) : jsy::Cfg{}.site_wait_ms;
 
+    // JSP_SNAPSHOT_SITE_REFUSE_MS (jsp_snapshot.cpp): how long a restore waits for a moved thread outside the safe prefixes before it is refused; 0 = never refused.
+    // Part of the comparison: a PC that gives up at 50 ms restores with a helper thread out of step, a PC that waits longer refuses, and the two timelines differ.
+    const char* refuse_ms = std::getenv("JSP_SNAPSHOT_SITE_REFUSE_MS");
+    modes[TickMode::SnapshotSiteRefuseMs] = !modes[TickMode::SnapshotSite] ? 0 :
+        refuse_ms && *refuse_ms ? static_cast<uint32_t>(std::strtoul(refuse_ms, nullptr, 10)) : 0;
+    // JSP_SNAPSHOT_SITE_IDLE (jsp_snapshot.cpp): whether a thread idle at the save gets the long wait. Compared like the refuse time: it changes which restores are refused.
+    const char* site_idle = std::getenv("JSP_SNAPSHOT_SITE_IDLE");
+    modes[TickMode::SnapshotSiteIdle] = modes[TickMode::SnapshotSite] && modes[TickMode::SnapshotSiteRefuseMs] && !(site_idle && site_idle[0] == '0');
     modes[TickMode::SnapshotExclude] = jpsm::snapshot_exclusion_fingerprint(
         std::getenv("JSP_SNAPSHOT_EXCLUDE"), modes[TickMode::SnapshotLs]);
     for (const auto mode : {TickMode::HashScene, TickMode::HashRngPtrs, TickMode::HashCamCache, TickMode::HashFighter}) {

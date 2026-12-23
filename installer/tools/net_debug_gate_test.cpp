@@ -33,6 +33,15 @@ int main()
         ig = true; const char* v = honoured(k, "1", true, &ig); CHECK(v && v[0] == '1' && !ig);
         ig = true; CHECK(honoured(k, nullptr, false, &ig) == nullptr && !ig);
     }
+    // the snapshot's site-rule switches (jsp_snapshot.cpp snap_gated): the same rule
+    const char* want_snap[] = { "JSP_SNAPSHOT_SITE_SAFE" };
+    CHECK(sizeof kGatedSnap / sizeof kGatedSnap[0] == sizeof want_snap / sizeof want_snap[0]);
+    for (const char* k : want_snap) {
+        CHECK(is_gated(k));
+        ig = false; CHECK(honoured(k, "none", false, &ig) == nullptr && ig);   // set on one PC without the allow switch: the default applies, reported
+        ig = true; const char* v = honoured(k, "none", true, &ig); CHECK(v && !std::strcmp(v, "none") && !ig);
+    }
+    CHECK(!is_gated("JSP_SNAPSHOT_SITE") && !is_gated("JSP_SNAPSHOT_SITE_MS") && !is_gated("JSP_SNAPSHOT_SITE_REFUSE_MS") && !is_gated("JSP_SNAPSHOT_SITE_IDLE"));   // the compared ones stay ungated
     CHECK(!is_gated("JSP_FIGHT_HASH") && !is_gated("JSP_FIGHT_HASH_START") && !is_gated("JSP_FIGHT_HASH_SCENEX"));   // the hash itself and its window stay ungated
     // an ungated key passes through (the gate is not a general filter)
     ig = true; CHECK(honoured("JSP_ROLLBACK_BADGE", "1", false, &ig) && !ig);

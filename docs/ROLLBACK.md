@@ -281,6 +281,57 @@ Over re-psn instead of a typed address (with an optional relay): see "Rollback o
 - The log grows quickly while a match runs (per-tick lines for checking); a support bundle includes it and the one of the launch before, and its `facts.txt` sums up the `[net]` lines (started or refused, path, synchronized, rollback and desync counts, the last status line of the [status badge](#rollback-status-badge)) before the size cap shortens the log.
 - Rollback over re-psn has run once against a real server, on one home network; it has not been tried across real routers, and the relay has not been used yet (see its section below).
 
+### When a restore cannot be made safe
+
+These guards only exist inside a rollback match (`JSP_ROLLBACK=1`); none of them runs in the offline game. They were written from field
+failures where a rollback went ahead while one of the game's helper threads was in the middle of a job. Their rules are host-tested;
+none has run in a real match from this code yet.
+
+- **A restore that cannot be made safe is refused.** Before a restore the snapshot gate checks that every helper thread is parked where it
+  was at the saved tick (`JSP_SNAPSHOT_SITE`, on in a rollback match). Threads whose name starts with a prefix in `JSP_SNAPSHOT_SITE_SAFE`
+  (default `CRI`, any letter case: the sound library's threads, whose moves came back within the 50 ms in the logs we have) keep the short
+  give-up (`JSP_SNAPSHOT_SITE_MS`, 50). Any other moved thread that is parked at another wait site has finished or changed its job and cannot
+  come back: it is refused at that point. One that is still running is waited for, unfrozen between freezes, for up to
+  `JSP_SNAPSHOT_SITE_REFUSE_MS` (1500 in a rollback match; `0` gives every thread the short give-up as before). The exception is a thread
+  that was **idle** at the save (its save-time wait is the file loader's, the job server's, the job workers' or the video server's idle wait)
+  and is inside a job now: it comes back to that wait when the job ends, so it gets the long wait too, not the early refusal
+  (`JSP_SNAPSHOT_SITE_IDLE=0` removes this). The opposite case (busy at the save, idle now) cannot come back and is still refused at once; the
+  later loader work that makes the saves see the loader idle is not part of this change, so a fight can still end that way. A desync is
+  possible too: a job the loader started and finished after the save is not undone by the restore. When the restore
+  is refused, no memory is touched (`[snap] site ... REFUSED after N ms`, with the reason), the fight ends with "rollback refused", the
+  snapshot is not marked failed (the next match in the same process can roll back), and the other PC is told by the failure message and
+  re-arms as after any failure. The refuse time is one of the settings both PCs compare before a match: two PCs with different values are
+  refused with the key named, because they would answer the same restore differently; so is `JSP_SNAPSHOT_SITE_IDLE`. `JSP_SNAPSHOT_SITE_SAFE`
+  changes the restore outcome of one PC only and is not compared, so it counts as a test switch: it applies only with
+  `JSP_ROLLBACK_ALLOW_DEBUG=1` (otherwise the default applies and one `[snap] ... ignored` line says so).
+- **A NULL-call loop ends the match at once** (`JSP_NET_NULLCALL_GUARD`, on; `0` turns it off). A guest thread that makes 32 NULL
+  indirect calls (or calls to a target that can never be a function: below `0x10000`, or misaligned outside the mapped data range) between
+  two tick boundaries is looping on a broken object; the toolkit returns from each such call, so it never ends. The snapshot gate gives up
+  on it at once instead of waiting its whole budget, the match ends with one `[net] NULL-call loop` line (printed from whichever path sees
+  it first: the boundary, or the commit or rollback the gate stopped) and the other PC is told. A gate that stopped this way is treated like
+  a refusal, not as a snapshot failure: memory and the ring are untouched, the threads run again, and the next match in the same process
+  starts with a fresh baseline. A bad target is skipped (register 3 untouched, as the toolkit's unresolved path leaves it) so the toolkit's
+  own "stuck calling" exit cannot end the process first. **The guard only ends the match: it does not repair anything, and the cause of the
+  loop (a thread working on a job queue that was rewound under it) is still there.** A later change in the community build fixes that cause;
+  it is not part of this one. The guard keeps the game's own indirect-call hook as its chain and installs itself again at each match start
+  if another hook replaced it (it logs this); a hook that replaced ours must not chain back to ours.
+- **A desync is named on every PC.** A Desync in the same batch of session events as a Disconnected is handled first, and the session is
+  polled once before the abort so every peer receives this PC's checksum while it is still connected and logs the same DESYNC line with
+  both hashes.
+- **Skipped helper-thread register write-backs are logged** per thread (tick, thread, the wait it was in then and now).
+  `JSP_NET_REGS_SKIP_FAIL=1` (off) ends the fight on one.
+- **The freeze leaves GPU driver threads running** (`JSP_SNAPSHOT_SKIP_DRIVER`, on; `0` freezes them). A thread whose start address is in
+  a GPU user-mode driver or the D3D runtime, or whose description is "D3D Background Thread", waits long to be suspended at idle priority
+  and held a freeze for tens of milliseconds. The graphics backend copies guest memory into D3D's own buffers on its own threads and never
+  hands guest memory to D3D, so a driver thread only touches the driver's memory (the reasoning is in `jsp_snapshot_hostthr.h`; it has not
+  been proved on a game run), and the frozen-interval write check still watches the saved pages. This default also applies to a snapshot
+  run without rollback (`JSP_SNAPSHOT=1`).
+- **A poll before the final-frame skip test** (`JSP_ROLLBACK_SKIP_FINAL=1`, opt-in): the session is polled once per iteration before the
+  test that skips the snapshot of a frame no later rollback can reach, so a remote input that arrived during the tick counts. The match
+  end line `[net] predicted saves confirmed after: ...` shows how many ticks the saves of predicted frames took to become final.
+- **Not covered:** `JSP_SNAPSHOT_GATE=ev` (the event gate) has no refusal, stop or site-wait handling; the snapshot refuses to start with it
+  under a rollback session, so it only exists in snapshot-only measurement runs.
+
 ### Rollback status badge
 
 Opt-in, off by default (display only). With `JSP_ROLLBACK_BADGE=1` in `play_settings.txt` (the launcher passes the line on, as

@@ -376,6 +376,8 @@ def check_tick_modes(exe, deadline):
         "snapshot_ls": "JSP_SNAPSHOT_LS differs (host 0, peer slot 1 = 1)",
         "snapshot_site": "JSP_SNAPSHOT_SITE differs (host 0, peer slot 1 = 1)",
         "snapshot_site_ms": "JSP_SNAPSHOT_SITE_MS differs (host 1000, peer slot 1 = 50)",
+        "snapshot_site_refuse_ms": "JSP_SNAPSHOT_SITE_REFUSE_MS differs (host 1500, peer slot 1 = 0)",
+        "snapshot_site_idle": "JSP_SNAPSHOT_SITE_IDLE differs (host 1, peer slot 1 = 0)",
         "hash_scene": "JSP_FIGHT_HASH_SCENE differs (host 0, peer slot 1 = 1)",
         "hash_start": "JSP_FIGHT_HASH_START differs (host 1, peer slot 1 = 1001)",
         "hash_disabled": "JSP_FIGHT_HASH differs (host 1000000, peer slot 1 = 0)",
