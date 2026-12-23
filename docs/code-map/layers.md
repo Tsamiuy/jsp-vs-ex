@@ -177,6 +177,7 @@ Menus in the game's own art
 | `jsp_train_skin.h` | The Training menu's model and painter (Style A), the Ghost Workshop and Quick Select pages, and the Battle Modes page's Training Mode label (`train_skin_test.sh`) |
 | `jsp_ui_draw.h`, `jsp_ui_text.h` | Pure, not called yet: the online menu pages' drawing primitives (anti-aliased shapes, gradients, shadows, halftone, blits) and the heavy italic text, on `jpskin::Canvas` (`ui_skin_test.sh`) |
 | `jsp_online_art.h`, `jsp_ui_backdrop.h` | Pure, not called yet: reads the game's online menu art from the player's installed archives into memory with a flat-shape fallback, and composes and caches the online pages' manga-page backdrop on a worker thread (`ui_skin_test.sh`) |
+| `jsp_online_rooms.h`, `jsp_online_roomdata.h`, `jsp_online_roomdata.cpp` | The online menus' room data over toolkit 7943. `jsp_online_rooms.h` is pure: the ROOM_LIST parse, the room tag (`jor::make_advert`, `jor::parse_advert`), the netcode label per room, the list model (`jor::RoomList`: pages, pacing, lost answers, staleness) and the ping text (`online_rooms_test.sh`). `jsp_online_roomdata.cpp` registers the tag provider at start (`jsp_room_advert`, off unless `JSP_ROOM_ADVERT=1`) and polls the list (`jrd::poll`, `JSP_ROOM_LIST=0` off, never during a fight); nothing calls `poll` yet, so no list request is sent (`online_roomdata_test.sh`) |
 
 Training, Quick Select and Ghost Training (offline only: each returns in an online or rollback session)
 

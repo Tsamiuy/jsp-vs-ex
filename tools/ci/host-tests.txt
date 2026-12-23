@@ -42,6 +42,10 @@ posix   | installer/tools/np_log_test.sh {toolkit} {scratch}
 posix   | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 (np_psnr: a remapped P2P port learned from the punch, the relay only with GET_CAPS bit 5, room counters)
 posix   | installer/tools/np_nat_test.sh {toolkit} {scratch}
+# toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
+posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
+posix   | installer/tools/online_rooms_test.sh
+posix   | installer/tools/online_roomdata_test.sh
 posix   | installer/tools/version_line_test.sh
 posix   | installer/tools/safemode_test.sh
 posix   | installer/tools/net_badge_test.sh
@@ -124,6 +128,9 @@ exclude | installer/tools/matching2_context_test.c | compiled and run by matchin
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/audio_rec_test.c | compiled and run by audio_rec_test.sh
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
+exclude | installer/tools/online_rooms_test.cpp | compiled and run by online_rooms_test.sh
+exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
+exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
 exclude | installer/tools/port_menu_test.cpp | compiled and run by port_menu_test.sh
 exclude | installer/tools/net_online_test.cpp | compiled and run by net_online_test.sh
 exclude | installer/tools/net_repsn_test.cpp | compiled and run by net_repsn_test.sh

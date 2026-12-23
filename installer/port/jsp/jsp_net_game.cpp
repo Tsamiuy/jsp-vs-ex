@@ -1994,4 +1994,11 @@ extern "C" int jsp_net_notice(char* line1, int n1, char* line2, int n2)
 
 // Changes whenever the rendezvous notice text changes (jsp_port_menu.cpp re-reads jsp_net_notice while the top list is up). Any thread.
 extern "C" unsigned jsp_net_notice_gen(void) { return g_rdv.gen(); }
+
+// ENHANCEMENT (online menus, room tag, toolkit patch 7943; jsp_online_roomdata.cpp): the build word the room tag carries (the one the rollback
+// pairing compares, mods folded in, once jsp_net_game_install ran; else build_id()) and whether native-room rollback is on. Any thread (written once at install).
+// jsp_net_build_word is the strong definition of jsp_ghost_rec.cpp's weak reference.
+extern "C" uint32_t jsp_net_build_word(void) { return g_net_build ? g_net_build : build_id(); }
+// ASSUMPTION: no native-room rollback is in this build yet (the room tag says rb=0); the slice that adds it returns its switch here.
+extern "C" int jsp_net_native_rollback(void) { return 0; }
 #endif  // JSP_ROLLBACK_BUILD

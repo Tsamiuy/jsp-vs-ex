@@ -344,6 +344,19 @@ On any disc other than the US 1.00 one (title id and every patched word checked)
 `jsp_native_fight_online()` stays 0 until the hooks are installed, so the ghost training's online refusal is unchanged. Not run
 in a game in this form; the pure part has a host test (`installer/tools/native_fight_test.sh`). Community contribution, MIT.
 
+### Room tag and room list (off by default)
+
+Toolkit patch 7943 lets the port add one short tag (`jsr=1;ver=<build word>;mode=...;rb=...;host=<online name>`) to the external data of
+the Online Battle rooms this game creates, and send its own room-list request over the game's connection. The tag is off unless
+`JSP_ROOM_ADVERT=1` (`JSP_ROOM_MODE` = `1v1` or `2v2`, `JSP_ROOM_NAME` = an optional name); without it nothing is added to the room data.
+When this game sets a room's external data, a tag left by a former owner (attribute starting `jsr=`) is removed, also with `JSP_ROOM_ADVERT` unset.
+The tag's host is your online name, or the OS user name if none is set.
+The room list is read only while a page calls `jrd::poll` (`JSP_ROOM_LIST=0` turns it off, and it never asks during a fight); no page
+calls it yet, so no request is sent. The tag always says `rb=0` for now: nothing in this build turns native-room rollback on
+(`jsp_net_native_rollback` returns 0; ASSUMPTION until the slice that adds it). The tag never carries an address, a port or a user id.
+Not run in a game yet; host tests: `installer/tools/np_room_tag_test.sh`, `online_rooms_test.sh`, `online_roomdata_test.sh`.
+From jamesdwise45-spec's community build.
+
 ### Rollback over re-psn (experimental)
 
 Instead of typing an address, the two players can meet in a room on a re-psn server (the same server and online name as the

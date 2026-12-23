@@ -257,6 +257,7 @@ add_executable(${PROJECT_NAME}
     jsp_rollback.cpp   # the entry points main.cpp and stubs.cpp call; each returns at once without JSP_ROLLBACK=1
     jsp_sound_preload.cpp # FIX: the sound archive held in RAM in a rollback session (jsp_net_game_install; JSP_SOUND_PRELOAD_MB, 0 off)
     jsp_net_game.cpp   # the game glue: settings handshake, session start, frame hooks, overlays
+    jsp_online_roomdata.cpp # ENHANCEMENT: the room tag of this game's rooms (JSP_ROOM_ADVERT=1) and the room list poller (JSP_ROOM_LIST=0 off; nothing polls yet) over toolkit patch 7943
     jsp_net_session.cpp # UDP transport, rendezvous, GekkoNet session (no game dependency)
     jsp_stepper.cpp    # replay clock and canonical pad record (toolkit patch 7915)
     jsp_snapshot.cpp   # the write-watched snapshot ring the session saves to and rolls back with (toolkit patches 7910-7917)

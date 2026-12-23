@@ -216,6 +216,12 @@ __pycache__/
 !/installer/tools/audio_rec_test.c
 !/installer/tools/online_settings_test.cpp
 !/installer/tools/online_settings_test.sh
+!/installer/tools/online_rooms_test.cpp
+!/installer/tools/online_rooms_test.sh
+!/installer/tools/online_roomdata_test.cpp
+!/installer/tools/online_roomdata_test.sh
+!/installer/tools/np_room_tag_test.c
+!/installer/tools/np_room_tag_test.sh
 !/installer/tools/port_menu_test.cpp
 !/installer/tools/port_menu_test.sh
 !/installer/tools/version_line_test.cpp
