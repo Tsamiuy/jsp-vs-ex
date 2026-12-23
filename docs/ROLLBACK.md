@@ -312,6 +312,21 @@ of the original HUD size; it was not checked against every stage, a smaller HUD 
 the port closes the overlay layer during the match, the badge is drawn again within a quarter of a second; a part that draws
 its own page on that layer while a match runs would lose it when the badge text changes (none is known to do so during a fight).
 
+### Lobby start and room kind (test tooling, off by default)
+
+`JSP_ROLLBACK_LOBBY=1` together with `JSP_ROLLBACK=1` and no role key (no `JSP_ROLLBACK_LISTEN`, `JOIN`, `VIA` or `BENCH`) is the
+lobby start: the game starts rollback-capable (the same defaults and frame hooks as a match start) but opens no session. A session
+is opened and closed at runtime through the lobby API (`jsp_net_lobby.h`: open, close, the last refusal's reason, the phase). No
+menu calls it yet; later slices of the online work add the callers. Without `JSP_ROLLBACK_LOBBY=1` a start without a role key is
+refused exactly as before. With a role key the switch changes nothing.
+
+The lobby start may run next to the game's own online. Then the room-kind observer logs, per Online Battle room, whether it is a
+Friendly Match or a Rank Match room (`[net] room kind:` lines), from the scene that drives the game's matching; the two kinds use
+the same kind of Matching2 room. It only logs: nothing acts on the kind yet. Toolkit patch 7924 gives the room the game is in;
+`JSP_ROLLBACK_RANKED_DETECT=0` installs no observer. ASSUMPTION: the scene taken for Rank Match is known from static analysis
+only (`jsp_net_room_kind.h`). Not run in a game yet; the pure part has a host test (`installer/tools/net_room_kind_test.sh`).
+From jamesdwise45-spec's community build.
+
 ### Rollback over re-psn (experimental)
 
 Instead of typing an address, the two players can meet in a room on a re-psn server (the same server and online name as the
