@@ -222,6 +222,8 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_net_badge.h` | Pure: the opt-in status badge and status line (`JSP_ROLLBACK_BADGE=1`) |
 | `jsp_net_delay_rule.h` | Pure: the adaptive input delay decision (rule 2 by default) |
 | `jsp_net_pick.h` | Pure, not yet used by the game: the two-PC character pick (wire message, `PickAgreement`, `roster_apply`); host test `net_pick_test.sh` |
+| `jsp_net_postgame.h` | Pure, not yet used by the game: the two-PC after-match choice (Fight again / Select character / Leave: wire message, `Agreement`, timeouts, `NativeGate` for the game's own after-fight menu); host test `net_postgame_test.sh` |
+| `jsp_net_pick_flow.h` | Pure, not yet used by the game: one rollback link's after-match flow for 2 players (`jspf::Flow`: switch handshake, prompt, pick round, freeze owner, window close; `apply_pair` roster write; `JSP_ROLLBACK_PICK`, read by nobody yet); host test `net_pick_flow_test.sh` |
 | `jsp_net_ko_rule.h` | Pure: KO / time-up end of a match and the live confirmation watermark for a disconnect |
 | `jsp_net_team_rule.h` | Pure: reads the fight's team size; a rollback match is 2 vs 2 only |
 | `jsp_net_debug_gate.h` | Pure: the test switches that apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` (rollback layer, fight hash, `jsp_net_native.cpp`'s test tooling) |
