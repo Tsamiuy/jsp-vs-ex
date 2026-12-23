@@ -1,0 +1,47 @@
+Letting Godot draw the game
+===========================
+
+In the "draw" way the port hands every draw call to Godot's RenderingDevice, and Godot's own Direct3D 12 device draws it.
+The port's own renderer is not used. This is also what "live" builds on: there a match keeps only the 2D parts (health bars,
+texts, portraits, menus) from the game, and Godot's own scene stands behind them.
+
+What you need besides jsp.dll
+  - Godot 4.7 for Windows with its Direct3D 12 driver (the normal build has it)
+  - shaderc_shared.dll. It turns the game's shaders into the form Godot takes (SPIR-V). It is not part of this kit. Two places:
+      * Blender: <Blender folder>\blender.shared\shaderc_shared.dll. The one of Blender 5.2 is the one this was tested with.
+      * the Vulkan SDK from LunarG: Bin\shaderc_shared.dll in the folder where the SDK was installed. Not tested here.
+    It must be the 64-bit DLL. Leave it where it is: it may need other DLLs that stand beside it.
+
+Steps
+  1. Build jsp.dll with the extension part of this kit. The drawing code (folder rd) is always built in; nothing to switch on.
+  2. Give the DLL's path to the start script: "shaderc = ..." in its settings file, or --shaderc on the command line.
+  3. Start it with --way draw.
+  4. Check that Godot really draws: stdout.txt in the play folder must hold
+         GODOT_RD: the game is drawn by Godot's main RenderingDevice (engine on)
+     When it says "no shader compiler, the D3D12 backend draws", the path to the DLL is wrong; the line before gives the reason.
+
+Settings behind it (the start script sets the first four)
+  GODOT_RD=1              Godot draws
+  GODOT_RD_SHADERC=...    the shaderc DLL, full path
+  RSX_RD_CACHE=...        folder for finished shaders. Without it every start translates them again.
+  GODOT_BRIDGE=0          off, it belongs to the other way
+  RES_SCALE=1 to 4        picture size, 1 = 1280x720. Tested in this way: 1 and 2.
+  RSX_RD_HUD=1            only the 2D parts are drawn during a match, on a see-through picture. For "live"; alone it leaves the
+                          background empty. From a script: set_hud_only(true) on the JspGame node, and picture_is_hud() tells
+                          whether the picture shown now is such a one.
+
+Needed in project.godot
+  rendering/renderer/rendering_method="mobile"
+  rendering/rendering_device/driver.windows="d3d12"
+  rendering/rendering_device/d3d12/max_sampler_descriptors=2048
+  rendering/rendering_device/d3d12/max_resource_descriptors=200000
+      The game holds far more textures at once than a usual Godot project. With Godot's default numbers it can run out of them.
+  rendering/environment/defaults/default_clear_color=Color(0, 0, 0, 1)
+      black bars instead of grey ones when the window is not 16:9
+  threading/worker_pool/max_threads=2
+      optional; keeps Godot's helper threads off the cores the game needs
+
+Good to know
+  - Each new shader is built when it is first needed, so the first match on a stage can stutter. Later starts take them from the cache.
+  - Memory grows by some tens of MB with each new stage in one sitting.
+  - Not compared with the normal port yet: the Results page, and typing into the game's text panel.

@@ -334,3 +334,21 @@ __pycache__/
 # HD texture pack volumes are release assets, never committed (wherever they sit)
 *.pak.[0-9][0-9][0-9]
 *.pak.[0-9][0-9][0-9].sha256
+
+# The Godot port kit: text and code only
+!/godot/
+/godot/**
+!/godot/**/
+!/godot/**/*.md
+!/godot/**/*.txt
+!/godot/**/*.py
+!/godot/**/*.c
+!/godot/**/*.cpp
+!/godot/**/*.h
+!/godot/**/*.patch
+!/godot/**/*.gd
+!/godot/**/*.tscn
+!/godot/**/*.godot
+!/godot/**/*.gdextension
+!/godot/**/*.ini.example
+!/godot/fighters/spindle-jstars/LICENSE

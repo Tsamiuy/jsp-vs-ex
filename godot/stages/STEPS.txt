@@ -1,0 +1,45 @@
+Stages
+======
+
+These scripts turn the twelve battle stages of your own copy of the game into folders Godot can show. Nothing from the game
+is in this folder, and everything that comes out is made from your copy: keep it on your PC.
+
+What you need
+  - everything from the fighters part of this kit (its folder has to stay beside this one: the archive reader and the
+    converters are there), and its step 1 done: prepare.py, which writes the settings and builds the two shader tools
+  - the installed game data with partition_op_map_ps3.cpk and partition_op_battle_ps3.cpk (the folder given to prepare.py as --game)
+  - your game disc, or its folder (the one that holds PS3_GAME). A disc image has to be mounted. It is read once, for the
+    brightness, fog and glow of the stages; that file is not part of the installed data
+  - Godot 4.7
+
+Steps
+  1. Build the stages:
+         python build_stages.py --disc <disc folder>
+     or only some of them, for a first try:
+         python build_stages.py --disc <disc folder> 01
+     Stages are 00 to 11. --disc is only needed the first time. About a minute and 60 MB per stage, or more. It runs these scripts:
+         stage_look.py      light values of all stages            -> stage_look.json
+         unpack_stage.py    the stage's files from the archive    -> data/stages/mapNN, data/stages/stageNN
+         stage_to_godot.py  shapes, textures, shaders, effects    -> live/stageNN        (in the --out folder given to prepare.py)
+     The last line of each stage tells how many meshes, materials and textures it has. "with game shaders" should be the same
+     number as the materials.
+  2. Look at one:
+         python show_stage.py --godot <Godot .exe> 01
+     A window opens, takes two or three pictures of the stage without fighters and closes. They are saved as
+     live/stage01_fight.png, _behind.png and, on some stages, _sun.png. Add "--hold 60" to keep the window open for a minute.
+     Godot prints errors about a missing folder fighters/none here; they mean nothing.
+  3. For a live match, go on with the fighters part (step 2) and the runtime part of this kit. The stages are already in the
+     right place.
+
+What comes out in live/stageNN
+  scene.json       places, materials, lights and distances
+  geometry.bin     all shapes
+  textures/        .dds pictures
+  shaders/         .gdshader files made from the game's own shader programs
+  effects/         fire, smoke and lights of the stage (only on stages that have them)
+  report.txt       what was left out, and why
+
+If something fails
+  "settings.json is missing": run prepare.py of the fighters part first.
+  "partition_op_game_ps3.cpk not found": the disc image is not mounted, or it has another drive letter now.
+  data/stages can be deleted when all stages are converted.

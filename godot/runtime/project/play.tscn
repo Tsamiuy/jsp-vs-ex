@@ -1,0 +1,30 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://play.gd" id="1"]
+
+[sub_resource type="Shader" id="opaque"]
+code = "shader_type canvas_item;
+// the game leaves any alpha in its back buffer; a window ignores it, so the picture is shown opaque
+void fragment() { COLOR = vec4(texture(TEXTURE, UV).rgb, 1.0); }
+"
+
+[sub_resource type="ShaderMaterial" id="picture"]
+shader = SubResource("opaque")
+
+[node name="Main" type="Node"]
+script = ExtResource("1")
+
+[node name="View" type="TextureRect" parent="."]
+material = SubResource("picture")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Label" type="Label" parent="."]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 624.0
+offset_bottom = 344.0
+text = "J-Stars Victory VS+ is starting..."

@@ -1,0 +1,1762 @@
+diff --git a/port/CMakeLists.txt b/port/CMakeLists.txt
+index 7d5b00c..4e4d603 100644
+--- a/port/CMakeLists.txt
++++ b/port/CMakeLists.txt
+@@ -218,7 +218,7 @@ elseif(PORT_ENABLE_SPU)
+     endif()
+ endif()
+ 
+-add_executable(${PROJECT_NAME}
++add_library(${PROJECT_NAME} SHARED   # Godot: a GDExtension DLL, not an exe
+     main.cpp
+     jsp_cpu_check.c    # the processor check at start: a clear message instead of a silent close on a CPU without AVX2 / FMA
+     stubs.cpp
+@@ -465,3 +465,29 @@ if(APPLE)
+         "-framework AppKit" "-framework Metal" "-framework QuartzCore" "-framework IOSurface")
+     install(TARGETS ${PROJECT_NAME}_window RUNTIME DESTINATION bin)
+ endif()
++
++# ---------------------------------------------------------------------------
++# Godot: the DLL's entry, the JspGame node and the host differences
++# ---------------------------------------------------------------------------
++set(GODOTCPP_API_VERSION "4.7" CACHE STRING "" FORCE)
++set(GODOTCPP_TARGET "template_debug" CACHE STRING "" FORCE)
++add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../godot-cpp" "${CMAKE_BINARY_DIR}/godot-cpp" EXCLUDE_FROM_ALL)
++add_library(jsp_glue OBJECT "${CMAKE_CURRENT_SOURCE_DIR}/../glue/jsp_godot.cpp")   # own target: godot-cpp's flags stay off the port
++target_link_libraries(jsp_glue PRIVATE godot-cpp)
++target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:jsp_glue> "${CMAKE_CURRENT_SOURCE_DIR}/../glue/godot_host.c")
++target_link_libraries(${PROJECT_NAME} PRIVATE godot-cpp)
++set_source_files_properties(main.cpp PROPERTIES COMPILE_DEFINITIONS "main=jsp_main")
++target_compile_definitions(${PROJECT_NAME} PRIVATE exit=jsp_host_exit)
++target_compile_definitions(ps3recomp_runtime PRIVATE exit=jsp_host_exit)
++set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "" OUTPUT_NAME "jsp")
++
++# ---------------------------------------------------------------------------
++# The drawing backend: the toolkit's draw engine on Godot's RenderingDevice (GODOT_RD=1)
++# ---------------------------------------------------------------------------
++add_library(jsp_rd OBJECT "${CMAKE_CURRENT_SOURCE_DIR}/../rd/rd_backend.cpp")
++target_compile_definitions(jsp_rd PRIVATE RSX_RD_LIVE)
++target_compile_options(jsp_rd PRIVATE -w -fno-strict-aliasing)
++target_include_directories(jsp_rd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../rd" "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/platform")
++target_link_libraries(jsp_rd PRIVATE godot-cpp)
++target_include_directories(jsp_glue PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../rd")
++target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:jsp_rd>)
+diff --git a/port/feat_fps_probe.cpp b/port/feat_fps_probe.cpp
+index 144afd2..1e1adce 100644
+--- a/port/feat_fps_probe.cpp
++++ b/port/feat_fps_probe.cpp
+@@ -891,7 +891,23 @@ namespace {
+ int flipsync_() { static const int v = envi("FPS_FLIP_SYNC", kWaitN == 1 ? 1 : 0); return v; }   /* on with FPS_WAIT_N=1 unless FPS_FLIP_SYNC=0 */
+ int g_fs_n = 0;
+ }
+-extern "C" void fps_flipsync_enter(ppu_context* ctx) { g_fs_n = (int)(int32_t)ctx->gpr[4]; }
++/* Godot: the live link (glue/live_link.h, reads game memory only), once per game frame; off unless JSP_LIVE_LINK is set.
++ * JSP_LIVE_LINK_TIME=1: its cost, every 600 calls. */
++#define LL_MAPPED(ea, n) mapped(ea, n)
++#define LL_READ32(ea) __builtin_bswap32(*(const uint32_t*)(vm_base + (uint32_t)(ea)))   /* every block is checked with mapped() first; the bones are some 11,000 reads a frame */
++#include "../glue/live_link.h"
++extern "C" int godot_live_size(void) { return (int)sizeof(ll_full); }
++extern "C" int godot_live_copy(void* out) { return live_link_copy_all((ll_full*)out); }
++extern "C" void fps_flipsync_enter(ppu_context* ctx)
++{
++    g_fs_n = (int)(int32_t)ctx->gpr[4];
++    static const int timed = envi("JSP_LIVE_LINK_TIME", 0);
++    if (!timed) { live_link_tick(jsp_session_on()); return; }
++    static unsigned n = 0; static double sum = 0.0, worst = 0.0;
++    const double t0 = now_ms(); live_link_tick(jsp_session_on()); const double t = now_ms() - t0;
++    sum += t; if (t > worst) worst = t;
++    if (++n % 600 == 0) { std::fprintf(stderr, "[livelink] 600 calls: %.4f ms each on average, longest %.4f%c", sum / 600.0, worst, 10); sum = worst = 0.0; }
++}
+ extern "C" void fps_flipsync_leave(ppu_context*)
+ {
+ #if JSP_EXPERIMENTS
+diff --git a/port/jsp_game.cpp b/port/jsp_game.cpp
+index c15cf43..78c279b 100644
+--- a/port/jsp_game.cpp
++++ b/port/jsp_game.cpp
+@@ -920,6 +920,13 @@ int atmos_mode(uint32_t rt_off)
+     return st == 0x13 || st == 0x14 || fight_hud_up() ? 1 : 0;
+ }
+ 
++/* Godot port: a fight's scene is copied into this target (rd/rd_post.h, HUD-only frames); any smoothing setting */
++extern "C" int jsp_hud_scene(uint32_t rt_off)
++{
++    if (!hud_target(rt_off)) return 0;
++    const uint32_t st = vm_read32(0x0094DEC4u); return st == 0x13 || st == 0x14 || fight_hud_up();
++}
++
+ /* Point-and-click: move the main menu's cursor straight to the entry next to
+  * the hovered one (the maintainer: no stepping through the list); cellPad's one d-pad
+  * step then lands on it, so the game moves its highlight itself (pc5: writing
+@@ -4292,8 +4299,17 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
+             static int stage_phase = 0;
+             static unsigned long long phase_t = 0;
+             if (g_auto.stage >= 0 && stage_phase < 3) {
+-                if (now - phase_t < 900) break;
++                static int walk = 0;   /* AUTO_STAGE_WALK=<steps to the right> (runtime test): Left until the stage box, Cross, then Right in its list until the cursor (+0x374) is on the wanted stage */
++                static const bool walk_on = std::getenv("AUTO_STAGE_WALK") != nullptr;
++                if (now - phase_t < (walk_on && stage_phase == 1 ? 500u : 900u)) break;
+                 phase_t = now;
++                if (walk_on && stage_phase == 0 && vm_read32(g_seen_stage.obj + 0x58u) != 0 && walk++ < 30) { g_auto.button = 0x0080; g_auto.press_until = now + 120; break; }   /* +0x58 = the window the cursor is on, 0 = stage */
++                if (walk_on && stage_phase == 1) {
++                    static int rights = std::atoi(std::getenv("AUTO_STAGE_WALK"));   /* the list starts on Yoshiwara: 6 = Namek, 7 = Hidden Leaf, 0 = stay */
++                    if (rights-- > 0) { g_auto.button = 0x0020; g_auto.press_until = now + 120; break; }
++                    std::printf("[auto] stage list: now stage %u\n", vm_read32(g_seen_stage.obj + 0x6Cu));
++                    stage_phase++; phase_t = now; break;
++                }
+                 if (stage_phase == 1) {
+                     std::printf("[auto] stage value was %u, now %d\n", vm_read32(g_seen_stage.obj + 0x2E4u), g_auto.stage);
+                     vm_write32(g_seen_stage.obj + 0x2E4u, (uint32_t)g_auto.stage);
+diff --git a/port/jsp_hdtex.cpp b/port/jsp_hdtex.cpp
+index 26a93e1..f961fd8 100644
+--- a/port/jsp_hdtex.cpp
++++ b/port/jsp_hdtex.cpp
+@@ -74,6 +74,7 @@ extern "C" void jsp_hdtex_init(const char* disc_root, const char* title_id)
+     char exe[MAX_PATH]; GetModuleFileNameA(nullptr, exe, sizeof exe);   // <install>\game\jsp.exe -> <install>\hdtex
+     for (int k = 0; k < 2; k++) if (char* s = std::strrchr(exe, '\\')) *s = 0;
+     std::snprintf(g_dir, sizeof g_dir, "%s\\hdtex", exe);
++    if (const char* o = std::getenv("JSP_HDTEX_DIR"); o && *o) std::snprintf(g_dir, sizeof g_dir, "%s", o);   // Godot copy: jsp.dll does not sit in an install
+     char base[600];
+     if (!jhp_find(g_dir, base, sizeof base)) { write_status(JHP_NOT_INSTALLED); return; }   // no pack: nothing runs, zero cost
+     g_ready = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+diff --git a/port/main.cpp b/port/main.cpp
+index effce57..86862f7 100644
+--- a/port/main.cpp
++++ b/port/main.cpp
+@@ -43,6 +43,7 @@
+ 
+ /* The lifter's generated header, which declares ppu_context and the function
+  * table. It comes first: everything below is written against that struct. */
++#include "ps3emu/thread_name.h"
+ #include "ppu_recomp.h"
+ 
+ /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
+@@ -147,10 +148,15 @@ unsigned cellGcm_flip_request_count(void);
+ extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
+ extern "C" void rsx_d3d12_backend_present(void);
+ extern "C" int  rsx_d3d12_backend_pump_messages(void);
+-#  define rsx_backend_init    rsx_d3d12_backend_init
+-#  define rsx_backend_present rsx_d3d12_backend_present
+-#  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
+-#  define RSX_BACKEND_NAME    "D3D12"
++/* Godot port: GODOT_RD=1 draws with Godot's RenderingDevice (rd/rd_live.h) instead */
++extern "C" int  g_godot_rd;
++extern "C" int  rsx_godot_backend_init(uint32_t w, uint32_t h, const char* title);
++extern "C" void rsx_godot_backend_present(void);
++extern "C" int  rsx_godot_backend_pump_messages(void);
++#  define rsx_backend_init(w, h, t) (g_godot_rd ? rsx_godot_backend_init(w, h, t) : rsx_d3d12_backend_init(w, h, t))
++#  define rsx_backend_present()     (g_godot_rd ? rsx_godot_backend_present() : rsx_d3d12_backend_present())
++#  define rsx_backend_pump()        (g_godot_rd ? rsx_godot_backend_pump_messages() : rsx_d3d12_backend_pump_messages())
++#  define RSX_BACKEND_NAME          (g_godot_rd ? "Godot RenderingDevice" : "D3D12")
+ #elif defined(__APPLE__)
+ extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
+ extern "C" void rsx_metal_backend_present(void);
+@@ -354,6 +360,7 @@ static DWORD WINAPI frame_clock(LPVOID)
+         fprintf(stderr, "[host] frame clock thread (FIFO drain, prepare): priority above normal %s, EcoQoS off %s\n", prio ? "ok" : "failed", eco ? "ok" : "failed");
+     }
+ #endif
++    ps3_thread_name("frame clock");
+     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
+     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
+             rsx_ok ? "OK -- window open" : "FAILED");
+diff --git a/ps3recomp/libs/audio/cellAudio.c b/ps3recomp/libs/audio/cellAudio.c
+index b4e976a..5aee377 100644
+--- a/ps3recomp/libs/audio/cellAudio.c
++++ b/ps3recomp/libs/audio/cellAudio.c
+@@ -252,6 +252,7 @@ static UINT32               s_wasapi_buf_frames = 0;
+ static int                  s_lk_fill_ms = 60;   /* patch 3007: what the free-running mode fills (PS3_AUDIO_BUF_MS); the device may be bigger.
+                                                   * Mix thread only: set from the device's fill_ms when it is taken over (wasapi_adopt) */
+ static wchar_t              s_wasapi_dev_id[128];
++#include "../../../glue/godot_audio.h"   /* Godot: the mix into Godot, GODOT_AUDIO=1 */
+ /* J-Stars patch 3004: re-open after a lost device. State is touched by the mix thread only, except the staging
+  * struct, which the opener thread owns until it publishes s_wasapi_open_state 2 or 3. */
+ static ps3r_audio_dev_state s_wasapi_st;
+@@ -399,6 +400,7 @@ static void wasapi_adopt(const wasapi_dev* d)
+ 
+ static int audio_backend_init(void)
+ {
++    if (gau_on()) { gau_init(); s_wasapi_buf_frames = s_gau.target; return 0; }
+     wasapi_dev d;
+     const HRESULT hr = wasapi_open_default(&d);
+     ps3r_audio_dev_init(&s_wasapi_st, GetTickCount64());
+@@ -634,6 +636,7 @@ static void audio_rec_submit(const float* samples, unsigned frames)
+ 
+ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+ {
++    if (gau_on()) { gau_push(stereo_samples, num_samples); return; }
+     if (!s_wasapi_render) return;
+ 
+     UINT32 padding = 0;
+@@ -669,6 +672,7 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+ /* Frames the device can take right now; -1 with no device open (the caller then paces on the clock). */
+ static int audio_backend_room(void)
+ {
++    if (gau_on()) return gau_room();
+     if (s_wasapi_st.lost) {
+         wasapi_service_reopen();
+         if (s_wasapi_st.lost) return -1;
+@@ -691,7 +695,8 @@ static int audio_backend_room(void)
+ /* Block until the device has consumed some of its buffer. */
+ static void audio_backend_wait(void)
+ {
+-    if (s_wasapi_event) WaitForSingleObject(s_wasapi_event, 10);
++    if (gau_on()) gau_wait();
++    else if (s_wasapi_event) WaitForSingleObject(s_wasapi_event, 10);
+     else Sleep(1);
+ }
+ 
+diff --git a/ps3recomp/libs/input/cellPad.c b/ps3recomp/libs/input/cellPad.c
+index 0aa1ad0..dd90b56 100644
+--- a/ps3recomp/libs/input/cellPad.c
++++ b/ps3recomp/libs/input/cellPad.c
+@@ -268,15 +268,18 @@ static void pad_rumble_levels(u8 small_on, u8 large, u16* lo, u16* hi)
+  * practice the window of the video backend). PS3RECOMP_PAD_KEYBOARD_SDL selects
+  * the SDL source on macOS too, which is how the keyboard test is built. */
+ #if PAD_BACKEND_XINPUT
++#define GODOT_INPUT_IMPL   /* Godot copy: keys and controllers can come from Godot */
++#include "../../../glue/godot_input.h"
+ static int pad_host_window_focused(void)
+ {
++    if (g_godot_input) return g_godot_focus != 0;
+     HWND fg = GetForegroundWindow();
+     if (!fg) return 0;
+     DWORD pid = 0;
+     GetWindowThreadProcessId(fg, &pid);
+     return pid == GetCurrentProcessId();
+ }
+-static int pad_key_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
++static int pad_key_down(int key) { return (godot_key_state(key) & 0x8000) != 0; }
+ #define PADKEY_UP VK_UP
+ #define PADKEY_DOWN VK_DOWN
+ #define PADKEY_LEFT VK_LEFT
+@@ -464,8 +467,8 @@ static void pad_mouse_menus(PadHostState* hs)
+     HWND w = GetForegroundWindow(); POINT pt; RECT rc;
+     const int inside = w && pad_host_window_focused() && GetCursorPos(&pt) && ScreenToClient(w, &pt) && GetClientRect(w, &rc) &&
+                        pt.x >= 0 && pt.y >= 0 && pt.x < rc.right && pt.y < rc.bottom && rc.right > 0 && rc.bottom > 0;
+-    const int lb = inside && (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-    const int rb = inside && (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
++    const int lb = inside && (godot_key_state(VK_LBUTTON) & 0x8000);
++    const int rb = inside && (godot_key_state(VK_RBUTTON) & 0x8000);
+     if (rb) hs->buttons |= CELL_PAD_CTRL_CIRCLE;
+ 
+     static int target = -1, click_wait = 0, step = 0, step_up = 0, press = 0, prev_lb = 0, swallow_lb = 0;
+@@ -550,13 +553,13 @@ static int pad_poll_keyboard_to(PadHostState* hs, int port)
+     const int no_mouse = pad_input_mode() == PAD_MODE_KEYBOARD || pad_menus_by_mouse() || port != 0;
+     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
+         if (no_mouse && map[i].vk >= VK_LBUTTON && map[i].vk <= VK_XBUTTON2) continue;
+-        if (GetAsyncKeyState(map[i].vk) & 0x8000) btns |= map[i].btn;
++        if (godot_key_state(map[i].vk) & 0x8000) btns |= map[i].btn;
+     }
+     stick = btns & dpad;   /* the arrows */
+     if (split) {
+         if (!g_pad_arrows_dpad || !g_pad_arrows_dpad()) btns &= (u16)~dpad;
+         for (unsigned i = 0; i < sizeof dpad_keys / sizeof dpad_keys[0]; i++)
+-            if (GetAsyncKeyState(dpad_keys[i].vk) & 0x8000) btns |= dpad_keys[i].btn;
++            if (godot_key_state(dpad_keys[i].vk) & 0x8000) btns |= dpad_keys[i].btn;
+     }
+ 
+     hs->buttons   = btns;
+@@ -948,8 +951,9 @@ static void pad_poll_xinput(PadHostState* raw)
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+         XINPUT_STATE state;
+         memset(&state, 0, sizeof(state));
+-        const int skip = s_pad_empty_until[i] && now < s_pad_empty_until[i];
++        const int skip = !g_godot_input && s_pad_empty_until[i] && now < s_pad_empty_until[i];
+         DWORD result = skip ? ERROR_DEVICE_NOT_CONNECTED
++                     : g_godot_input ? godot_pad_get((DWORD)i, &state)
+                      : p_xi_get_state ? p_xi_get_state((DWORD)i, &state) : ERROR_DEVICE_NOT_CONNECTED;
+         if (result != ERROR_SUCCESS) {
+             if (!skip)
+@@ -969,7 +973,7 @@ static void pad_poll_hid(PadHostState* hid)
+ {
+     for (int i = 0; i < PH_MAX_PADS; i++) {
+         XINPUT_STATE state;
+-        if (pad_hid_state(i, &state)) pad_xinput_to_host(&hid[i], &state);
++        if (!g_godot_input && pad_hid_state(i, &state)) pad_xinput_to_host(&hid[i], &state);
+         else pad_host_release(&hid[i]);
+     }
+ }
+@@ -1323,7 +1327,8 @@ static void pad_motor_stop(int d)   /* XInput keeps a motor at what it was last
+ {
+     if (d < 0 || d >= 4) return;
+     XINPUT_VIBRATION vib; vib.wLeftMotorSpeed = 0; vib.wRightMotorSpeed = 0;
+-    if (p_xi_set_state) p_xi_set_state((DWORD)d, &vib);
++    if (g_godot_input) godot_pad_vibrate((DWORD)d, &vib);
++    else if (p_xi_set_state) p_xi_set_state((DWORD)d, &vib);
+ }
+ /* The motors the title last set, per device and the port it set them for: a device that is no longer on that port is stopped. */
+ static unsigned s_dev_motor[4];
+@@ -2291,7 +2296,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+         XINPUT_VIBRATION vib;
+         vib.wLeftMotorSpeed  = (WORD)lo;
+         vib.wRightMotorSpeed = (WORD)hi;
+-        if (p_xi_set_state) p_xi_set_state((DWORD)dev, &vib);
++        if (g_godot_input) godot_pad_vibrate((DWORD)dev, &vib);
++        else if (p_xi_set_state) p_xi_set_state((DWORD)dev, &vib);
+         s_dev_motor[dev] = (unsigned)lo | (unsigned)hi; s_dev_motor_port[dev] = (int)port_no;
+       } }
+ #endif
+diff --git a/ps3recomp/libs/video/cellGcmSys.c b/ps3recomp/libs/video/cellGcmSys.c
+index 1075e0f..e0dfdc1 100644
+--- a/ps3recomp/libs/video/cellGcmSys.c
++++ b/ps3recomp/libs/video/cellGcmSys.c
+@@ -217,7 +217,12 @@ static int gcm_flip_executed_take(void)
+ {
+     const u32 r = s_fifo_flips_reached;
+     if (r != s_fifo_flips_completed) { s_fifo_flips_completed = r; return 1; }
+-    if (s_flip_direct_pending) { s_flip_direct_pending = 0; return 1; }
++    if (s_flip_direct_pending) {
++        s_flip_direct_pending = 0;
++        /* Godot port: a flip asked for directly ends a frame too (J-Stars, parts of the Ultimate Attack) */
++        if (rsx_draw_engine_enabled()) { static u32 n; if (!(n++ % 200)) fprintf(stderr, "[flipword] %u direct flips\n", n); rsx_draw_engine_frame_end(s_current_display_buffer_id); }
++        return 1;
++    }
+     return 0;
+ }
+ /* ponytail: fixed headroom, far above one frame's commands (Simpsons ~10 KB);
+@@ -2417,7 +2422,7 @@ static int gcm_word_diag(void)
+     if (on < 0)
+         on = (getenv("GCM_SUBCH7") || getenv("GCM_OBJDBG") || getenv("GCM_SUBCH_GATE") || getenv("GCM_WORD_STATS") ||
+               getenv("GCM_VAL_WATCH") || getenv("GCM_METHOD_HIST") || getenv("RSX_LIVE_FEED_DBG") ||
+-              rsx_live_draw_enabled() || rsx_draw_engine_enabled()) ? 1 : 0;
++              rsx_live_draw_enabled()) ? 1 : 0;   /* Godot port: the draw engine is fed on the quick path too */
+     return on;
+ }
+ 
+@@ -2788,8 +2793,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                 if (lose_at > 0 && s_fifo_flips_reached + 1u == (u32)lose_at) {
+                     lose_at = 0;
+                     fprintf(stderr, "[cellGcmSys] GCM_TEST_LOSE_FLIP: flip %u passed without counting it (test)\n", s_fifo_flips_reached + 1u);
+-                } else
+-                if (s_fifo_flips_reached != s_fifo_flips_queued) { s_fifo_flips_reached++; ftl_reach(s_fifo_flips_reached); }
++                } else {
++                if (rsx_draw_engine_enabled()) rsx_draw_engine_frame_end(w & 7u);     /* Godot: HUD-only frames */
++                if (s_fifo_flips_reached != s_fifo_flips_queued) { s_fifo_flips_reached++; ftl_reach(s_fifo_flips_reached); } }
+             } else {
+                 cellGcmSetFlipCommand(w & 0xFFu);
+             }
+@@ -3008,6 +3014,19 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                 ((s_fifo_getoff + 4) >> 20) == ((s_fifo_getoff + count * 4) >> 20)) {
+                 const u32 dea = gcm_io2ea(s_fifo_getoff + 4);
+                 if (dea) {
++                    /* Godot port: the draw engine in runs. Its words go first, as on the slow path. Only subchannels 0 and 1
++                     * are the 3D object: the slow path also handed it the 2D engines' words, which share the numbers 0x300... */
++                    static int eng = -1; if (eng < 0) eng = rsx_draw_engine_enabled();
++                    if (eng) {
++                        if (!(type == 0 && !legacy_state_live && rsx_draw_engine_vp_run(method, vm_base + dea, count)))
++                            for (u32 i = 0; i < count; i++) {
++                                const u32 m = type == 0 ? method + i * 4 : method, v = vm_read32(dea + i * 4);
++                                rsx_draw_engine_method((subch << 13) | m, v);
++                                gcm_3d_method(&s_state, m, v, legacy_state_live);
++                            }
++                        s_fifo_getoff += 4 + count * 4;
++                        continue;
++                    }
+                     if (type == 0 && rsx_process_vp_run(&s_state, method, vm_base + dea, count)) {
+                         s_fifo_getoff += 4 + count * 4;
+                         continue;
+@@ -3145,9 +3164,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                  * which is the macOS path under PS3RECOMP_RSX_ENGINE=dispatch.
+                  * It wants the raw method with its subchannel bits for the
+                  * same reason the live engine does, and masks them itself. */
+-                if (wdiag) { static int eng = -1;
++                { static int eng = -1;
+                   if (eng < 0) eng = rsx_draw_engine_enabled();
+-                  if (eng) rsx_draw_engine_method((subch << 13) | m, vm_read32(dea)); }
++                  if (eng && (subch < 2 || ((subch << 13) | m) >= 0xE900u)) rsx_draw_engine_method((subch << 13) | m, vm_read32(dea)); }
+ 
+                 /* RSX_LIVE_FEED_DBG=1: what the FIFO actually carries. Counted
+                  * for any run, live engine or not, so the method stream and the
+diff --git a/ps3recomp/libs/video/jsp_menu_label.h b/ps3recomp/libs/video/jsp_menu_label.h
+index dfaa032..b6cd29d 100644
+--- a/ps3recomp/libs/video/jsp_menu_label.h
++++ b/ps3recomp/libs/video/jsp_menu_label.h
+@@ -108,4 +108,11 @@ static int jml_apply(const uint8_t* src, uint32_t w, uint32_t h, uint8_t* dst, u
+     }
+     return 1;
+ }
++/* Godot port: the title logo and the menu labels for a renderer outside the D3D12 backend (rsx_draw_engine_set_label_hooks). */
++int jsp_label_apply(const uint8_t* src, uint32_t w, uint32_t h, uint8_t* dst, uint32_t pitch)
++{
++    (void)jex_apply(src, w, h, 1, dst, pitch); (void)jex_apply_small(src, w, h, 1, dst, pitch);
++    return jml_apply(src, w, h, dst, pitch);
++}
++unsigned jsp_label_generation(void) { return jml_generation(); }
+ #endif
+diff --git a/ps3recomp/libs/video/jsp_overlay.h b/ps3recomp/libs/video/jsp_overlay.h
+index dce00b8..bc9401d 100644
+--- a/ps3recomp/libs/video/jsp_overlay.h
++++ b/ps3recomp/libs/video/jsp_overlay.h
+@@ -251,6 +251,23 @@ void jsp_overlay_end(void)
+     jov_unlock();
+ }
+ 
++/* Godot port: a renderer outside the D3D12 backend reads the layer here (it uses pend[0]). 0: no layer is shown (or an edit is open for
++ * more than 8 ms); 1: shown, nothing new; 2: rows y0 .. y1-1 are new, read them and call jsp_overlay_pull_done. */
++int jsp_overlay_pull(int* w, int* h, int* y0, int* y1, const uint8_t** px)
++{
++    if (!jov.active || !jov.px) return 0;
++    if (!jov_try_lock()) {
++        LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
++        for (;;) { if (jov_try_lock()) break; QueryPerformanceCounter(&b); if ((b.QuadPart - a.QuadPart) * 1000 / f.QuadPart >= 8) return 1; SwitchToThread(); }
++    }
++    jov_rect r = jov_clip(jov.pend[0]);
++    if (!jov.active || !jov.px || r.x1 <= r.x0 || r.y1 <= r.y0) { const int on = jov.active && jov.px; jov_unlock(); return on; }
++    *w = jov.w; *h = jov.h; *y0 = r.y0; *y1 = r.y1; *px = jov.px;
++    jov.pend[0] = (jov_rect){0, 0, 0, 0};
++    return 2;
++}
++void jsp_overlay_pull_done(void) { jov_unlock(); }
++
+ void jsp_overlay_close(void)
+ {
+     jov_lock();
+diff --git a/ps3recomp/libs/video/rsx_d3d12_backend.c b/ps3recomp/libs/video/rsx_d3d12_backend.c
+index 6486e71..c424c3c 100644
+--- a/ps3recomp/libs/video/rsx_d3d12_backend.c
++++ b/ps3recomp/libs/video/rsx_d3d12_backend.c
+@@ -1374,10 +1374,16 @@ static HWND create_window(u32 width, u32 height, const char* title)
+     HWND h = CreateWindowExA(
+         0, "ps3recomp_d3d12",
+         title ? title : "ps3recomp (D3D12)",
+-        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,   /* 8104 */
++        WS_OVERLAPPEDWINDOW | (getenv("JSP_QUIET_WINDOW") ? 0 : WS_VISIBLE) | WS_CLIPCHILDREN,   /* 8104 */
+         CW_USEDEFAULT, CW_USEDEFAULT,
+         wr.right - wr.left, wr.bottom - wr.top,
+         NULL, NULL, GetModuleHandle(NULL), NULL);
++    if (h && getenv("JSP_QUIET_WINDOW")) {   /* Godot tests: shown behind the other windows, without the focus */
++        int qx = 0, qy = 0; const int at = sscanf(getenv("JSP_QUIET_WINDOW"), "%d,%d", &qx, &qy) == 2;   /* "x,y" = there, else the default place */
++        SetWindowPos(h, HWND_BOTTOM, qx, qy, 0, 0, (at ? 0 : SWP_NOMOVE) | SWP_NOSIZE | SWP_NOACTIVATE);
++        if (!getenv("JSP_HIDE_WINDOW")) ShowWindow(h, SW_SHOWNOACTIVATE);   /* hidden: the picture is in Godot's window */
++        SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++    }
+     if (h) view_create(h, width, height);   /* 8104 */
+     { const char* fs = getenv("FULLSCREEN");   /* 2500 */
+       if (h && fs && fs[0] == '1') win_set_fullscreen(h, 1); }
+@@ -1843,6 +1849,25 @@ static void ds_shutdown(void)
+ }
+ 
+ static HWND d3d_view(void) { return s_view_hwnd ? s_view_hwnd : s_d3d.hwnd; }   /* 8104 */
++/* Godot: where the big per-frame buffers (vertices, constants, indices, textures on their way) live. In jsp.exe the driver keeps upload
++ * heaps on the card by itself; inside Godot it left about 800 MB in system memory, and the card read them over the bus. JSP_GPU_UPLOAD=1 asks
++ * for memory on the card that the CPU can write (D3D12_HEAP_TYPE_GPU_UPLOAD, resizable BAR); not supported = the old way. */
++static D3D12_HEAP_TYPE up_heap_type(void)
++{
++    static int t = 0;
++    if (!t) {
++        t = (int)D3D12_HEAP_TYPE_UPLOAD;
++        const char* e = getenv("JSP_GPU_UPLOAD");
++        if (e && *e == '1' && s_d3d.device) {
++            D3D12_FEATURE_DATA_D3D12_OPTIONS16 o; memset(&o, 0, sizeof o);
++            const HRESULT hr = s_d3d.device->lpVtbl->CheckFeatureSupport(s_d3d.device, D3D12_FEATURE_D3D12_OPTIONS16, &o, sizeof o);
++            if (SUCCEEDED(hr) && o.GPUUploadHeapSupported) t = 5;   /* D3D12_HEAP_TYPE_GPU_UPLOAD, not named in these headers */
++            fprintf(stderr, "[GPUUP] upload buffers on the card: %s (0x%08lX, supported %d)%c", t == 5 ? "on" : "not available", (long)hr, (int)o.GPUUploadHeapSupported, 10);
++        }
++    }
++    return (D3D12_HEAP_TYPE)t;
++}
++
+ static int init_d3d12(u32 width, u32 height)
+ {
+     HRESULT hr;
+@@ -2449,7 +2474,7 @@ static int init_d3d12(u32 width, u32 height)
+      * ---------------------------------------------------------------*/
+     {
+         D3D12_HEAP_PROPERTIES heap_props = {0};
+-        heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
++        heap_props.Type = up_heap_type();
+ 
+         D3D12_RESOURCE_DESC buf_desc = {0};
+         buf_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+@@ -2546,7 +2571,7 @@ static int init_d3d12(u32 width, u32 height)
+         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
+ 
+         /* raw float4 vertex buffer + constant bank (both UPLOAD, persistently mapped) */
+-        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = up_heap_type();
+         D3D12_RESOURCE_DESC bd = {0};
+         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Height = 1;
+         bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1;
+@@ -2789,12 +2814,13 @@ static void wait_for_gpu(void)
+ { const double t0 = hz_ms() ? hz_now() : 0; wait_for_gpu_hz_impl(); if (t0) { s_hz_t[3] += hz_now() - t0; s_hz_n[3]++; } }
+ 
+ 
++static int gbr_no_present(void);   /* godot_bridge.h */
+ static void move_to_next_frame_hz_impl(void)
+ {
+     u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
+     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, current_fence);
+ 
+-    s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
++    s_d3d.frame_index = gbr_no_present() ? (s_d3d.frame_index + 1) % FRAME_COUNT : s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+ 
+     if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[s_d3d.frame_index]) {
+         s_d3d.fence->lpVtbl->SetEventOnCompletion(
+@@ -2843,6 +2869,7 @@ static void ovl_init(void)   /* backend init, after the device: before any frame
+         fprintf(stderr, "[OVERLAP] fence not created: GPU_OVERLAP off, render_frame drains the GPU as before%c", 10);
+     }
+ }
++#include "../../../glue/godot_bridge.h"   /* Godot: the finished frame in Godot's window */
+ static u64 ovl_seq(void) { return (u64)InterlockedCompareExchange64(&s_ovl.seq, 0, 0); }
+ static u64 ovl_completed(void)
+ {
+@@ -6212,6 +6239,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+  * the Options "Cross-Save" label becomes "Exit Game"). Called on every upload, so it must reject fast on w/h/fmt.
+  * NULL by default. */
+ void (*g_tex_patch_hook)(u32 off, u32 w, u32 h, u32 fmt) = 0;
++u32 g_tex_patch_mips = 1;   /* Godot port: the mip count of the texture being bound, set by a renderer outside this file */
+ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 pitch_arg)
+ {
+     if (g_tex_patch_hook && off) g_tex_patch_hook(off, w, h, fmt);
+@@ -6523,7 +6551,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+     if (levels > 1) up_bytes = mtotal;   /* whole chain */
+     const u32 fi = s_d3d.frame_index;
+     if (!s_d3d.tex_ring) {
+-        D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
++        D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = up_heap_type();
+         D3D12_RESOURCE_DESC bd = {0};
+         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+         bd.Width = (u64)TEX_RING_PART * FRAME_COUNT;
+@@ -9737,6 +9765,9 @@ static void copyrects_draw(u32 fi)
+     b[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, b);
+ }
++/* Godot port: the panel's pixels for another renderer (rd_post.h): W x H, RGBA. */
++void jsp_osk_panel_pixels(u8* rgba, u32 W, u32 H) { oskp_render(rgba, W * 4, W, H); }
++
+ /* Record the panel copy into back buffer `fi` (in RENDER_TARGET state; left in
+  * RENDER_TARGET). No-op unless the panel is up. */
+ static void oskp_draw(u32 fi)
+@@ -12219,7 +12250,8 @@ skip_dump_consider: ;
+         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+         s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &barrier);
+     }
+-    if (f->present && s_ds_mode && s_ds_rtv) ds_present(fi);   /* 8001: back buffer -> swap chain (filtered when larger) */
++    if (f->present) gbr_copy(fi);   /* Godot: godot_bridge.h */
++    if (f->present && s_ds_mode && s_ds_rtv && !gbr_no_present()) ds_present(fi);   /* 8001: back buffer -> swap chain (filtered when larger) */
+ 
+     rtread_issue();
+     gput_end();   /* patch 2906 */
+@@ -12227,6 +12259,7 @@ skip_dump_consider: ;
+     s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+     ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
++    gbr_after_execute();
+     ovl_after_execute(fi, f->parity);   /* 7939: this batch's fence value (GPU_OVERLAP=1) */
+     rtread_finish();
+ 
+@@ -12382,7 +12415,7 @@ skip_dump_consider: ;
+ 
+     /* Present (2915: without waiting for the vblank unless D3D12_VSYNC=1). Skipped for an
+      * offscreen-only batch. */
+-    if (f->present) {
++    if (f->present && !gbr_no_present()) {
+         const int pm = d3d12_present_mode();   /* 2915: 0 no wait (default), 1 on the vblank, 2 no wait with tearing */
+         double pc_ready = 0, pc_hold = 0, pc_p0 = 0;
+         if (pace_any()) { if (pm == 1) pc_ready = pace_now(); else pc_hold = pace_before_present(f, &pc_ready); pc_p0 = pace_now(); }   /* 8031 (PACE=1 never with D3D12_VSYNC=1) */
+diff --git a/ps3recomp/libs/video/rsx_dispatch.c b/ps3recomp/libs/video/rsx_dispatch.c
+index a7ef902..68507cc 100644
+--- a/ps3recomp/libs/video/rsx_dispatch.c
++++ b/ps3recomp/libs/video/rsx_dispatch.c
+@@ -257,6 +257,36 @@ void rsx_dispatch_seed_transform_constants(rsx_dispatch* rsx, const u32* words,
+     if (count > max_words)
+         count = max_words;
+     memcpy(rsx->constants, words, count * sizeof(u32));
++    rsx->constants_version++;
++}
++
++int rsx_dispatch_vp_run(rsx_dispatch* rsx, u32 method, const u8* be, u32 count)
++{
++    const u32 end = method + count * 4;
++    if (!count) return 0;
++    if (method >= M_VP_UPLOAD_INST && end <= M_VP_UPLOAD_INST + 32 * 4) {
++        u32* load = &rsx->regs[M_VP_UPLOAD_FROM_ID >> 2];
++        u32 lane = ((method - M_VP_UPLOAD_INST) >> 2) & 3;
++        for (u32 i = 0; i < count; i++) {
++            const u32 pos = *load * 4 + lane; u32 v; memcpy(&v, be + i * 4, 4);
++            if (pos < RSX_DSP_VP_WORDS) rsx->vp[pos] = __builtin_bswap32(v);
++            if (lane == 3) (*load)++;
++            lane = (lane + 1) & 3;
++        }
++        return 1;
++    }
++    if (method >= M_VP_UPLOAD_CONST_ID && end <= M_VP_UPLOAD_CONST + 32 * 4) {
++        if (method == M_VP_UPLOAD_CONST_ID) {
++            u32 v; memcpy(&v, be, 4); rsx->regs[M_VP_UPLOAD_CONST_ID >> 2] = __builtin_bswap32(v);
++            be += 4; count--; method += 4;
++        }
++        const u64 at = (u64)rsx->regs[M_VP_UPLOAD_CONST_ID >> 2] * 4 + ((method - M_VP_UPLOAD_CONST) >> 2);
++        u32* out = &rsx->constants[0][0];
++        for (u32 i = 0; i < count && at + i < RSX_DSP_NUM_CONSTANTS * 4; i++) { u32 v; memcpy(&v, be + i * 4, 4); out[at + i] = __builtin_bswap32(v); }
++        if (count) rsx->constants_version++;
++        return 1;
++    }
++    return 0;
+ }
+ 
+ /* Every NV4097_SET_VERTEX_DATA* variant writes the same constant ("current")
+@@ -374,6 +404,7 @@ void rsx_dispatch_method(rsx_dispatch* rsx, u32 method, u32 arg)
+         const u32 slot = rsx->regs[M_VP_UPLOAD_CONST_ID >> 2] + (word >> 2);
+         if (slot < RSX_DSP_NUM_CONSTANTS)
+             rsx->constants[slot][word & 3] = arg;
++        rsx->constants_version++;
+         /* RSX_CONST_LOG=<lo>,<hi>: every transform-constant upload into that
+          * slot range (first 400) -- what a shader's constants really were. */
+         { static int lo = -2, hi = 0, n = 0;
+diff --git a/ps3recomp/libs/video/rsx_dispatch.h b/ps3recomp/libs/video/rsx_dispatch.h
+index c4e4d84..eaac48e 100644
+--- a/ps3recomp/libs/video/rsx_dispatch.h
++++ b/ps3recomp/libs/video/rsx_dispatch.h
+@@ -122,6 +122,7 @@ struct rsx_dispatch {
+     u32 regs[RSX_DSP_NUM_REGS];       /* register file: regs[method >> 2]   */
+     u32 vp[RSX_DSP_VP_WORDS];         /* transform (vertex) program words   */
+     u32 constants[RSX_DSP_NUM_CONSTANTS][4]; /* vec4 f32 bit patterns       */
++    u32 constants_version;            /* this copy: +1 at every write of a constant */
+ 
+     rsx_dispatch_sink sink;
+ 
+@@ -155,6 +156,8 @@ void rsx_dispatch_init(rsx_dispatch* rsx, const rsx_dispatch_sink* sink);
+  * No side effects, no callbacks — mirrors loading hardware context. */
+ void rsx_dispatch_seed_registers(rsx_dispatch* rsx, const u32* regs, u32 count);
+ void rsx_dispatch_seed_transform_program(rsx_dispatch* rsx, const u32* words, u32 count);
++/* this copy: a whole FIFO run of vertex program or constant words (big-endian); 0 = another method, nothing done */
++int rsx_dispatch_vp_run(rsx_dispatch* rsx, u32 method, const u8* be, u32 count);
+ void rsx_dispatch_seed_transform_constants(rsx_dispatch* rsx, const u32* words, u32 count);
+ 
+ /* Dispatch one register write. */
+diff --git a/ps3recomp/libs/video/rsx_draw_engine.c b/ps3recomp/libs/video/rsx_draw_engine.c
+index 2594c6b..7d41b41 100644
+--- a/ps3recomp/libs/video/rsx_draw_engine.c
++++ b/ps3recomp/libs/video/rsx_draw_engine.c
+@@ -145,11 +145,14 @@ typedef struct {
+     u64 sparse_hash;            /* eng_texture_sparse_hash, the per-frame check */
+     u32 last_full_frame;        /* g.frames of the last full content hash */
+     u32 last_hash_frame;
++    u32 changed_frame; u64 calm_hash;        /* this copy: eng_texture_calm */
+     u64 last_use_serial;
+     u32 depth;                  /* slices of a 3D texture, else 1 */
+     u32 levels;                 /* SET_TEXTURE_FORMAT mipmap count it was built with */
+     int rewritten;              /* guest bytes rewritten by the engine itself */
+ 
++    u8  hd; u64 hd_hash;               /* rsx_draw_engine_set_hd_hook: s_hd_state */
++    u8  label; unsigned label_gen;   /* rsx_draw_engine_set_label_hooks */
+ } eng_texture;
+ 
+ typedef struct {
+@@ -381,6 +384,8 @@ static const u8* eng_fetch_ptr(void* user, u32 location, u32 offset, u32 min_byt
+     return eng_fetch_detiled(location, offset, min_bytes);
+ }
+ 
++#include "rsx_geom_cache.h"
++
+ static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
+ {
+     const u8* p = (const u8*)data;
+@@ -817,6 +822,7 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+     u32 seed_row = 0;
+     const void* seed = eng_surface_seed(location, offset, want_w, want_h,
+                                         want_fmt, &seed_row);
++    if (g.be->target_hint) g.be->target_hint(g.be->user, offset);
+     const u32 handle = g.be->color_target_create(g.be->user, want_fmt,
+                                                  want_w, want_h, seed, seed_row);
+     if (!handle)
+@@ -1323,17 +1329,8 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+     if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
+     const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
+     if (!src) { *readable = 0; return 0; }
+-    u64 hash = 1469598103934665603ull;
+-    u32 i = 0;
+-    for (; i + 8 <= span; i += 8) {
+-        u64 word;
+-        memcpy(&word, src + i, sizeof(word));
+-        hash ^= word;
+-        hash *= 1099511628211ull;
+-    }
+-    for (; i < span; i++) { hash ^= src[i]; hash *= 1099511628211ull; }
+     *readable = 1;
+-    return hash;
++    return gc_hash(src, span, 0);   /* this copy: rsx_geom_cache.h */
+ }
+ 
+ /* The cheap per-frame change check: 64 bytes out of every 2 KB, plus the
+@@ -1344,25 +1341,35 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+ #define ENG_TEXHASH_STRIDE      2048u
+ #define ENG_TEXHASH_FULL_EVERY  8u          /* a power of two */
+ #define ENG_TEXHASH_SMALL       16384u      /* at or below: full every frame */
+-static u64 eng_texture_sparse_hash(u32 location, u32 offset, u32 span,
++static u64 eng_texture_sampled_hash(u32 location, u32 offset, u32 span, u32 stride,
+                                    int* readable)
+ {
+     if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
+     const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
+     if (!src) { *readable = 0; return 0; }
+     u64 hash = 1469598103934665603ull;
+-    for (u32 i = 0; i + 64 <= span; i += ENG_TEXHASH_STRIDE)
+-        for (u32 k = 0; k < 64; k += 8) {
+-            u64 word;
+-            memcpy(&word, src + i + k, sizeof(word));
+-            hash = (hash ^ word) * 1099511628211ull;
+-        }
+-    for (u32 i = span > 64 ? span - 64 : 0; i < span; i++)
+-        hash = (hash ^ src[i]) * 1099511628211ull;
++    for (u32 i = 0; i + 64 <= span; i += stride) hash = gc_hash(src + i, 64, hash);
++    hash = gc_hash(src + (span > 64 ? span - 64 : 0), span > 64 ? 64 : span, hash);
+     *readable = 1;
+     return hash;
+ }
+ 
++static u64 eng_texture_sparse_hash(u32 location, u32 offset, u32 span, int* readable)
++{ return eng_texture_sampled_hash(location, offset, span, ENG_TEXHASH_STRIDE, readable); }
++/* This copy (Godot port): the checks above were the largest cost of the drawing thread in a J-Stars fight, 18000
++ * scattered reads and 4 MB of full hashes a frame. A block-compressed texture is made in advance and only ever replaced as a whole, so
++ * once it has stayed the same for 240 frames it is looked at in 64 bytes of every 8 KB, and in full every 64 frames.
++ * RSX_TEX_CALM=0: every texture as above. */
++#define ENG_CALM_AFTER 240u
++#define ENG_CALM_STRIDE 8192u
++#define ENG_CALM_FULL_EVERY 64u
++static int eng_texture_calm(const eng_texture* e)
++{
++    static int on = -1; if (on < 0) on = gc_env("RSX_TEX_CALM");
++    const u32 f = e->format & 0x9Fu;
++    return on && f >= 0x86u && f <= 0x88u && !e->rewritten && (u32)(g.frames - e->changed_frame) >= ENG_CALM_AFTER;
++}
++
+ /* Whether a cached texture gets the full hash at this use: always when it
+  * is small or under PS3RECOMP_ENG_TEXHASH_FULL=1 (the old behaviour, read
+  * at engine init), otherwise once ENG_TEXHASH_FULL_EVERY frames have passed
+@@ -1376,6 +1383,24 @@ static int eng_texture_full_rehash(u32 span, u32 last_full_frame)
+            (u32)(g.frames - last_full_frame) >= ENG_TEXHASH_FULL_EVERY;
+ }
+ 
++static float (*s_hook_ui)(u32, const float*, float*, float*);
++static int (*s_hook_aa)(u32);
++static void (*s_hook_tex)(u32, u32, u32, u32, u32);
++void rsx_draw_engine_set_title_hooks(float (*ui)(u32, const float*, float*, float*), int (*aa)(u32), void (*tex)(u32, u32, u32, u32, u32))
++{ s_hook_ui = ui; s_hook_aa = aa; s_hook_tex = tex; }
++static int (*s_label_apply)(const u8*, u32, u32, u8*, u32);
++static unsigned (*s_label_gen)(void);
++static int s_label_hit;          /* set by eng_texture_upload */
++void rsx_draw_engine_set_label_hooks(int (*apply)(const u8*, u32, u32, u8*, u32), unsigned (*gen)(void)) { s_label_apply = apply; s_label_gen = gen; }
++static int (*s_hook_hd)(const u8*, u32, u32, u32, u32, u32, int, u64*, rsx_draw_hd_image*);
++static int s_hd_state;           /* set by eng_texture_upload: 0 guest image, 1 replacement loading, 2 replacement */
++static u64 s_hd_hash;
++void rsx_draw_engine_set_hd_hook(int (*find)(const u8*, u32, u32, u32, u32, u32, int, u64*, rsx_draw_hd_image*)) { s_hook_hd = find; }
++static void eng_tex_hook(u32 location, u32 offset, u32 span, u32 w, u32 h, u32 fmt, u32 mips)
++{
++    const u8* p = s_hook_tex && span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
++    if (p) s_hook_tex((u32)(p - vm_base), w, h, fmt, mips);
++}
+ static int eng_staging_reserve(u32 bytes)
+ {
+     if (g.tex_staging_cap >= bytes) return 1;
+@@ -1453,6 +1478,33 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+     const u8* src = eng_guest_linear(location, offset, span);
+     if (!src) return 0;
+ 
++    s_hd_state = 0;
++    if (s_hook_hd && !cube && depth <= 1) {
++        rsx_draw_hd_image im;
++        const rsx_tex_layout* t0 = &lv[0].tl;
++        s_hd_state = s_hook_hd(src, t0->face_bytes, t0->compressed ? t0->block_bytes : t0->bytes_per_texel, w, h, fmt, (int)t0->fmt, &s_hd_hash, &im);
++        if (s_hd_state == 2) {
++            const u32 hd = g.be->texture_create(g.be->user, im.fmt, im.w, im.h, im.levels, 1u, remap, fmt);
++            if (hd) {
++                for (u32 m = 0; m < im.levels; m++) {
++                    const u8* p = im.data[m];
++                    const u32 n = im.row_bytes[m] * im.rows[m];
++                    if (im.bgra && eng_staging_reserve(n)) {
++                        for (u32 x = 0; x + 3 < n; x += 4) {
++                            g.tex_staging[x] = p[x + 2]; g.tex_staging[x + 1] = p[x + 1];
++                            g.tex_staging[x + 2] = p[x]; g.tex_staging[x + 3] = p[x + 3];
++                        }
++                        p = g.tex_staging;
++                    }
++                    g.be->texture_upload(g.be->user, hd, 0, m, im.w >> m ? im.w >> m : 1u, im.h >> m ? im.h >> m : 1u,
++                                         p, im.row_bytes[m], im.rows[m]);
++                }
++                return hd;
++            }
++            s_hd_state = 0;
++        }
++    }
++
+     const u32 handle = into ? into
+         : g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt), w, h, nlv, faces, remap, fmt);
+     if (!handle) return 0;
+@@ -1468,6 +1520,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+             rsx_texture_decode(g.tex_staging, tl->dst_row_bytes,
+                                face + lv[m].offset, lv[m].w, lv[m].h, tl,
+                                rsx_texture_argb_is_rgba());
++            if (!m && s_label_apply && !cube && !tl->swizzled && eng_texfmt(tl->fmt) == RSX_BE_FMT_BC3)
++                s_label_hit = s_label_apply(face + lv[0].offset, w, h, g.tex_staging, tl->dst_row_bytes);
+             g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h,
+                                  g.tex_staging, tl->dst_row_bytes, tl->rows);
+         }
+@@ -1523,9 +1577,11 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+              * that change. Now the sparse check every frame, and the full
+              * hash when it differs, when this entry's turn has come, for a
+              * small texture, or after a write the engine saw. */
++            if (depth <= 1 && !cube) eng_tex_hook(location, offset, span, w, h, fmt, levels);
+             int readable = 0;
+             u64 hash = e->content_hash;
+-            const u64 sparse = eng_texture_sparse_hash(location, offset, span,
++            const int calm = !s_texhash_full_always && eng_texture_calm(e);
++            const u64 sparse = eng_texture_sampled_hash(location, offset, span, calm ? ENG_CALM_STRIDE : ENG_TEXHASH_STRIDE,
+                                                        &readable);
+             /* The engine just stored a surface or depth target over these
+              * bytes: they are new, so upload without hashing them all. The
+@@ -1534,28 +1590,43 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+             if (e->rewritten && readable) {
+                 hash = ~e->content_hash;
+                 e->rewritten = 0;
++            } else if (calm) {
++                if (readable && (sparse != e->calm_hash || (u32)(g.frames - e->last_full_frame) >= ENG_CALM_FULL_EVERY)) {
++                    hash = eng_texture_content_hash(location, offset, span, &readable);
++                    /* the first turns are spread, so that a scene's textures do not all come due in one frame */
++                    e->last_full_frame = g.frames - (e->calm_hash ? 0u : (u32)(e - g.textures) & (ENG_CALM_FULL_EVERY - 1u));
++                    e->calm_hash = readable ? sparse : 0;
++                }
+             } else if (readable && (sparse != e->sparse_hash ||
+                              eng_texture_full_rehash(span, e->last_full_frame))) {
+                 hash = eng_texture_content_hash(location, offset, span, &readable);
+                 e->last_full_frame = g.frames;
+             }
+-            if (readable) e->sparse_hash = sparse;
++            if (readable && !calm) e->sparse_hash = sparse;
++            if (hash != e->content_hash) { e->changed_frame = g.frames; e->calm_hash = 0; }
+             e->last_hash_frame = g.frames;
+-            if (readable && hash != e->content_hash) {
++            int hd_ready = 0;
++            if (e->hd == 1 && s_hook_hd) {
++                rsx_draw_hd_image im;
++                const int st = s_hook_hd(NULL, 0, 0, w, h, fmt, 0, &e->hd_hash, &im);
++                if (st == 2) hd_ready = 1; else e->hd = (u8)st;
++            }
++            if (readable && (hd_ready || hash != e->content_hash || (e->label && s_label_gen && e->label_gen != s_label_gen()))) {
++                const unsigned lg = s_label_gen ? s_label_gen() : 0; s_label_hit = 0;
+                 /* In place when the backend orders the upload after the draws
+                  * that sampled the old bytes; a volume keeps create-and-swap,
+                  * and so does a different mip count (the key does not hold it,
+                  * and the levels to upload would not all exist). */
+-                const u32 into = (g.be->texture_upload_ordered && depth <= 1 &&
++                const u32 into = (g.be->texture_upload_ordered && depth <= 1 && e->hd != 2 &&
+                                   e->levels == levels) ? e->handle : 0u;
+                 const u32 fresh = eng_texture_upload(location, offset, fmt, w, h,
+                                                      levels, pitch, cube, remap, depth, into);
+-                if (fresh && !into) {
++                if (fresh && fresh != e->handle) {
+                     g.be->texture_release(g.be->user, e->handle);
+                     e->handle = fresh;
+                     e->levels = levels;
+                 }
+-                if (fresh) e->content_hash = hash;
++                if (fresh) { e->content_hash = hash; e->label = (u8)s_label_hit; e->label_gen = lg; e->hd = (u8)s_hd_state; e->hd_hash = s_hd_hash; }
+             }
+         }
+         e->last_use_serial = ++g.texture_use_serial;
+@@ -1579,14 +1650,17 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+     e.location = location; e.offset = offset; e.format = fmt;
+     e.width = w; e.height = h; e.pitch = pitch;
+     e.remap = remap; e.cubemap = (u32)(cube != 0); e.depth = depth; e.levels = levels;
+-    e.last_hash_frame = g.frames;
++    e.last_hash_frame = g.frames; e.changed_frame = g.frames;
+     e.last_full_frame = g.frames - (index & (ENG_TEXHASH_FULL_EVERY - 1u));
+     e.last_use_serial = ++g.texture_use_serial;
++    if (depth <= 1 && !cube) eng_tex_hook(location, offset, span, w, h, fmt, levels);
+     { int readable = 0;
+       e.content_hash = eng_texture_content_hash(location, offset, span, &readable);
+       e.sparse_hash = eng_texture_sparse_hash(location, offset, span, &readable); }
++    s_hd_state = 0; s_label_hit = 0; e.label_gen = s_label_gen ? s_label_gen() : 0;
+     e.handle = eng_texture_upload(location, offset, fmt, w, h, levels, pitch,
+                                   cube, remap, depth, 0u);
++    e.label = (u8)s_label_hit; e.hd = (u8)s_hd_state; e.hd_hash = s_hd_hash;
+     if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
+     if (e.handle || !evicted) g.textures[index] = e;
+     return e.handle;
+@@ -1798,6 +1872,14 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
+     out->max_lod = out->mip_present ? (float)((control0 >> 7) & 0xFFFu) / 256.0f
+                                     : 0.0f;
+     if (out->max_lod < out->min_lod) out->max_lod = out->min_lod;
++    {   /* Godot port: ANISO=<2..16> is the least anisotropy, as in the D3D12 backend */
++        static const u8 an[8] = { 1, 2, 4, 6, 8, 10, 12, 16 }; static int force = -1; int bias = (int)(filter & 0x1FFFu);
++        if (force < 0) { const char* e = getenv("ANISO"); force = e ? atoi(e) : 1; if (force < 1) force = 1; if (force > 16) force = 16; }
++        if (bias & 0x1000) bias -= 0x2000;
++        out->lod_bias = (float)bias / 256.0f; out->max_aniso = an[(control0 >> 4) & 7u]; memset(out->pad_, 0, 3);
++        if (force > out->max_aniso) out->max_aniso = (u8)force;
++        if (!out->min_linear || !out->mag_linear) out->max_aniso = 1;
++    }
+ }
+ 
+ /* ---- pipelines ----------------------------------------------------------- */
+@@ -1888,6 +1970,7 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+      * never read back as zero. */
+     const u8* fp_uc = NULL;
+     u32 fp_size = 0;
++    s_gc_fp_now = NULL;
+     if (rsx_dsp_reg(&g.rsx, 0x08E4)) {
+         u32 fp_loc = 0;
+         const u32 fp_off = rsx_dsp_fragment_program(&g.rsx, &fp_loc);
+@@ -1895,7 +1978,8 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+         /* in tiled main memory: as far as the size scan may look, detiled */
+         const int fp_tiled = fp_uc && eng_tiled(fp_loc, fp_off, ENG_FP_MAX_BYTES);
+         if (fp_tiled) fp_uc = eng_fetch_detiled(fp_loc, fp_off, ENG_FP_MAX_BYTES);
+-        fp_size = fp_uc ? rsx_fp_program_size(fp_uc, ENG_FP_MAX_BYTES) : 0;
++        if (fp_uc && !fp_tiled) s_gc_fp_now = gc_fp_get(fp_uc);
++        fp_size = s_gc_fp_now ? s_gc_fp_now->size : fp_uc ? rsx_fp_program_size(fp_uc, ENG_FP_MAX_BYTES) : 0;
+         if (fp_size && !fp_tiled) fp_uc = eng_guest_ptr(NULL, fp_loc, fp_off, fp_size);
+         if (!fp_uc) fp_size = 0;
+     }
+@@ -2081,6 +2165,28 @@ static u32 eng_user_clip_key(void)
+  * RSX_FP_DEBUG matches in the decompiler. Unlike a backend pipeline handle it
+  * does not depend on the order programs are first drawn in, so a program
+  * found in one run is named the same in the next. 0 for the built-in one. */
++/* This copy: FX_NOBLUR (on with FX_FULL) of the D3D12 backend, patch 2512. J-Stars blurs the alpha of its effect layer over 8
++ * samples before it lays it over the picture, which leaves a rim around whatever stands in front; all 8 then read the centre. */
++static void eng_fx_noblur(const u8* uc, u32 size, char* hlsl)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("FX_FULL"); const char* r = getenv("RES_SCALE");
++                  on = getenv("FX_NOBLUR") || (e && (!strcmp(e, "auto") ? r && atof(r) >= 2.0 : *e && *e != '0')); }
++    if (!on) return;
++    u32 h = 2166136261u;
++    for (u32 o = 0; o + 16 <= size;) {
++        const u32 w0 = rsx_fp_read_word(uc + o), w1 = rsx_fp_read_word(uc + o + 4), w2 = rsx_fp_read_word(uc + o + 8), w3 = rsx_fp_read_word(uc + o + 12);
++        for (u32 i = 0; i < 16; i++) { h ^= uc[o + i]; h *= 16777619u; }
++        o += 16;
++        if (!(w2 & (1u << 31)) && ((w1 & 3u) == 2 || (w2 & 3u) == 2 || (w3 & 3u) == 2)) o += 16;
++        if (w0 & 1u) break;
++    }
++    if (h != 0xF01DA36Bu) return;
++    char t[16] = "(input.tc0)";
++    for (char c = '0'; c < '8'; c++) { t[9] = c; for (char* q = strstr(hlsl, t); q; q = strstr(q + 1, t)) q[9] = '8'; }
++    fprintf(stderr, "[rsx engine] effect layer: alpha blur off\n");
++}
++
+ static u64 eng_fp_debug_hash(const u8* fp_uc, u32 fp_size)
+ {
+     return fp_uc && fp_size
+@@ -2155,6 +2261,33 @@ static void eng_depth_bounds_prepare(u32 zslot, const rsx_be_render_state* rs)
+     s_dbz.mn = mn; s_dbz.mx = mx;
+ }
+ 
++/* what a vertex program does with attribute 0: 1 = ready-made clip-space positions, 2 = pixels (constants 464 and 466), 0 = other (as
++ * pos_passthru of the D3D12 backend) */
++static u8 s_pos_kind[65536];
++static u8 eng_pos_kind(const char* t)
++{
++    return (strstr(t, "float4 _v = (float4)((v[0]).xyxw);") && strstr(t, "o[0].xyw = _v.xyw;")) ? 1 :
++           (strstr(t, "(1.0/((vp_c[466]).xxxx).x)") && strstr(t, "(1.0/((vp_c[466]).yyyy).x)") &&
++            strstr(t, "vp_mul(((v[0]).xyxx),((r[1]).xyxx))") && strstr(t, "(-(r[0]).wwww)")) ? 2 : 0;
++}
++/* the draw's box; 0 = not known */
++static int eng_draw_box(int kind, const u8* v, u32 n, u32 stride, float box[4])
++{
++    float k4[4], k6[4]; memcpy(k4, g.rsx.constants[464], 16); memcpy(k6, g.rsx.constants[466], 16);
++    if (!v || (kind == 2 && (k6[0] == 0.0f || k6[1] == 0.0f))) return 0;
++    box[0] = box[1] = 1e9f; box[2] = box[3] = -1e9f;
++    for (u32 i = 0; i < n; i++) {
++        float a[4], x, y; memcpy(a, v + (size_t)i * stride, 16);
++        if (kind == 1) { const float w = a[3] != 0.0f ? a[3] : 1.0f; x = a[0] / w; y = a[1] / w; }
++        else { x = a[0] / k6[0] * k4[0] - k4[1]; y = -(a[1] / k6[1] * k4[0] - k4[1]); }
++        if (x < box[0]) box[0] = x;
++        if (x > box[2]) box[2] = x;
++        if (y < box[1]) box[1] = y;
++        if (y > box[3]) box[3] = y;
++    }
++    return 1;
++}
++
+ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+                             const rsx_be_render_state* rs,
+                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed,
+@@ -2168,6 +2301,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+     u32 vp_instrs = 0, fp_size = 0;
+     /* No resident program pair means the built-in one; see kEngFixedVS. */
+     const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
++    const gc_fp* fpi = fixed ? NULL : s_gc_fp_now;
+ 
+     const u32 fp_ctrl  = rsx_dsp_shader_control(&g.rsx);
+     const u32 srgb_output = !fixed && rsx_fp_srgb_output_enabled(
+@@ -2185,7 +2319,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+ 
+     rsx_fp_shadow_desc shadow[RSX_DSP_NUM_TEXTURES] = {{0}};
+     u32 shadow_mask = 0;
+-    const u32 sampled_units = fixed ? 0 : rsx_fp_texture_units(fp_uc, fp_size);
++    const u32 sampled_units = fixed ? 0 : fpi ? fpi->tex_units : rsx_fp_texture_units(fp_uc, fp_size);
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+         if (!(sampled_units & (1u << u))) continue;
+         rsx_dsp_texture t;
+@@ -2199,7 +2333,8 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+         rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+         if (t.enabled) gamma_masks[u] = rsx_texture_gamma_mask(t.format, t.remap, t.filter, t.wrap);
+     }
+-    const u32 gamma_units = fixed ? 0 : rsx_fp_texture_gamma_units(fp_uc, fp_size, gamma_masks);
++    u32 gamma_units = fixed ? 0 : fpi ? fpi->gamma_units : rsx_fp_texture_gamma_units(fp_uc, fp_size, gamma_masks);
++    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) if (!gamma_masks[u]) gamma_units &= ~(1u << u);
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+         if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
+     /* Texture sign expansion: SET_TEXTURE_ADDRESS's UNSIGNED_REMAP_BIASED
+@@ -2210,7 +2345,8 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+         rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+         if (t.enabled) expand_masks[u] = rsx_texture_expand_mask(t.format, t.remap, t.filter, t.wrap);
+     }
+-    const u32 expand_units = fixed ? 0 : rsx_fp_texture_expand_units(fp_uc, fp_size, expand_masks);
++    u32 expand_units = fixed ? 0 : fpi ? fpi->expand_units : rsx_fp_texture_expand_units(fp_uc, fp_size, expand_masks);
++    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) if (!expand_masks[u]) expand_units &= ~(1u << u);
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+         if (!(expand_units & (1u << u))) expand_masks[u] = 0;
+ 
+@@ -2224,7 +2360,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+             unnorm_dim[u][0] = unnorm_dim[u][1] = unnorm_dim[u][2] = 0;
+ 
+     g.fp_constants.count = 0;
+-    if (!fixed && rsx_fp_collect_constants(fp_uc, fp_size, &g.fp_constants) < 0)
++    if (!fixed && (fpi ? gc_fp_constants(fpi, fp_uc, &g.fp_constants) : rsx_fp_collect_constants(fp_uc, fp_size, &g.fp_constants)) < 0)
+         return 0;
+ 
+     /* An antialiased target is held at its sample grid; WPOS must still count
+@@ -2246,8 +2382,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+     } else {
+         key = eng_vp_hash(vp_uc, vp_instrs * 16u, key);
+         if (vp_branch_bits_used) key = eng_fnv1a(&vp_branch_bits, sizeof vp_branch_bits, key);
+-        key = rsx_fp_structural_hash(fp_uc, fp_size, key);
+-        if (!key) return 0;
++        /* this copy: the structure hash on its own, so that it can be kept */
++        const u64 fps = fpi ? fpi->shash : rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull);
++        if (!fps) return 0;
++        key = eng_fnv1a(&fps, sizeof fps, key);
+         const u32 fp_ctrl_key = fp_ctrl & 0x4Eu; /* colour width and fragment depth export */
+         key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
+         if (srgb_output) key = eng_fnv1a(&srgb_output, sizeof srgb_output, key);
+@@ -2309,6 +2447,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+                 shadow_mask ? shadow : NULL, gamma_masks, expand_units ? expand_masks : NULL,
+                 s_ps_hlsl, sizeof s_ps_hlsl, &nconst);
+         if (fi > 0 && nconst != g.fp_constants.count) fi = -1;
++        if (fi > 0) eng_fx_noblur(fp_uc, fp_size, s_ps_hlsl);
+         if (fi > 0 && wpos_scaled &&
+             rsx_fp_apply_wpos_grid(s_ps_hlsl, sizeof s_ps_hlsl, wpos_grid[0], wpos_grid[1]) < 0)
+             fi = -1;
+@@ -2337,6 +2476,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+     if (vi > 0 && fi > 0)
+         handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
+                                        layout, layout->stride, rt_fmt, rt_count);
++    if (handle && handle < 65536u) s_pos_kind[handle] = fixed || !(layout->mask & 1u) ? 0 : eng_pos_kind(s_vs_hlsl);
+     const u64 fp_hash = fixed ? 0 : eng_fp_debug_hash(fp_uc, fp_size);
+     /* RSX_ENGINE_SHADER_DUMP=<existing dir>: each new pipeline's two programs
+      * as <dir>/pipe<handle>.vs.hlsl and .ps.hlsl, the handle being the one
+@@ -2505,6 +2645,8 @@ static int dc_reserve_indices(u32 count)
+  * than fetching a phantom vertex wherever the restart sentinel appears, then
+  * collapse repeated references and fetch each unique vertex once.
+  * rsx_live_draw.c's fetch_batches_hoisted (4165-4292). */
++static void dc_refs(int allow_remap);
++static void dc_vertices(const rsx_vertex_layout_plan* layout, int planned);
+ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
+ {
+     if (dc.n_immediate) {
+@@ -2520,6 +2662,13 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
+         dc.n_verts = dc.n_immediate;
+         return;
+     }
++    dc_refs(allow_remap);
++    if (dc.fetch_ok) dc_vertices(layout, 0);
++}
++
++/* this copy: dc_fetch in two halves, the references and the vertices */
++static void dc_refs(int allow_remap)
++{
+     for (u32 b = 0; b < dc.n_arr && dc.fetch_ok; b++)
+         for (u32 i = 0; i < dc.arr[b].count && dc.fetch_ok; i++)
+             if (!dc_push_ref(dc.arr[b].first + i, 0)) dc.fetch_ok = 0;
+@@ -2578,9 +2727,12 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
+             dc.n_refs = unique;
+         }
+     }
++}
+ 
++static void dc_vertices(const rsx_vertex_layout_plan* layout, int planned)
++{
+     dc.layout = *layout;
+-    rsx_vertex_fetch_plan_init(&dc.fetch_plan, &g.rsx, layout, eng_fetch_ptr, NULL);
++    if (!planned) rsx_vertex_fetch_plan_init(&dc.fetch_plan, &g.rsx, layout, eng_fetch_ptr, NULL);
+     rsx_vertex_fetch_plan_set_inline(&dc.fetch_plan, &g.rsx, dc.inl, dc.inl_bytes);
+     rsx_vertex_fetch_plan_prepare(&dc.fetch_plan, dc.refs, dc.n_refs);
+     if (!dc_reserve_verts((u64)dc.n_refs * layout->stride)) {
+@@ -2707,6 +2859,30 @@ static int eng_color_feedback_compatible(const eng_surface* s,
+     return row && sp >= row && tp == sp;
+ }
+ 
++/* This copy: what is left out, for the coverage runs. One log line per place or texture kind. */
++static u32 s_left_out[2];                /* draws dropped here, units without a texture */
++static void eng_drop(int line)
++{
++    static struct { int line; u32 n; } seen[48];
++    s_left_out[0]++;
++    for (u32 i = 0; i < 48; i++) {
++        if (seen[i].line == line) { if (!(++seen[i].n & 1023u)) fprintf(stderr, "[rsx engine] left out: %u draws at line %d\n", seen[i].n, line); return; }
++        if (!seen[i].line) { seen[i].line = line; seen[i].n = 1; fprintf(stderr, "[rsx engine] left out: a draw at line %d (frame %u, primitive %u)\n", line, g.frames, g.rsx.current_primitive); return; }
++    }
++}
++#define ENG_DROP do { eng_drop(__LINE__); return; } while (0)
++static void eng_no_texture(u32 u)
++{
++    static u32 seen[48], n; rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
++    s_left_out[1]++;
++    const u32 key = t.format | (u32)t.dimension << 8 | (u32)(t.cubemap != 0) << 12 | (u32)(t.depth > 1) << 13 | 0x80000000u;
++    for (u32 i = 0; i < n; i++) if (seen[i] == key) return;
++    if (n < 48) seen[n++] = key;
++    fprintf(stderr, "[rsx engine] no texture for unit %u: format %02X %ux%ux%u dim %u cube %u levels %u at %u:0x%08X (frame %u)\n",
++            u, t.format, t.width, t.height, t.depth, t.dimension, t.cubemap, t.mipmaps, t.location, t.offset, g.frames);
++}
++void rsx_draw_engine_left_out(u32 out[2]) { out[0] = s_left_out[0]; out[1] = s_left_out[1]; }
++
+ static u32 eng_color_feedback_failure(u32 unit, const eng_surface* s,
+                                        const rsx_dsp_texture* t)
+ {
+@@ -2722,6 +2898,9 @@ static u32 eng_color_feedback_failure(u32 unit, const eng_surface* s,
+     return ENG_INVALID;
+ }
+ 
++/* HUD-only frames: the write serial at the frame's start while HUD draws are bound (else 0), and "this draw samples a picture of an
++ * older frame": the Victory Burst's glow draws the 3D scene again, which is not there. */
++static u64 s_hud_check; static u32 s_hud_stale;
+ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                               u32 current_zslot, u32 tex_used,
+                               u32 textures[RSX_BE_MAX_TEXTURES],
+@@ -2831,6 +3010,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                                        (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
+             continue;
+         }
++        if (sampled >= 0 && s_hud_check && g.surfaces[sampled].color_serial <= s_hud_check) s_hud_stale = 1;
+         if (sampled >= 0) {
+             const u32 view = g.be->surface_view
+                 ? g.be->surface_view(g.be->user, g.surfaces[sampled].handle,
+@@ -3279,15 +3459,33 @@ static void eng_log_rect_clear(const char* what, const u32 rc[4], u32 w, u32 h)
+                 what, rc[0], rc[1], rc[2], rc[3], w, h);
+ }
+ 
++/* HUD-only frames (J-Stars in Godot's live mode): while a fight runs, the draws up to the scene copy are left out and the copy tells
++ * the backend to start a see-through picture. The copy is known from full frames: the hook answers with RSX_DRAW_SCENE_COPY for
++ * a full-screen draw into the HUD's target. A frame is HUD-only when it was asked for, the frame before had a copy and nothing held it back. */
++static struct { int want, ready, warm, hold, on, seen, was, no_picture, miss; u64 serial; u32 stale, loc, off, skipped, frames, lost, last; } s_hud;
++void rsx_draw_engine_hud_only(int want) { if (want && !s_hud.want) s_hud.ready = 0; s_hud.want = want; }
++void rsx_draw_engine_hud_ready(void) { s_hud.ready = 1; }
++void rsx_draw_engine_hud_hold(int presents) { if (presents > s_hud.hold) s_hud.hold = presents; }
++void rsx_draw_engine_hud_stats(u32 out[4]) { out[0] = s_hud.frames; out[1] = s_hud.last; out[2] = s_hud.lost; out[3] = (u32)s_hud.on; }
++static int eng_hud_skips(void)
++{
++    if (!s_hud.on || s_hud.seen) return 0;
++    rsx_dsp_surface sf; rsx_dsp_get_surface(&g.rsx, &sf);
++    if (sf.color_offset[0] == s_hud.off && sf.color_location[0] == s_hud.loc) return 0;
++    s_hud.skipped++; return 1;
++}
++
+ static void sink_end(void* user, const rsx_dispatch* r)
+ {
+     (void)user; (void)r;
+-    if (!g.ready || !dc.n_packets || !dc.fetch_ok) return;
++    if (!g.ready || !dc.n_packets) return;     /* an empty begin / end */
++    if (eng_hud_skips()) return;
++    if (!dc.fetch_ok) ENG_DROP;
+     eng_arena_reset();
+     /* Mixed geometry sources have no defined concatenation here. Reject the
+      * whole group instead of drawing partial/misordered geometry. */
+     if (dc.n_immediate && (dc.n_arr || dc.n_idx || dc.inl_bytes ||
+-                          r->inline_dropped != dc.inline_dropped_at_begin)) return;
++                          r->inline_dropped != dc.inline_dropped_at_begin)) ENG_DROP;
+ 
+     const u32 prim = g.rsx.current_primitive;
+     /* Everything that becomes triangles -- lists, strips, fans, quads, quad
+@@ -3302,33 +3500,48 @@ static void sink_end(void* user, const rsx_dispatch* r)
+     int scratch = 0;
+     const int rebuild = eng_topology_rebuild(prim, 0, &scratch) != 0;
+     if (!rebuild) {
+-        if (rsx_primitive_needs_expansion(prim)) return;
++        if (rsx_primitive_needs_expansion(prim)) ENG_DROP;
+         topology = rsx_primitive_topology(prim);
+-        if (topology == RSX_TOPOLOGY_UNSUPPORTED) return;
++        if (topology == RSX_TOPOLOGY_UNSUPPORTED) ENG_DROP;
+     }
+ 
+     rsx_vertex_layout_plan layout;
+     eng_vertex_layout(&layout);
+-    dc_fetch(&layout, rebuild);
+-    if (!dc.n_verts || !dc.fetch_ok) return;
++    /* This copy: the references and the triangle list of an index list seen before are kept (rsx_geom_cache.h); the vertices
++     * are then only looked at just before the draw. gi NULL: everything as before. */
++    const u64 ikey = gc_index_key(prim, rebuild);
++    const gc_index* gi = ikey ? gc_index_find(ikey) : NULL;
++    if (gi) dc.n_source_refs = gi->n_source;
++    else if (ikey) { dc_refs(rebuild); if (!dc.fetch_ok || !dc.n_refs) ENG_DROP; }
++    else { dc_fetch(&layout, rebuild); if (!dc.n_verts || !dc.fetch_ok) ENG_DROP; }
+ 
+     int indexed = 0;
+     u32 n_draw = dc.n_source_refs;
++    if (gi) { n_draw = gi->n_draw; indexed = gi->indexed; } else
+     if (rebuild) {
+-        if (!eng_topology_rebuild(prim, dc.refs_remapped, &indexed)) return;
++        if (!eng_topology_rebuild(prim, dc.refs_remapped, &indexed)) ENG_DROP;
+         n_draw = indexed
+             ? rsx_draw_engine_topology_index_count(prim, dc.n_source_refs,
+                                                    dc.cuts, dc.n_cuts)
+             : dc.n_source_refs - dc.n_source_refs % 3u;
+     }
+-    if (!n_draw) return;
++    if (!n_draw) ENG_DROP;
++    if (ikey && !gi) {
++        if (indexed) {
++            if (!dc_reserve_indices(n_draw)) ENG_DROP;
++            rsx_draw_engine_write_topology_indices(prim, dc.n_source_refs, dc.cuts, dc.n_cuts,
++                dc.refs_remapped ? dc.ref_remap.occurrence_to_unique : NULL, g.indices);
++        }
++        gi = gc_index_keep(ikey, n_draw, indexed);
++        if (!gi) { dc_vertices(&layout, 0); if (!dc.n_verts || !dc.fetch_ok) ENG_DROP; }   /* no room: this draw as before */
++    }
+ 
+     rsx_be_render_state rs;
+     rsx_draw_engine_decode_render_state(&g.rsx, &rs);
+ 
+     u32 targets[RSX_BE_MAX_COLOR_TARGETS];
+     const u32 n_targets = eng_current_target_set(targets);
+-    if (!n_targets) return;
++    if (!n_targets) ENG_DROP;
+     const u32 target = targets[0];
+ 
+     rsx_dsp_surface sf;
+@@ -3350,8 +3563,8 @@ static void sink_end(void* user, const rsx_dispatch* r)
+                                           eng_surface_format(sf.color_format),
+                                           n_targets, &pipeline_is_fixed, &tex_used,
+                                           &fp_hash);
+-    if (!pipeline) return;
+-    if (fp_hash && eng_debug_fp(fp_hash, pipeline)) return;
++    if (!pipeline) ENG_DROP;
++    if (fp_hash && eng_debug_fp(fp_hash, pipeline)) ENG_DROP;
+ 
+     /* Textures before any pipeline or target binding: a cache refresh can
+      * replace a resource, and the backend is free to submit while doing it. */
+@@ -3366,9 +3579,15 @@ static void sink_end(void* user, const rsx_dispatch* r)
+     /* The depth-bounds copy's unit is not the guest's: its texture state,
+      * whatever an earlier draw left there, is not resolved. */
+     const u32 dbz_bit = s_dbz.unit ? 1u << (s_dbz.unit - 1u) : 0u;
++    s_hud_stale = 0; s_hud_check = s_hud.on && s_hud.seen ? s_hud.serial : 0;
+     u32 tex_mask = sink_bind_textures(targets, n_targets, zslot, tex_used & ~dbz_bit,
+                                       textures, samplers);
+-    if (tex_mask == ENG_INVALID) return;
++    if (s_hud_stale) {
++        if (!(s_hud.stale++ % 600)) fprintf(stderr, "[rsx engine] HUD-only: a draw that samples the 3D scene is left out (%u so far)\n", s_hud.stale);
++        return;
++    }
++    if (tex_mask == ENG_INVALID) ENG_DROP;
++    for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) if ((tex_mask >> u & 1u) && !textures[u]) eng_no_texture(u);
+     if (dbz_bit && (tex_used & dbz_bit)) {
+         textures[s_dbz.unit - 1u] = s_dbz.copy;
+         memset(&samplers[s_dbz.unit - 1u], 0, sizeof samplers[0]);
+@@ -3377,8 +3596,8 @@ static void sink_end(void* user, const rsx_dispatch* r)
+     const u32 vtex_mask = sink_bind_vertex_textures(eng_vtex_mask(), vtextures,
+                                                     vsamplers);
+ 
+-    if (indexed) {
+-        if (!dc_reserve_indices(n_draw)) return;
++    if (indexed && !ikey) {
++        if (!dc_reserve_indices(n_draw)) ENG_DROP;
+         rsx_draw_engine_write_topology_indices(
+             prim, dc.n_source_refs, dc.cuts, dc.n_cuts,
+             dc.refs_remapped ? dc.ref_remap.occurrence_to_unique : NULL,
+@@ -3403,8 +3622,35 @@ static void sink_end(void* user, const rsx_dispatch* r)
+         xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
+         xf[6] = vp.translate[2];
+     }
+-    memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
+-    memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
++    /* A title port's HUD size and its hook at the scene copy: only draws with ready-made positions, not from an index list */
++    int aa_after = 0, fetched = 0;
++    const int pos_kind = (s_hook_ui || s_hook_aa) && pipeline < 65536u && !dc.n_idx && n_draw >= 3u && n_draw <= 6144u ? s_pos_kind[pipeline] : 0;
++    if (pos_kind) {
++        if (gi) {
++            rsx_vertex_fetch_plan_init(&dc.fetch_plan, &g.rsx, &layout, eng_fetch_ptr, NULL);
++            rsx_vertex_ref* mine = dc.refs;
++            dc.refs = gi->refs; dc.n_refs = gi->n_refs; dc.fetch_ok = 1;
++            dc_vertices(&layout, 1);
++            dc.refs = mine; dc.n_refs = 0;
++            if (!dc.fetch_ok) ENG_DROP;
++            fetched = 1;
++        }
++        float box[4], ax = 0.0f, ay = 0.0f;
++        const u32 rt_off = g.surfaces[target].offset;
++        if (eng_draw_box(pos_kind, (const u8*)dc.verts, gi ? gi->n_refs : dc.n_verts, layout.stride, box)) {
++            if (s_hook_aa && box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f &&
++                box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f) aa_after = s_hook_aa(rt_off);
++            const float k = s_hook_ui ? s_hook_ui(rt_off, box, &ax, &ay) : 1.0f;
++            if (k > 0.0f && k < 1.0f) {
++                xf[0] *= k; xf[1] *= k;
++                xf[4] = xf[4] * k + ax * (1.0f - k); xf[5] = xf[5] * k + ay * (1.0f - k);
++            }
++        }
++    }
++    if (!g.be->bind_vs_constants2) {
++        memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
++        memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
++    }
+ 
+     /* The buffered fragment constants, then fp_alpha: the layout
+      * rsx_fp_decompile_buffered_ex compiled the shader against. */
+@@ -3413,7 +3659,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+     const u32 fp_bytes = (nslots + (s_dbz.unit ? 2u : 1u)) * 16u;
+     if (g.fp_cb_cap < fp_bytes) {
+         u8* n = (u8*)realloc(g.fp_cb, fp_bytes);
+-        if (!n) return;
++        if (!n) ENG_DROP;
+         g.fp_cb = n;
+         g.fp_cb_cap = fp_bytes;
+     }
+@@ -3448,7 +3694,10 @@ static void sink_end(void* user, const rsx_dispatch* r)
+     for (u32 i = 0; i < n_targets; i++) handles[i] = g.surfaces[targets[i]].handle;
+     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
+     g.be->bind_pipeline(g.be->user, pipeline);
+-    g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
++    if (g.be->bind_vs_constants2)
++        g.be->bind_vs_constants2(g.be->user, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u, g.rsx.constants_version, xf, sizeof xf);
++    else
++        g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
+     g.be->bind_ps_constants(g.be->user, g.fp_cb, fp_bytes);
+     g.be->bind_textures(g.be->user, textures, samplers, tex_mask);
+     g.be->bind_vertex_textures(g.be->user, vtextures, vsamplers, vtex_mask);
+@@ -3493,9 +3742,32 @@ static void sink_end(void* user, const rsx_dispatch* r)
+                              sf.depth_format == 1u ? 16u : 24u);
+     }
+ 
+-    const u32 uploaded = indexed ? dc.n_verts : n_draw;
+-    g.be->draw(g.be->user, topology, dc.verts, uploaded, layout.stride,
+-               indexed ? g.indices : NULL, indexed ? n_draw : 0);
++    if (gi) {
++        rsx_vertex_fetch_plan_init(&dc.fetch_plan, &g.rsx, &layout, eng_fetch_ptr, NULL);
++        const int keeps = g.be->mesh_find && g.be->draw_mesh;
++        const u64 vkey = keeps ? gc_vertex_key(&dc.fetch_plan, gi) : 0;
++        const int have = vkey && g.be->mesh_find(g.be->user, 0, vkey);
++        if (!have && !fetched) {
++            rsx_vertex_ref* mine = dc.refs;
++            dc.refs = gi->refs; dc.n_refs = gi->n_refs; dc.fetch_ok = 1;
++            dc_vertices(&layout, 1);
++            dc.refs = mine; dc.n_refs = 0;
++            if (!dc.fetch_ok) ENG_DROP;
++        }
++        const u32 nv = indexed ? gi->n_refs : n_draw;
++        if (keeps) g.be->draw_mesh(g.be->user, topology, vkey, have ? NULL : dc.verts, nv, layout.stride, indexed ? ikey : 0, gi->idx, indexed ? n_draw : 0);
++        else g.be->draw(g.be->user, topology, dc.verts, nv, layout.stride, gi->idx, indexed ? n_draw : 0);
++    } else {
++        const u32 uploaded = indexed ? dc.n_verts : n_draw;
++        g.be->draw(g.be->user, topology, dc.verts, uploaded, layout.stride,
++                   indexed ? g.indices : NULL, indexed ? n_draw : 0);
++    }
++    if ((aa_after & RSX_DRAW_SCENE_COPY) && !s_hud.seen) {
++        s_hud.seen = 1; s_hud.loc = g.surfaces[target].location; s_hud.off = g.surfaces[target].offset;
++        if (s_hud.on) aa_after = RSX_DRAW_SCENE_COPY | RSX_DRAW_HUD_ONLY;
++        else if (s_hud.want && !s_hud.ready) { aa_after |= RSX_DRAW_HUD_WARM; s_hud.warm = 1; }
++    }
++    if (aa_after && g.be->scene_done) g.be->scene_done(g.be->user, g.surfaces[target].handle, aa_after);
+     /* Counted only when the draw ran the guest's OWN programs, which is what
+      * the test hook means: a draw through the built-in pair is a draw, not
+      * evidence that the decompile-translate-compile path worked. */
+@@ -3511,7 +3783,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+ {
+     (void)user; (void)r;
+-    if (!g.ready) return;
++    if (!g.ready || eng_hud_skips()) return;
+     u32 targets[RSX_BE_MAX_COLOR_TARGETS];
+     const u32 n_targets = eng_current_target_set(targets);
+     if (!n_targets) return;
+@@ -3646,15 +3918,40 @@ static void eng_present(u32 buffer_id)
+     }
+     pd_present(target);
+     g.last_present_surface = target;
+-    g.be->present(g.be->user, g.surfaces[target].handle);
++    if (!s_hud.no_picture) g.be->present(g.be->user, g.surfaces[target].handle);
+     g.frames++;
+     g.last_guest_draws = g.guest_draws;
+     g.guest_draws = 0;
+ }
+ 
++/* The walker reached the game's flip: the frame is whole. (The host may present the same buffer several times, also while the next
++ * frame is being drawn, so a present says nothing about frames.) A HUD-only frame's picture goes into the display buffer here. */
++void rsx_draw_engine_frame_end(u32 buffer_id)
++{
++    if (!g.ready) return;
++    s_hud.no_picture = s_hud.on && !s_hud.seen;     /* the fight ended: the last picture stays, the next frame is whole */
++    if (s_hud.no_picture) s_hud.lost++;
++    else if (s_hud.on || s_hud.was) {
++        const u32 t = eng_present_surface(buffer_id & 7u);
++        if (t != ENG_INVALID && g.be->scene_done) g.be->scene_done(g.be->user, g.surfaces[t].handle, RSX_DRAW_FRAME_END | (s_hud.on ? RSX_DRAW_HUD_ONLY : 0));
++    }
++    if (s_hud.warm) { s_hud.warm = 0; if (g.be->scene_done) g.be->scene_done(g.be->user, 0, RSX_DRAW_FRAME_END | RSX_DRAW_HUD_WARM); }
++    if (s_hud.on) { s_hud.frames++; s_hud.last = s_hud.skipped; s_hud.was = 8; }     /* `was`: until every display buffer had a whole frame again */
++    else if (s_hud.was) s_hud.was--;
++    /* Around the big attacks single frames end without a scene copy (direct and FIFO flips take turns): the last picture stays for up to
++     * three of them, or the game's whole picture would flash up for a frame. After three the fight is over and the next frame is whole. */
++    if (s_hud.seen) s_hud.miss = 0; else if (s_hud.on) s_hud.miss++;
++    { const int now = s_hud.want && s_hud.ready && (s_hud.seen || (s_hud.on && s_hud.miss <= 3)) && !s_hud.hold;
++      if (now != s_hud.on) fprintf(stderr, "[rsx engine] HUD-only %s at flip frame %u: wanted %d, scene copy %d, held %d\n", now ? "on" : "off", g.frames, s_hud.want, s_hud.seen, s_hud.hold);
++      s_hud.on = now; }
++    if (s_hud.hold) s_hud.hold--;
++    s_hud.seen = 0; s_hud.skipped = 0; s_hud.serial = g.write_serial;
++}
++
+ static void sink_flip(void* user, const rsx_dispatch* r, u32 arg)
+ {
+     (void)user; (void)r;
++    rsx_draw_engine_frame_end(arg);
+     g.last_flip_buffer = arg & 7u;
+     eng_present(g.last_flip_buffer);
+ }
+@@ -3754,6 +4051,9 @@ void rsx_draw_engine_shutdown(void)
+     g.be = be;
+ }
+ 
++int rsx_draw_engine_vp_run(u32 method, const u8* be, u32 count) { return g.ready ? rsx_dispatch_vp_run(&g.rsx, method, be, count) : 0; }
++void rsx_draw_engine_cache_stats(u32 out[4]) { out[0] = s_gc_ix_hit; out[1] = s_gc_ix_miss; out[2] = s_gc_fp_hit; out[3] = s_gc_fp_miss; }
++
+ void rsx_draw_engine_method(u32 method, u32 arg)
+ {
+     if (!g.ready) return;
+@@ -3827,3 +4127,6 @@ u32 rsx_draw_engine_readback_center(void)
+     return ((u32)px[3] << 24) | ((u32)px[0] << 16) |
+            ((u32)px[1] << 8)  |  (u32)px[2];
+ }
++
++/* Added in this copy (the Godot port): the frame replay seeds the register file through this. */
++rsx_dispatch* rsx_draw_engine_state(void) { return &g.rsx; }
+diff --git a/ps3recomp/libs/video/rsx_draw_engine.h b/ps3recomp/libs/video/rsx_draw_engine.h
+index 097692c..eaeeaf7 100644
+--- a/ps3recomp/libs/video/rsx_draw_engine.h
++++ b/ps3recomp/libs/video/rsx_draw_engine.h
+@@ -55,7 +55,9 @@ typedef enum {
+     RSX_BE_FMT_R16G16F,
+     RSX_BE_FMT_R16G16B16A16F, /* SET_SURFACE_FORMAT 0xB, the HDR target    */
+     RSX_BE_FMT_R32F,
+-    RSX_BE_FMT_R32G32B32A32F
++    RSX_BE_FMT_R32G32B32A32F,
++    RSX_BE_FMT_BC4,           /* only from replacement images (rsx_draw_engine_set_hd_hook) */
++    RSX_BE_FMT_BC7
+ } rsx_be_format;
+ 
+ /* One texture unit's sampler, decoded out of SET_TEXTURE_FILTER,
+@@ -74,6 +76,8 @@ typedef struct rsx_be_sampler_desc {
+      * title's chroma planes border at 0x80, neutral). */
+     u8  border;
+     float min_lod, max_lod;
++    /* Godot port: SET_TEXTURE_FILTER [12:0] (signed, 1/256) and CONTROL0 [6:4], as the D3D12 backend applies them */
++    float lod_bias; u8 max_aniso, pad_[3];
+ } rsx_be_sampler_desc;
+ 
+ /* The NV4097 render state a pipeline is built from: rsx_live_draw.c's
+@@ -229,6 +233,16 @@ typedef struct rsx_draw_backend {
+     void (*draw)(void* user, rsx_topology topology, const void* vertices,
+                  u32 vertex_count, u32 stride, const u32* indices,
+                  u32 index_count);
++    /* This copy, all three optional together: a backend that keeps meshes. A mesh is named by a key over its contents, so a
++     * changed one has another name. mesh_find: 1 when draw_mesh may be given NULL for that key's data (which: 0 vertices,
++     * 1 indices), good until the next call that is not a bind. A key of 0: not kept. bind_vs_constants2: `version` stands
++     * for the constants' contents. */
++    int  (*mesh_find)(void* user, int which, u64 key);
++    void (*scene_done)(void* user, u32 surface, int mode);   /* optional: after the draw that copies the finished scene under the HUD (title hook aa) */
++    void (*target_hint)(void* user, u32 offset);     /* also optional: the guest offset of the colour target made next */
++    void (*draw_mesh)(void* user, rsx_topology topology, u64 vertex_key, const void* vertices, u32 vertex_count, u32 stride,
++                      u64 index_key, const u32* indices, u32 index_count);
++    void (*bind_vs_constants2)(void* user, const void* constants, u32 bytes, u32 version, const void* tail, u32 tail_bytes);
+ 
+     /* Clears, which are ordered against draws rather than folded into a pass:
+      * a title draws the world, clears depth, and draws the weapon over it. */
+@@ -302,6 +316,27 @@ typedef struct rsx_draw_backend {
+ 
+ } rsx_draw_backend;
+ 
++/* The hooks of a title port that change draws (as g_rsx_ui_scale, g_rsx_aa_mode and g_tex_patch_hook of the D3D12 backend). ui: the scale of a
++ * draw with ready-made positions, from its box in clip space (y up), and the point it shrinks towards. aa: asked for a draw that
++ * covers the whole target; not 0 = scene_done after it. tex: called before a 2D texture's guest bytes are read. */
++/* the aa hook's extra answer: this full-screen draw copies the finished scene under the HUD; and what scene_done gets in a HUD-only frame */
++enum { RSX_DRAW_SCENE_COPY = 32, RSX_DRAW_HUD_ONLY = 64, RSX_DRAW_FRAME_END = 128,
++       RSX_DRAW_HUD_WARM = 256 };   /* still a whole frame: the backend makes what HUD-only frames need, then calls rsx_draw_engine_hud_ready */
++void rsx_draw_engine_hud_ready(void);
++void rsx_draw_engine_hud_only(int want);          /* any thread, any time */
++void rsx_draw_engine_hud_hold(int frames);       /* whole frames for that long */
++void rsx_draw_engine_frame_end(u32 buffer_id);    /* the walker reached the game's flip */
++void rsx_draw_engine_hud_stats(u32 out[4]);       /* HUD-only frames, draws and clears left out of the last, frames without a picture, on now */
++void rsx_draw_engine_set_title_hooks(float (*ui)(u32 rt_off, const float box[4], float* ax, float* ay), int (*aa)(u32 rt_off),
++                                     void (*tex)(u32 off, u32 w, u32 h, u32 fmt, u32 mips));
++/* apply: called with level 0 of a DXT5 texture after it was copied to `dst`; it may put other blocks there. 1 = one of the title's switched
++ * labels: uploaded again whenever gen() changes. */
++/* A replacement image for a 2D texture, found by its guest level-0 bytes (the title's HD texture pack). find: 0 none, 1 still loading (the
++ * guest's own image is drawn, asked again every frame), 2 ready: `out` is filled, valid until the next call. src NULL: ask again by *hash. */
++typedef struct { rsx_be_format fmt; u32 w, h, levels; const u8* data[15]; u32 row_bytes[15], rows[15]; int bgra; } rsx_draw_hd_image;
++void rsx_draw_engine_set_hd_hook(int (*find)(const u8* src, u32 bytes, u32 period, u32 w, u32 h, u32 fmt, int cls, u64* hash, rsx_draw_hd_image* out));
++void rsx_draw_engine_set_label_hooks(int (*apply)(const u8* src, u32 w, u32 h, u8* dst, u32 pitch), unsigned (*gen)(void));
++
+ /* ---- the engine --------------------------------------------------------- */
+ 
+ /* Register the backend the engine drives. Passing NULL unregisters it. */
+@@ -328,6 +363,8 @@ void rsx_draw_engine_shutdown(void);
+  * SPU-built command lists bind NV4097 to another subchannel would otherwise
+  * write its state into the wrong register bank. */
+ void rsx_draw_engine_method(u32 method, u32 arg);
++/* this copy: a FIFO run of vertex program or constant words, see rsx_dispatch_vp_run */
++int rsx_draw_engine_vp_run(u32 method, const u8* be, u32 count);
+ 
+ /* cellGcmSetDisplayBuffer, so the flip can resolve a buffer id to a surface
+  * the engine has actually rendered rather than to whatever is bound. */
+diff --git a/ps3recomp/libs/video/rsx_geom_cache.h b/ps3recomp/libs/video/rsx_geom_cache.h
+new file mode 100644
+index 0000000..bf473e1
+--- /dev/null
++++ b/ps3recomp/libs/video/rsx_geom_cache.h
+@@ -0,0 +1,217 @@
++/* rsx_geom_cache.h -- added in this copy (the Godot port). Included by rsx_draw_engine.c only.
++ *
++ * What the engine worked out again for every draw, kept while the guest bytes it came from stay the same:
++ *   fragment programs: size, structure hash, sampled units, places of the inline constants (the constants are patched per draw,
++ *                      so only the instruction words between them are compared);
++ *   index lists:       the unique references, the triangle list, the range of elements, keyed by a hash of the guest indices;
++ *   vertices:          a key over the vertex formats and the guest bytes of the range, for a backend that keeps meshes itself
++ *                      (mesh_find / draw_mesh). A changed mesh has another key, so nothing has to be told about writes.
++ * RSX_GEOM_CACHE=0: indices and vertices as before. RSX_FP_CACHE=0: programs as before. */
++#pragma once
++
++static inline u64 gc_r64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
++static inline u64 gc_rot(u64 v, int n) { return v << n | v >> (64 - n); }
++static inline u64 gc_mix(u64 h) { h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; return h ^ h >> 33; }
++#include <immintrin.h>
++/* 128 bytes a step (the game needs AVX2 anyway). The mixing is XXH3's: 32 x 32 bit products plus the neighbour's plain bits */
++__attribute__((target("avx2"))) static void gc_wide(const u8** pp, u64* pn, u64 seed, u64 out[4])
++{
++    static const u64 key[16] __attribute__((aligned(32))) = {
++        0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0xBF58476D1CE4E5B9ull, 0x94D049BB133111EBull, 0xFF51AFD7ED558CCDull, 0xC4CEB9FE1A85EC53ull, 0x6A09E667F3BCC909ull,
++        0xBB67AE8584CAA73Bull, 0x3C6EF372FE94F82Bull, 0xA54FF53A5F1D36F1ull, 0x510E527FADE682D1ull, 0x9B05688C2B3E6C1Full, 0x1F83D9ABFB41BD6Bull, 0x5BE0CD19137E2179ull, 0xD6E8FEB86659FD93ull };
++    const u8* p = *pp; u64 n = *pn; const __m256i s = _mm256_set1_epi64x((long long)seed), prime = _mm256_set1_epi32((int)0x9E3779B1u); __m256i k[4], a[4]; const __m256i go = _mm256_set1_epi64x((long long)0x9FB21C651E98DF25ull); u32 step = 0;
++    for (int i = 0; i < 4; i++) { k[i] = _mm256_xor_si256(_mm256_load_si256((const __m256i*)key + i), s); a[i] = k[i]; }
++    for (; n >= 128; n -= 128, p += 128) {
++        for (int i = 0; i < 4; i++) {
++            const __m256i d = _mm256_loadu_si256((const __m256i*)(p + 32 * i)), x = _mm256_xor_si256(d, k[i]);
++            a[i] = _mm256_add_epi64(a[i], _mm256_add_epi64(_mm256_mul_epu32(x, _mm256_srli_epi64(x, 32)), _mm256_shuffle_epi32(d, 0x4E)));
++            k[i] = _mm256_add_epi64(k[i], go);      /* another key each step, so that moved blocks count */
++        }
++        if (++step & 7u) continue;
++        for (int i = 0; i < 4; i++) {
++            const __m256i x = _mm256_xor_si256(_mm256_xor_si256(a[i], _mm256_srli_epi64(a[i], 47)), k[i]);
++            a[i] = _mm256_add_epi64(_mm256_mul_epu32(x, prime), _mm256_slli_epi64(_mm256_mul_epu32(_mm256_srli_epi64(x, 32), prime), 32));
++        }
++    }
++    u64 v[16]; for (int i = 0; i < 4; i++) _mm256_storeu_si256((__m256i*)v + i, a[i]);
++    for (int i = 0; i < 4; i++) { u64 h = out[i]; for (int j = 0; j < 4; j++) h = gc_mix(h ^ v[i * 4 + j]); out[i] = h; }
++    *pp = p; *pn = n;
++}
++/* four lanes; each step can be undone, so one changed word always changes the result of its lane */
++static u64 gc_hash(const void* data, u64 n, u64 seed)
++{
++    const u8* p = (const u8*)data; const u64 K = 0x9E3779B97F4A7C15ull;
++    u64 a = seed ^ n * K, b = seed + 0xC2B2AE3D27D4EB4Full, c = ~seed, d = seed ^ 0x165667B19E3779F9ull;
++    if (n >= 1024) { u64 l[4] = { a, b, c, d }; gc_wide(&p, &n, seed, l); a = l[0]; b = l[1]; c = l[2]; d = l[3]; }
++    for (; n >= 32; n -= 32, p += 32) {
++        a = gc_rot(a ^ gc_r64(p), 29) * K; b = gc_rot(b ^ gc_r64(p + 8), 29) * K;
++        c = gc_rot(c ^ gc_r64(p + 16), 29) * K; d = gc_rot(d ^ gc_r64(p + 24), 29) * K;
++    }
++    for (; n >= 8; n -= 8, p += 8) a = gc_rot(a ^ gc_r64(p), 29) * K;
++    if (n) { u64 w = 0; memcpy(&w, p, (size_t)n); b = gc_rot(b ^ w, 29) * K; }
++    return gc_mix(gc_mix(gc_mix(gc_mix(a) ^ b) ^ c) ^ d);
++}
++static int gc_env(const char* name) { const char* e = getenv(name); return !(e && *e == '0'); }
++
++/* ---- fragment programs ---- */
++#define GC_FP_SLOTS 2048u
++typedef struct gc_fp {
++    const u8* uc; u8* copy; u32 size, n_const; u16* at;       /* at[i]: byte offset / 16 of constant i */
++    u64 shash; u32 tex_units, gamma_units, expand_units;
++} gc_fp;
++static gc_fp s_gc_fp[GC_FP_SLOTS];
++static const gc_fp* s_gc_fp_now;       /* of the last eng_guest_programs call, or NULL */
++static u32 s_gc_fp_hit, s_gc_fp_miss;
++
++static int gc_fp_same(const gc_fp* f, const u8* uc)
++{
++    u32 from = 0;
++    for (u32 i = 0; i < f->n_const; i++) {
++        const u32 at = f->at[i] * 16u;
++        if (memcmp(uc + from, f->copy + from, at - from)) return 0;
++        from = at + 16u;
++    }
++    return !memcmp(uc + from, f->copy + from, f->size - from);
++}
++static u32 gc_fp_word(const u8* p) { u32 w; memcpy(&w, p, 4); return (w & 0x00FF00FFu) << 8 | (w >> 8 & 0x00FF00FFu); }
++/* the program at uc, readable for 64 KB or up to its end as rsx_fp_program_size needs it */
++static const gc_fp* gc_fp_get(const u8* uc)
++{
++    static int on = -1; if (on < 0) on = gc_env("RSX_FP_CACHE");
++    if (!on) return NULL;
++    gc_fp* f = &s_gc_fp[gc_mix((u64)(size_t)uc) & (GC_FP_SLOTS - 1u)];
++    if (f->uc == uc && gc_fp_same(f, uc)) { s_gc_fp_hit++; return f; }
++    s_gc_fp_miss++;
++    free(f->copy); free(f->at); memset(f, 0, sizeof *f);
++    const u32 size = rsx_fp_program_size(uc, ENG_FP_MAX_BYTES);
++    if (!size) return NULL;
++    u8* copy = (u8*)malloc(size); u16* at = (u16*)malloc((size / 16u + 1u) * sizeof(u16));
++    if (!copy || !at) { free(copy); free(at); return NULL; }
++    memcpy(copy, uc, size);
++    u32 n = 0;
++    for (u32 off = 0; off + 16 <= size;) {
++        const u32 w1 = gc_fp_word(copy + off + 4), w2 = gc_fp_word(copy + off + 8), w3 = gc_fp_word(copy + off + 12);
++        off += 16;
++        if (((w1 & 3u) == 2u || (w2 & 3u) == 2u || (w3 & 3u) == 2u) && off + 16 <= size) { at[n++] = (u16)(off / 16u); off += 16; }
++    }
++    u8 all[RSX_DSP_NUM_TEXTURES]; memset(all, 0xFF, sizeof all);
++    f->copy = copy; f->at = at; f->size = size; f->n_const = n;
++    f->shash = rsx_fp_structural_hash(copy, size, 1469598103934665603ull);
++    f->tex_units = rsx_fp_texture_units(copy, size);
++    f->gamma_units = rsx_fp_texture_gamma_units(copy, size, all);
++    f->expand_units = rsx_fp_texture_expand_units(copy, size, all);
++    f->uc = uc;
++    return f;
++}
++/* rsx_fp_collect_constants, from the known places */
++static int gc_fp_constants(const gc_fp* f, const u8* uc, rsx_fp_constant_block* out)
++{
++    if (f->n_const > RSX_FP_MAX_INLINE_CONSTANTS) return -1;
++    for (u32 i = 0; i < f->n_const; i++)
++        for (u32 c = 0; c < 4; c++) out->values[i][c] = rsx_fp_sanitize_constant_word(gc_fp_word(uc + f->at[i] * 16u + c * 4u));
++    out->count = f->n_const;
++    return (int)f->n_const;
++}
++
++/* ---- index lists ---- */
++#define GC_IX_SETS 4096u
++#define GC_IX_WAYS 4u
++#define GC_IX_BYTES (64u << 20)
++typedef struct gc_index {
++    u64 key; u32 frame, bytes;
++    u32 n_source, n_refs, n_draw, lo, hi; int indexed;        /* lo..hi: the elements an ordinary per-vertex array is read at */
++    rsx_vertex_ref* refs; u32* idx;
++} gc_index;
++static gc_index s_gc_ix[GC_IX_SETS][GC_IX_WAYS];
++static u64 s_gc_ix_bytes; static u32 s_gc_ix_hit, s_gc_ix_miss;
++static int gc_on(void) { static int on = -1; if (on < 0) on = gc_env("RSX_GEOM_CACHE"); return on; }
++
++static void gc_ix_drop(gc_index* e) { s_gc_ix_bytes -= e->bytes; free(e->refs); free(e->idx); memset(e, 0, sizeof *e); }
++static void gc_ix_sweep(void)          /* over the budget: what 120 frames did not use goes */
++{
++    for (u32 s = 0; s < GC_IX_SETS; s++) for (u32 w = 0; w < GC_IX_WAYS; w++)
++        if (s_gc_ix[s][w].key && g.frames - s_gc_ix[s][w].frame > 120u) gc_ix_drop(&s_gc_ix[s][w]);
++}
++/* the key of this group's references, or 0 when it is not cached (register vertices, inline streams, unreadable indices) */
++static u64 gc_index_key(u32 prim, int rebuild)
++{
++    if (!gc_on() || dc.n_immediate || dc.inl || dc.inl_bytes || (!dc.n_arr && !dc.n_idx)) return 0;
++    rsx_dsp_index_array ia; memset(&ia, 0, sizeof ia);
++    u32 head[8] = { prim, (u32)rebuild, dc.n_arr, 0, 0, 0, 0, 0 };
++    if (dc.n_idx) {
++        rsx_dsp_get_index_array(&g.rsx, &ia);
++        head[3] = 1u; head[4] = ia.is_u32; head[5] = rsx_dsp_vertex_data_base_index(&g.rsx);
++        head[6] = (u32)rsx_dsp_restart_index_enabled(&g.rsx, ia.is_u32); head[7] = head[6] ? rsx_dsp_restart_index(&g.rsx) : 0;
++    }
++    u64 h = gc_hash(head, sizeof head, 0x6A09E667F3BCC908ull);
++    if (dc.n_arr) h = gc_hash(dc.arr, (u64)dc.n_arr * sizeof dc.arr[0], h);
++    const u32 esz = ia.is_u32 ? 4u : 2u, loc = ia.location ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL;
++    for (u32 b = 0; b < dc.n_idx;) {
++        const u32 first = dc.idx[b].first; u32 count = dc.idx[b].count;
++        for (b++; b < dc.n_idx && dc.idx[b].first == first + count; b++) count += dc.idx[b].count;
++        const u64 start = (u64)ia.offset + (u64)first * esz, bytes = (u64)count * esz;
++        if (!count) continue;
++        if (start + bytes > 0x100000000ull) return 0;
++        const u8* p = eng_fetch_ptr(NULL, loc, (u32)start, (u32)bytes); if (!p) return 0;
++        h = gc_hash(p, bytes, h);
++    }
++    return h ? h : 1u;
++}
++static gc_index* gc_index_find(u64 key)
++{
++    gc_index* s = s_gc_ix[key >> 20 & (GC_IX_SETS - 1u)];
++    for (u32 w = 0; w < GC_IX_WAYS; w++) if (s[w].key == key) { s[w].frame = g.frames; s_gc_ix_hit++; return &s[w]; }
++    s_gc_ix_miss++; return NULL;
++}
++/* keeps what dc_refs and the topology step just made (refs in dc.refs, the triangle list in g.indices) */
++static gc_index* gc_index_keep(u64 key, u32 n_draw, int indexed)
++{
++    const u32 rb = dc.n_refs * (u32)sizeof(rsx_vertex_ref), ib = indexed ? n_draw * 4u : 0u;
++    if (s_gc_ix_bytes + rb + ib > GC_IX_BYTES) { static u32 last; if (g.frames != last) { last = g.frames; gc_ix_sweep(); } if (s_gc_ix_bytes + rb + ib > GC_IX_BYTES) return NULL; }
++    gc_index* s = s_gc_ix[key >> 20 & (GC_IX_SETS - 1u)]; gc_index* e = &s[0];
++    for (u32 w = 0; w < GC_IX_WAYS; w++) { if (!s[w].key) { e = &s[w]; break; } if (g.frames - s[w].frame > g.frames - e->frame) e = &s[w]; }
++    if (e->key) gc_ix_drop(e);
++    rsx_vertex_ref* r = (rsx_vertex_ref*)malloc(rb ? rb : 1u); u32* x = ib ? (u32*)malloc(ib) : NULL;
++    if (!r || (ib && !x)) { free(r); free(x); return NULL; }
++    memcpy(r, dc.refs, rb); if (ib) memcpy(x, g.indices, ib);
++    e->key = key; e->frame = g.frames; e->bytes = rb + ib; s_gc_ix_bytes += e->bytes; e->refs = r; e->idx = x;
++    e->n_source = dc.n_source_refs; e->n_refs = dc.n_refs; e->n_draw = n_draw; e->indexed = indexed; e->lo = 0xFFFFFFFFu; e->hi = 0;
++    for (u32 i = 0; i < dc.n_refs; i++) { const u32 v = (r[i].vertex_id + r[i].base_index) & 0x000FFFFFu; if (v < e->lo) e->lo = v; if (v > e->hi) e->hi = v; }
++    return e;
++}
++
++/* ---- vertices ---- */
++/* the key of the vertices this plan reads for the references of `e`, or 0: an instanced array, unreadable memory, or a range
++ * with far more bytes than the draw uses */
++static u64 gc_vertex_key(const rsx_vertex_fetch_plan* p, const gc_index* e)
++{
++    struct { u32 loc, stride; u64 lo, hi; } grp[RSX_DSP_NUM_VERTEX_ATTR]; u32 ng = 0;
++    struct { u32 attr, type, size, stride, group, off; float def[4]; } d[RSX_DSP_NUM_VERTEX_ATTR]; u64 at[RSX_DSP_NUM_VERTEX_ATTR];
++    memset(d, 0, sizeof d);
++    for (u32 s = 0; s < p->layout.count; s++) {
++        const u32 a = p->layout.attrs[s]; const rsx_vertex_fetch_attr* f = &p->attr[a];
++        d[s].attr = a;
++        /* an enabled array falls back to the default on a value it cannot decode, so the default is always part of the key */
++        memcpy(d[s].def, f->default_value, 16);
++        if (!f->desc.type || !f->desc.size) continue;
++        if (!f->elem_size || !rsx_vertex_freq_plain(f->desc.frequency, p->divider_mask >> a & 1u)) return 0;
++        const u64 base = rsx_dsp_resolve_vertex_offset(p->base_offset, f->desc.offset);
++        const u64 lo = base + (u64)e->lo * f->stride, hi = base + (u64)e->hi * f->stride + f->elem_size;
++        if (hi > 0x100000000ull) return 0;
++        d[s].type = f->desc.type; d[s].size = f->desc.size; d[s].stride = f->stride; at[s] = lo;
++        u32 k = 0;
++        for (; k < ng; k++) if (grp[k].loc == f->desc.location && grp[k].stride == f->stride && lo < grp[k].lo + f->stride && grp[k].lo < lo + f->stride) break;
++        if (k == ng) { grp[ng].loc = f->desc.location; grp[ng].stride = f->stride; grp[ng].lo = lo; grp[ng++].hi = hi; }
++        else { if (lo < grp[k].lo) grp[k].lo = lo; if (hi > grp[k].hi) grp[k].hi = hi; }
++        d[s].group = k + 1u;
++    }
++    u64 total = 0; for (u32 k = 0; k < ng; k++) total += grp[k].hi - grp[k].lo;
++    if (total > (u64)e->n_refs * p->layout.stride * 8u + 65536u) return 0;
++    for (u32 s = 0; s < p->layout.count; s++) if (d[s].group) d[s].off = (u32)(at[s] - grp[d[s].group - 1u].lo);
++    u64 h = gc_hash(d, (u64)p->layout.count * sizeof d[0], e->key);
++    for (u32 k = 0; k < ng; k++) {
++        const u8* m = eng_fetch_ptr(NULL, grp[k].loc, (u32)grp[k].lo, (u32)(grp[k].hi - grp[k].lo)); if (!m) return 0;
++        h = gc_hash(m, grp[k].hi - grp[k].lo, h);
++    }
++    return h ? h : 1u;
++}
+diff --git a/ps3recomp/libs/video/rsx_texpack.h b/ps3recomp/libs/video/rsx_texpack.h
+index e6c6ab2..ffc6be5 100644
+--- a/ps3recomp/libs/video/rsx_texpack.h
++++ b/ps3recomp/libs/video/rsx_texpack.h
+@@ -785,6 +785,18 @@ static void hdtex_mark_failed(uint64_t hash, uint32_t w, uint32_t h, uint32_t fm
+     else if (e) InterlockedExchange(&e->state, 3);
+ }
+ 
++/* Godot port: the pack for a renderer outside the D3D12 backend (called on its one recording thread; src NULL = ask again by *hash).
++ * -> 0 none, 1 loading, 2 ready: *im. */
++int jsp_hd_find(const uint8_t* src, uint32_t bytes, uint32_t period, uint32_t w, uint32_t h, uint32_t fmt, int cls, uint64_t* hash, const hdtex_img** im)
++{
++    if (!hdtex_any_on() || !hdtex_dir()) return 0;
++    if (src) {
++        if (hdtex_skip_static(fmt, w, h, 0, cls) || hdtex_is_blank(src, bytes, period)) return 0;
++        *hash = hdtex_xxh64(src, bytes, 0);
++    }
++    return hdtex_find(*hash, w, h, fmt, im);
++}
++
+ #endif /* _WIN32 */
+ 
+ #endif /* RSX_TEXPACK_H */
+diff --git a/ps3recomp/libs/video/rsx_vertex_compact.c b/ps3recomp/libs/video/rsx_vertex_compact.c
+index 0695bb9..3e5a0ab 100644
+--- a/ps3recomp/libs/video/rsx_vertex_compact.c
++++ b/ps3recomp/libs/video/rsx_vertex_compact.c
+@@ -139,6 +139,7 @@ void rsx_vertex_fetch_plan_init(
+     plan->guest_ptr = guest_ptr;
+     plan->guest_user = guest_user;
+     for (u32 attr = 0; attr < RSX_DSP_NUM_VERTEX_ATTR; attr++) {
++        if (layout->slot_by_attr[attr] < 0) continue;   /* this copy: only what the layout reads */
+         rsx_vertex_fetch_attr* fetch = &plan->attr[attr];
+         rsx_dsp_get_vertex_attr(rsx, attr, &fetch->desc);
+         fetch->elem_size =

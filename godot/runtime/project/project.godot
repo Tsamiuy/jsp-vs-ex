@@ -1,0 +1,24 @@
+; The game inside Godot. play_in_godot.py copies this folder, puts bin\jsp.dll beside it and starts it; no game files in here.
+config_version=5
+
+[application]
+config/name="J-Stars in Godot"
+run/main_scene="res://play.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)
+; the picture is shared between two D3D12 devices
+renderer/rendering_method="mobile"
+rendering_device/driver.windows="d3d12"
+rendering_device/d3d12/max_sampler_descriptors=2048
+rendering_device/d3d12/max_resource_descriptors=200000
+
+[audio]
+; the game mixes at 48000; the same rate here, so nothing is resampled
+driver/mix_rate=48000

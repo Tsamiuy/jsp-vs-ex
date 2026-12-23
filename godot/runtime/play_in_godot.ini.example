@@ -1,0 +1,21 @@
+# Copy to play_in_godot.ini and fill in. Paths may be relative to this file.
+install = C:\Games\JStarsPort
+godot = C:\Tools\Godot\Godot_v4.7-stable_win64.exe
+extension = C:\Work\jsp-build\build\jsp.dll
+play = C:\Games\JStarsInGodot
+
+# Only when the folder in the install's paths.txt is not the right one (the folder that holds PS3_GAME):
+disc =
+
+# bridge, draw or live
+way = bridge
+
+# For draw and live:
+shaderc =
+
+# For live:
+live =
+ready_shaders =
+
+# 1 = 720p, 2 = 1440p; empty = as set in the port, 2 at most
+scale =

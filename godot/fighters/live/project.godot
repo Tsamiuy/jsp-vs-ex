@@ -1,0 +1,29 @@
+config_version=5
+
+[application]
+
+config/name="J-Stars live match"
+run/main_scene="res://live_play.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)
+renderer/rendering_method="forward_plus"
+rendering_device/driver.windows="d3d12"
+rendering_device/d3d12/max_sampler_descriptors=2048
+rendering_device/d3d12/max_resource_descriptors=200000
+
+[threading]
+
+; Godot otherwise builds new shaders on every processor thread at once
+worker_pool/max_threads=2
+
+[audio]
+
+driver/mix_rate=48000

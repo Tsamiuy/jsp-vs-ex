@@ -1,0 +1,55 @@
+Fighters, effects and the live match scene
+==========================================
+
+These scripts turn the characters and effects of your own copy of the game into files Godot can show, and put the
+match scene around them. Nothing from the game is in this folder, and everything that comes out is made from your copy:
+keep it on your PC.
+
+What you need
+  - Windows 10 or 11, Python 3
+  - the port, built the normal way (its folder holds game, ps3recomp and toolchain)
+  - the installed game data: the folder with partition_op_character_ps3.cpk and partition_op_battle_ps3.cpk
+    (USRDIR/data/PS3 of the installed game)
+  - Blender 5.2
+  - Spindle, unpacked: https://github.com/undecuple/spindle (version used: main branch, December 2026)
+  - for the match itself: the stages, the extension and the runtime parts of this kit, and Godot 4.7
+
+Needed for a playable live match
+  1. Prepare. Checks the folders, adds the J-Stars reader to a copy of Spindle, builds two small shader tools with the
+     port's own compiler and copies the Godot scene:
+         python prepare.py --game <game data folder> --install <port folder> --spindle <Spindle folder> --blender <blender.exe> --out <new folder>
+     The folders are kept in settings.json beside the scripts.
+  2. Build everything for the characters:
+         python build_all.py
+     or only some of them, for a first try:
+         python build_all.py 028 007 205
+     Numbers 000 to 041 are fighters, 200 to 213 Supports. A fighter called in as a Support uses the same files.
+     A character that was not built is simply not drawn in the match, so build all of them for normal play.
+     Seven characters took about two and a half minutes on a fast PC; all of them need about 3 GB of disk space.
+     It runs these steps; after a stop, go on with "python build_all.py --from <step>" and the same numbers:
+         unpack    the character's model files and motions                  -> data/NNN
+         models    .glb files with all motions, made in Blender (no window) -> models/NNN_name.glb
+         shaders   Godot shaders from the game's own shader programs, textures, one shared shader folder -> fighters/
+         parts     which parts of a model show, and when                    -> fighters/NNN_name/parts.json
+         names     motion numbers of the running game -> motion names       -> motion_names/, live/names/
+         effects   hits, smoke, beams and so on with their pictures         -> effects/
+  3. Stages: convert them with the stages part of this kit and put the folders stage00 ... stage11 into <new folder>/live
+     (or make links there). On a stage that is missing, the game's own picture is shown.
+  4. Play: follow the runtime part of this kit, way "live", and give it <new folder>/live as the live project folder.
+     It adds its own files there (run_live, project.godot and the game's DLL). The live folder has to stay inside <new folder>,
+     beside models, fighters and effects; if it is somewhere else, set JSTARS_FIGHTERS_DIR to <new folder>.
+
+Extras, not needed to play
+  - Sounds. In a live match the running game plays all sounds itself. To have them as .wav files:
+         python sounds.py shared 028        (no numbers = everything; "size" as the first word only counts)
+    -> sounds/<number>/NAME.wav and cues.json (volume, distances, loops). Uses the FFmpeg files of the port.
+  - Second forms (names ending in _1) are built together with their character; they are needed when a fighter changes form.
+
+Notes
+  - Some characters have no model in the game files (019, 020, 021 and 208). They are reported and left out.
+  - models/models.jsonl has one line per model: motions, and motions that did not fit or could not be read.
+  - work/ in the output folder is only used while building and can be deleted afterwards.
+  - Body motions run at 60 steps a second in the game and are stored with 30 in the .glb files. The live match takes the
+    game's own time, so it is right there; when you play a .glb by itself, use twice the speed for body motions.
+  - fpdec/ holds small front ends for the toolkit's shader decompilers. spindle-jstars/ is the reader that is added to Spindle and is
+    under Spindle's licence (GPL-3.0, see the LICENSE file there).

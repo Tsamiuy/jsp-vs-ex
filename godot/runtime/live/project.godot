@@ -1,0 +1,26 @@
+; The game runs inside Godot and Godot draws the match with the converted stages and fighters; no game files in here.
+config_version=5
+
+[application]
+config/name="J-Stars live scene"
+run/main_scene="res://run_live.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)
+renderer/rendering_method="forward_plus"
+rendering_device/driver.windows="d3d12"
+rendering_device/d3d12/max_sampler_descriptors=2048
+rendering_device/d3d12/max_resource_descriptors=200000
+
+[threading]
+; threads that build shaders; more makes the first start of a stage shorter and the processor busier
+worker_pool/max_threads=8
+
+[audio]
+driver/mix_rate=48000

@@ -1,0 +1,41 @@
+Playing the port inside Godot
+=============================
+
+What you need
+  - Windows 10 or 11, a graphics card with Direct3D 12
+  - Python 3
+  - the port, built and started once the normal way (its folder holds game, paths.txt, port and ps3recomp)
+  - your own game disc or its folder, the same one the port uses
+  - Godot 4.7, the normal Windows build (one .exe)
+  - jsp.dll, built with the extension part of this kit
+  - for "draw" and "live": a shaderc_shared.dll (comes with the Vulkan SDK and with Blender)
+  - for "live": the live project folder with the converted stages and fighters, from the other parts of this kit
+
+Steps
+  1. Copy play_in_godot.ini.example to play_in_godot.ini and fill in the four folders at the top.
+     "play" is a new folder for this way of playing: the save copy, the logs and the shader caches go there.
+  2. Start:
+         python play_in_godot.py --settings play_in_godot.ini
+     The game opens in a Godot window. F11 or Alt+Enter: full screen. Close the window to end the game.
+     The first start copies your save; the port's own save is not changed after that.
+  3. Let Godot do the drawing too: set shaderc in the settings file, then
+         python play_in_godot.py --settings play_in_godot.ini --way draw
+     New shaders are translated the first time they are needed, so the first run is not smooth yet.
+  4. Matches drawn with the converted stages and fighters: set live in the settings file, then
+         python play_in_godot.py --settings play_in_godot.ini --way live
+     The script puts its own files (run_live, make_shaders, runtime_play.gd, project.godot, jsp.gdextension, bin) into the live
+     project folder. F10 switches between this picture and the game's own. A stage that is not converted shows the game's own picture.
+  5. Optional, shorter waits at the first match on every stage:
+         python make_ready_shaders.py --live <live project folder> --godot <Godot .exe> --out <new folder>
+     then set ready_shaders to that new folder.
+     Do step 4 once before this. It works with only some of the stages and fighters converted, too.
+
+What comes out (in the play folder)
+  gamedata            the save copy
+  play_settings.txt   the port's settings, copied once; changes made in the game's settings screen stay here
+  config.json         what the script told the game
+  stdout.txt, stderr.txt, godot.txt, godot_out.txt   logs of the last start
+
+If it does not start
+  The script says which file or folder is missing. If the window opens and closes again, read stderr.txt, then godot_out.txt.
+  "no PS3_GAME folder": the disc image is not mounted, or has another drive letter now. Mount it or fill in disc.
