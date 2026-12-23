@@ -4098,6 +4098,38 @@ int force_me = -1, force_opp = -1, force_sup = -1;
  * boot into a Training fight with those picks, pressing what a player would press.
  * Off in normal play. */
 
+/* The opening movie without a movie decoder (2026-12-19, issue 259). The movie is decoded by FFmpeg DLLs loaded at run time
+ * (ps3recomp libs/codec/ffmpeg_runtime.c; the installer copies them from the player's RPCS3). When they are missing or of
+ * another version the game still ran the movie's whole length, about 1 min 40 s, as a black screen. With no decoder the
+ * movie is now skipped the way a player skips it: one short Cross, 2 s after the opening movie's scene step (2) came up.
+ * One press only for each time that step comes up: the step is still 2 when the title screen follows, and a second press
+ * went through "Press any button" (seen in the first test). "No decoder" is read from the process itself, 2 s into the movie: the toolkit loads avcodec-<major>.dll
+ * when the movie opens and lets it go again when it cannot use it, so no loaded avcodec means no decoder. (Asking the
+ * toolkit through a weak ps3_ffmpeg_get does not work: a weak reference kept the linker from taking the real function out
+ * of the toolkit library, and the game ended when the movie opened.) */
+void movie_skip_without_decoder(uint32_t port, uint16_t* b)
+{
+    static int have = -1;
+    static unsigned long long t_in = 0;
+    if (port != 0 || have == 1 || !jsp_game_is_us()) return;   /* the scene step's address is the US disc's */
+    if (vm_read32(0x0094DEC4u) != 2u) { t_in = 0; return; }
+    const unsigned long long now = GetTickCount64();
+    if (!t_in) t_in = now;
+    if (now - t_in < 2000) return;
+    if (have < 0) {
+        have = 0;
+        for (int major = 50; major <= 90 && !have; major++) {
+            char name[32];
+            std::snprintf(name, sizeof name, "avcodec-%d.dll", major);
+            if (GetModuleHandleA(name)) have = 1;
+        }
+        if (have) return;
+        std::printf("[movie] no movie decoder (FFmpeg DLLs missing or of another version): the opening movie is skipped\n");
+        std::fflush(stdout);
+    }
+    if (now - t_in < 2120) *b |= 0x4000;   /* Cross, held 120 ms */
+}
+
 void auto_log(const char* what)
 {
     std::printf("[auto] %s at %.1f s\n", what, (GetTickCount64() - g_auto.t0) / 1000.0);
@@ -4772,6 +4804,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         ko_stagesel(b);   /* before the auto-pilot, which drives the pad on Stage Select */
         if (six_pad_watch && port == 0) six_pad_watch(port, b);   /* feat_3v3.cpp: battle setup, roles while loading */
         auto_fight(b, lx, ly);
+        movie_skip_without_decoder((uint32_t)port, b);   /* no movie decoder: the opening movie is skipped, not black */
         if (jsp_kow_pad) jsp_kow_pad((int)port, b, lx, ly);   /* feat_ko_window.cpp, after the auto-pilot: scripted presses reach the KO window too; Player 1's pad only */
         mp_pad(port, b);   /* feat_menu_pages.cpp: the two-page main menu (on by default) */
         if (six_ask_pad) six_ask_pad(port, b, lx, ly);   /* feat_3v3.cpp: the 2 vs 2 / 3 vs 3 window */
