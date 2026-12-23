@@ -1,0 +1,32 @@
+Patch 8102: the VPULL gather copy moves every vertex with 16-byte SSE moves (VG_COPY16, on by default).
+
+vg_copy (the VPULL gather path's per-vertex copy into the vertex ring) copies every stride up to 256 bytes with 16-byte
+SSE moves, then 8 / 4 / 1 bytes. The 36- and 40-byte vertices, nearly all of the gathered bytes, called memcpy once per
+vertex before. Same bytes, same place. VG_COPY16=0: off. Measured on replays: FIFO thread -3 to -10 %, pictures bit-exact.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 68bc508..558b255 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -13863,8 +13863,21 @@ static void vpull_copy(u8* dst, u32 off, u32 len, u32 loc)
+  * Returns the indices written (s_vpull.last_cont: it continued the open
+  * record), or VPULL_NO with nothing changed: the CPU path takes the call. */
+ /* patch 2934: one vertex's bytes; the common strides as fixed-size copies (inlined), not a memcpy call each */
++static int vg_copy16_on(void)   /* VG_COPY16 (=0 off) */
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("VG_COPY16"); on = (e && *e == '0') ? 0 : 1; }
++    return on;
++}
+ static inline void vg_copy(u8* d, const u8* s, u32 n)
+ {
++    if (n <= 256u && vg_copy16_on()) {   /* VG_COPY16: every stride as 16 / 8 / 4-byte moves, no memcpy call */
++        while (n >= 16u) { __m128i v = _mm_loadu_si128((const __m128i*)s); _mm_storeu_si128((__m128i*)d, v); d += 16; s += 16; n -= 16; }
++        if (n >= 8u) { u64 v; memcpy(&v, s, 8); memcpy(d, &v, 8); d += 8; s += 8; n -= 8; }
++        if (n >= 4u) { u32 v; memcpy(&v, s, 4); memcpy(d, &v, 4); d += 4; s += 4; n -= 4; }
++        while (n) { *d++ = *s++; n--; }
++        return;
++    }
+     switch (n) {
+     case 12: memcpy(d, s, 12); return;  case 16: memcpy(d, s, 16); return;  case 20: memcpy(d, s, 20); return;
+     case 24: memcpy(d, s, 24); return;  case 28: memcpy(d, s, 28); return;  case 32: memcpy(d, s, 32); return;

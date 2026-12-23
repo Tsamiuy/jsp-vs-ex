@@ -1,0 +1,18 @@
+Patch 8101: PREP_PIPE is on by default (the frame is prepared on the submit thread; only asked with two-thread drawing on).
+
+One line: the switch of patch 7932 reads "on unless PREP_PIPE=0" instead of "off unless PREP_PIPE=1". It is only asked
+when two-thread drawing (PIPE) is on, so it follows that setting. PREP_PIPE=0: off, as before.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8efebe2..68bc508 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -580,7 +580,7 @@ static u64 s_prep_gate_n, s_prep_gate_waits; static double s_prep_gate_ms;
+ static int prep_pipe_on(void)
+ {
+     static int on = -1;
+-    if (on < 0) { const char* e = getenv("PREP_PIPE"); on = (e && *e == '1') ? 1 : 0;
++    if (on < 0) { const char* e = getenv("PREP_PIPE"); on = (e && *e == '0') ? 0 : 1;   /* on by default (2026-11-28): it is only asked with PIPE on, so it follows two-thread drawing; PREP_PIPE=0 off */
+                   if (on) { s_prep_done = CreateEventA(NULL, TRUE, TRUE, NULL); if (!s_prep_done) on = 0; }
+                   if (on) fprintf(stderr, "[PREP_PIPE] on: prepare runs on the submit thread, label gate on%c", 10); }
+     return on;
