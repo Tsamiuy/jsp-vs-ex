@@ -1,0 +1,96 @@
+Patch 8105: the guest's scissor rectangle is applied to draws (GUEST_SCISSOR, on by default).
+
+The game cuts text that scrolls inside a window (long descriptions, lists) with the RSX scissor rectangle. The draws
+ignored it, so such text ran over the window's edge. The rectangle at draw time is now recorded with each draw and
+set when it is smaller than the target, in the target's pixels; for a HUD piece that the Fight HUD size setting
+scales, the rectangle gets the same transform. GUEST_SCISSOR=0: off; GUEST_SCISSOR_LOG=1: log lines.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 33ec511..19fc8cd 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -162,6 +162,10 @@ typedef struct {
+      * (wave's debug tiles) position quads with this, not with constants --
+      * forcing full-target viewports drew every tile window-sized. */
+     u32 vp_x, vp_y, vp_w, vp_h;
++    /* 8105: the guest's scissor rectangle at draw time (target pixels), and the HUD size transform this draw got
++     * (ui_sc 0 = none), so that a scaled HUD piece's scissor moves with it */
++    u32 sc_x, sc_y, sc_w, sc_h;
++    float ui_sc, ui_ax, ui_ay;
+     /* Ordered clear op (offscreen surfaces only; display clears stay the
+      * frame-start backbuffer clear). is_clear records also set is_vp so the
+      * legacy replay pass skips them. */
+@@ -7348,6 +7352,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                 ((D3D12DrawRecord*)dr)->aa_after = g_rsx_aa_mode(dr->rt_off); }
+           if (dr) atmos_note_copy(dr, box);   /* 8061: the scene copy: the atmosphere passes follow it (ATMOS_REQ) */
+           const float sc = box[0] < 1e8f ? g_rsx_ui_scale(dr->rt_off, box, &ax, &ay) : 1.0f;
++          if (sc > 0.0f && sc < 1.0f) { ((D3D12DrawRecord*)dr)->ui_sc = sc; ((D3D12DrawRecord*)dr)->ui_ax = ax; ((D3D12DrawRecord*)dr)->ui_ay = ay; }   /* 8105 */
+           if (ui_log) { ui_dbg_n++;
+               fprintf(stderr, "[UIDBG] f=%llu vs=%d pk=%d n=%u box=%.3f,%.3f..%.3f,%.3f sc=%.2f fp=0x%08X%c",
+                       (unsigned long long)s_d3d.frame_count, vs_idx, pk, dr->vertex_count,
+@@ -11725,6 +11730,32 @@ static void render_frame_submit(const RfFrame* f)
+                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
+                                       (LONG)(dvp.TopLeftX + dvp.Width),
+                                       (LONG)(dvp.TopLeftY + dvp.Height)};
++                    /* 8105: the guest's scissor, when it is smaller than the target: guest pixels -> resource pixels as the
++                     * viewport above, cut to the viewport's rectangle. A zero-size scissor is left out (as before). */
++                    { static int gs_on = -1, gs_log = -1;
++                      if (gs_on < 0) { const char* e = getenv("GUEST_SCISSOR"); gs_on = !(e && e[0] == '0'); gs_log = getenv("GUEST_SCISSOR_LOG") ? 1 : 0; }
++                      if (gs_on && dr->sc_w && dr->sc_h &&
++                          (dr->sc_x || dr->sc_y || (float)dr->sc_w * zsx < tw || (float)dr->sc_h * zsy < th)) {
++                          float gx0 = (float)dr->sc_x, gy0 = (float)dr->sc_y, gx1 = gx0 + (float)dr->sc_w, gy1 = gy0 + (float)dr->sc_h;
++                          if (dr->ui_sc > 0.0f && dr->ui_sc < 1.0f) {   /* a scaled HUD piece: x' = x*s + anchor*(1-s), in pixels */
++                              const float k = dr->ui_sc, px = (dr->ui_ax + 1.0f) * 0.5f * tw * (1.0f - k), py = (1.0f - dr->ui_ay) * 0.5f * th * (1.0f - k);
++                              gx0 = gx0 * k + px; gx1 = gx1 * k + px; gy0 = gy0 * k + py; gy1 = gy1 * k + py;
++                          }
++                          const float fs = (float)cur_sc;
++                          LONG x0 = (LONG)(gx0 * zsx * fs), y0 = (LONG)(gy0 * zsy * fs), x1 = (LONG)(gx1 * zsx * fs + 0.5f), y1 = (LONG)(gy1 * zsy * fs + 0.5f);
++                          if (x0 > dsc.left) dsc.left = x0;
++                          if (y0 > dsc.top) dsc.top = y0;
++                          if (x1 < dsc.right) dsc.right = x1;
++                          if (y1 < dsc.bottom) dsc.bottom = y1;
++                          if (dsc.right < dsc.left) dsc.right = dsc.left;
++                          if (dsc.bottom < dsc.top) dsc.bottom = dsc.top;
++                          if (gs_log) { static u32 seen[40][5]; static int ns = 0; int k2 = 0;
++                              for (int q = 0; q < ns; q++) if (seen[q][0] == dr->sc_x && seen[q][1] == dr->sc_y && seen[q][2] == dr->sc_w && seen[q][3] == dr->sc_h && seen[q][4] == dr->rt_off) k2 = 1;
++                              if (!k2 && ns < 40) { seen[ns][0] = dr->sc_x; seen[ns][1] = dr->sc_y; seen[ns][2] = dr->sc_w; seen[ns][3] = dr->sc_h; seen[ns][4] = dr->rt_off; ns++;
++                                  fprintf(stderr, "[SCISSOR] f=%llu rt=0x%08X %ux%u guest %u,%u %ux%u ui %.2f -> %ld,%ld..%ld,%ld%c", (unsigned long long)s_d3d.frame_count,
++                                          dr->rt_off, (unsigned)tw, (unsigned)th, dr->sc_x, dr->sc_y, dr->sc_w, dr->sc_h, (double)dr->ui_sc,
++                                          (long)dsc.left, (long)dsc.top, (long)dsc.right, (long)dsc.bottom, 10); } }
++                      } }
+                     dvp_x = dvp.TopLeftX; dvp_y = dvp.TopLeftY;
+                     dvp_w = dvp.Width;    dvp_h = dvp.Height;
+                     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &dvp);
+@@ -14749,7 +14780,9 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
+                     dr->vp_y = s_d3d.current_rsx_state->viewport_y;
+                     dr->vp_w = s_d3d.current_rsx_state->viewport_w;
+                     dr->vp_h = s_d3d.current_rsx_state->viewport_h;
+-                } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
++                    dr->sc_x = s_d3d.current_rsx_state->scissor_x; dr->sc_y = s_d3d.current_rsx_state->scissor_y;   /* 8105 */
++                    dr->sc_w = s_d3d.current_rsx_state->scissor_w; dr->sc_h = s_d3d.current_rsx_state->scissor_h; dr->ui_sc = 0.0f;
++                } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; dr->sc_x = dr->sc_y = dr->sc_w = dr->sc_h = 0; dr->ui_sc = 0.0f; }
+                 dr->cb_slot = dr->vcb_slot = s_d3d.draw_count;
+                 vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+                 s_d3d.draw_count++;
+@@ -14875,7 +14908,9 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
+                 dr->vp_y = s_d3d.current_rsx_state->viewport_y;
+                 dr->vp_w = s_d3d.current_rsx_state->viewport_w;
+                 dr->vp_h = s_d3d.current_rsx_state->viewport_h;
+-            } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
++                dr->sc_x = s_d3d.current_rsx_state->scissor_x; dr->sc_y = s_d3d.current_rsx_state->scissor_y;   /* 8105 */
++                dr->sc_w = s_d3d.current_rsx_state->scissor_w; dr->sc_h = s_d3d.current_rsx_state->scissor_h; dr->ui_sc = 0.0f;
++            } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; dr->sc_x = dr->sc_y = dr->sc_w = dr->sc_h = 0; dr->ui_sc = 0.0f; }
+             dr->cb_slot = dr->vcb_slot = s_d3d.draw_count;
+                 vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+             s_d3d.draw_count++;
+@@ -15076,7 +15111,9 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
+             dr->vp_y = s_d3d.current_rsx_state->viewport_y;
+             dr->vp_w = s_d3d.current_rsx_state->viewport_w;
+             dr->vp_h = s_d3d.current_rsx_state->viewport_h;
+-        } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
++            dr->sc_x = s_d3d.current_rsx_state->scissor_x; dr->sc_y = s_d3d.current_rsx_state->scissor_y;   /* 8105 */
++            dr->sc_w = s_d3d.current_rsx_state->scissor_w; dr->sc_h = s_d3d.current_rsx_state->scissor_h; dr->ui_sc = 0.0f;
++        } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; dr->sc_x = dr->sc_y = dr->sc_w = dr->sc_h = 0; dr->ui_sc = 0.0f; }
+         dr->cb_slot = dr->vcb_slot = s_d3d.draw_count;
+                 vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+         if (vp_pulled) {   /* VPULL: the record's attribute table, in its slot */
