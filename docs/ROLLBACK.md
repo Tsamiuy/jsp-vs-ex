@@ -261,6 +261,24 @@ Over re-psn instead of a typed address (with an optional relay): see "Rollback o
 4. During the fight only inputs travel. If no input arrives for over a second the screen shows *Reconnecting... N s*;
    holding F9 for 1.5 s ends the match. If the other PC stays silent past the grace time (5 s by default), the match ends
    with *Opponent disconnected*. A detected desync ends the match too. After any of these the fight continues offline on each PC.
+5. Sound is tied to the game tick, so both PCs' sound library acts on the same ticks. Each tick the mixer is allowed its 6.25
+   blocks and the library's sound server runs at that tick's time. The server's manual asks for 60 runs a second, and one run per
+   30 Hz tick is half of that. The tick's blocks are now mixed
+   in `JSP_NET_CRI_PER_TICK` parts (default 2, 1 to 4; 1 is the old single run) with a server run after each part, at the tick's time
+   minus the rest of the tick, so every PC and every re-run makes the same steps. Both PCs must use the same value: it is compared
+   before the match, and a difference stops the match start with `JSP_NET_CRI_PER_TICK differs (host ..., peer slot ... = ...)`.
+   It only applies while the audio lock and the sound-server lock are both on (they are, unless a test switch turned one off).
+   These waits now end the match for both players instead of being logged and passed over: the lock cannot start (a start now needs the
+   mixer's acknowledgement within the same 250 ms as the previous lock's last block and the notify receivers), the mixer does not finish
+   a part of a tick within 250 ms, the lock refuses a part, the sound server does not come back from a cycle within 250 ms (or does not
+   park within 1.5 s at the start), or the sound library's file threads or SPU jobs are still busy after 500 ms before or after a cycle. The
+   screen shows *Rollback session ended: ...* (or *could not start*), and the other PC is told the reason by a Cancel that repeats every
+   100 ms over the same 5 s as before. Everyday stalls of that size can therefore end a match: an audio device change or re-open, the
+   PC going to sleep, a starved audio thread, a long disk stall. The re-run ticks after a rollback run the same parts and cycles (their
+   cost has not been measured), and the idle check counts a notify queue whose lock is contended as busy. Rollback audio locking is Windows
+   only (as the tick-locked audio always was): other systems' mix thread never acknowledges a lock. Host-tested (the allowance rules, the
+   game-side loop against the patch's header, the stalled sound server and file threads); built and run on no machine yet, not run in a
+   game, not heard, not tried between two PCs.
 
 **Known limits (experimental):**
 

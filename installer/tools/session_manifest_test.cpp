@@ -888,6 +888,56 @@ int main(int argc, char** argv)
         for (uint64_t t = 1000; t <= 9000; t += 1000) { w.now = t; w.p[0].host->tick(t); w.p[0].net.q.clear(); }
         CHECK(w.p[0].host->pending_repeats() == 0);
     }
+    // A rollback failure Cancel must survive the loss of its first datagram and reach the other role within the disconnect reason's 300 ms window
+    // (it repeats every 100 ms for the same 5 s window as Config::retries * Config::retry_ms); the ended match's pump keeps driving it on either role.
+    for (bool host_failed : {true, false}) {
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& host = *r.p[0].host;
+        auto& client = *r.p[1].cl;
+        CHECK(host.start(0) == Reason::None);
+        r.pump();
+        host.handover(); client.handover();
+        r.p[host_failed ? 0 : 1].net.drop_once = (int)Msg::Cancel;
+        if (host_failed) { host.cancel(Reason::SessionFailed); host.end_match(); }
+        else { client.abort(Reason::SessionFailed); client.match_ended(); }
+        r.pump();
+        CHECK(terminal(host_failed ? host.state() : client.state()));
+        CHECK((host_failed ? client.state() : host.state()) == State::Started);
+        r.run_to(100, host_failed, !host_failed);
+        CHECK((host_failed ? client.reason() : host.reason()) == Reason::SessionFailed);
+        CHECK(all_clean(r));
+        for (uint64_t time = 200; time <= 4900; time += 100) r.run_to(time, host_failed, !host_failed);
+        CHECK((host_failed ? host.pending_repeats() : client.pending_repeats()) == 1);   // 49 of 50 repeats sent: the window is 5 s, not 0.5 s
+        r.run_to(5000, host_failed, !host_failed);
+        CHECK((host_failed ? host.pending_repeats() : client.pending_repeats()) == 0);
+    }
+    {   // the same through the pump's ended-match path: nothing before the first repeat is due, then one datagram per repeat, on the client too
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& client = *r.p[1].cl;
+        CHECK(r.p[0].host->start(0) == Reason::None);
+        r.pump();
+        r.p[0].host->handover(); client.handover();
+        r.p[1].net.drop_once = (int)Msg::Cancel;
+        client.abort(Reason::SessionFailed); client.match_ended();
+        CHECK(client.pending_repeats() == 1 && !pump_ended_match(false, &client, 1000) && r.p[1].net.q.empty());
+        CHECK(pump_ended_match(true, &client, 99) && r.p[1].net.q.empty());
+        CHECK(pump_ended_match(true, &client, 100) && r.p[1].net.q.size() == 1 && client.pending_repeats() == 1);
+        CHECK(pump_ended_match(true, &client, 150) && r.p[1].net.q.size() == 1);
+        CHECK(pump_ended_match(true, &client, 200) && r.p[1].net.q.size() == 2 && client.pending_repeats() == 1);
+    }
+    {   // the client's ended-match pump drives only a SessionFailed Cancel: a client that ended on another reason is left to the pump thread
+        std::unique_ptr<Room> hold;
+        Room& r = *happy(0x03, hold);
+        auto& client = *r.p[1].cl;
+        CHECK(r.p[0].host->start(0) == Reason::None);
+        r.pump();
+        r.p[0].host->handover(); client.handover();
+        client.abort(Reason::LocalLeave); client.match_ended();
+        r.p[1].net.q.clear();
+        CHECK(pump_ended_match(true, &client, 100000) && r.p[1].net.q.empty());
+    }
     // m8: a throwing reader cannot leave the layer active
     {
         for (int which = 0; which < 3; ++which) {

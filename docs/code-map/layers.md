@@ -32,7 +32,7 @@ flowchart TD
     G7["game's own online + net probe"]
     G8["rollback (opt-in, JSP_ROLLBACK=1)"]
   end
-  subgraph L4["L4 ps3recomp v0.19.0 runtime + 205 patches"]
+  subgraph L4["L4 ps3recomp v0.19.0 runtime + 206 patches"]
     RT["runtime/ppu (loader, HLE, fs, sysprx)<br/>runtime/syscalls (lv2)<br/>runtime/spu"]
     LIBS["libs/* (cellGcmSys + rsx_d3d12_backend, cellAudio, cellPad,<br/>cellSpurs, cellFs, np_psnr ...)"]
   end
@@ -212,7 +212,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_online.cpp` | Before `main()`: `repsn.ini` / `community.ini` and `--psnr` / `--username` to the environment of the game's own online (`jsp_online_boot`, `:712-739`, run by a static constructor at `:740`) |
 | `jsp_net_probe.cpp` | Opt-in sys_net call-site probe (toolkit 7905); `jsp_register_net_probe` (`:99`) |
 | `jsp_rollback.cpp` | The three rollback entry points that the start-up code calls: guest reservation (`jsp_rollback.cpp:27`), after the function table (`jsp_rollback.cpp:41`), HLE registrations (`jsp_rollback.cpp:49`) |
-| `jsp_net_game.cpp` | The game side of the session: start decision (`EnvInit`, `:158`), `jsp_net_game_install` (`:1876`), `conn_open` / `conn_close` (`:1781`, `:1842`), `boundary` (`:1514`), match end rules, tick locks, bench, replays, adaptive delay, badge and message line |
+| `jsp_net_game.cpp` | The game side of the session: start decision (`EnvInit`, `:158`), `jsp_net_game_install` (`:1953`), `conn_open` / `conn_close` (`:1857`, `:1918`), `boundary` (`:1594`), match end rules, tick locks, bench, replays, adaptive delay, badge and message line |
 | `jsp_net_online.h` | Pure: the in-game Online page's Netcode choice, the start decision `resolve_env` (`:316-354`), the rollback defaults `kDefaults` (`:204`), the bench depth, the F9 hold |
 | `jsp_net_session.cpp`, `jsp_net_session.h` | `UdpMux`, `MessageHub`, `DirectRendezvous`, `PumpThread`, `NetSession` (GekkoNet wrapper: Game, Stress and Replay modes, keepalive thread, host abort) |
 | `jsp_net_glue.h` | Pure: `Glue::iteration`, the per-iteration driver between `NetSession` and the stepper |
@@ -247,7 +247,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | The game's sound archive held in RAM in a rollback session (`jsp_sound_preload_install` from `jsp_net_game_install`, `jsp_sound_preload_fight_start` at each session start; `JSP_SOUND_PRELOAD_MB`, 0 off); the rule file is pure |
 | `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
-### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 205 patches)
+### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 206 patches)
 
 - Compiled into the exe per lift (`CMakeLists.txt:164-169`): `runtime/ppu/ppu_loader.cpp` (ELF load, `ppu_run`, function table,
   indirect calls and `g_ppu_icall_hook` from patch 0500), `ppu_hle.cpp` (`ps3_hle_register_ctx`, `ppu_hle_init`), `ppu_fs.cpp`,

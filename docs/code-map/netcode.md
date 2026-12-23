@@ -13,7 +13,7 @@ The two ways two PCs can play together on `main`, and how each is wired. Player-
 
 The start decision refuses the pair: with both on, `jpno::resolve_env` sets `JSP_ROLLBACK=0`, removes `PS3_NET_ONLINE` and sets
 `JSP_NET_REFUSED=1` (`jsp/jsp_net_online.h:316-354`, the check at `:329-330`). The main menu then shows why
-(`jsp_net_notice`, `jsp/jsp_net_game.cpp:2058-2071`, drawn by `jsp/jsp_port_menu.cpp`).
+(`jsp_net_notice`, `jsp/jsp_net_game.cpp:2135-2148`, drawn by `jsp/jsp_port_menu.cpp`).
 
 ## 2. Components
 
@@ -56,7 +56,7 @@ flowchart LR
     PUMP --> RZ
     BND["boundary() at BeginFrame 0x00642C3C"] --> GLUE["Glue::iteration"]
     BND --> RULES["match rules: team size (2 vs 2),<br/>KO / time-up end, sync deadline,<br/>adaptive delay"]
-    BND --> LOCKS["tick locks: audio (3005),<br/>sound server, guest clock (3006)"]
+    BND --> LOCKS["tick locks: audio (3005, 3014),<br/>sound server, guest clock (3006)"]
     GLUE --> NS["NetSession (GekkoNet)<br/>Game / Stress / Replay"]
     GLUE --> STP["Stepper<br/>Commit / Rollback / Run / None"]
     STP --> SNAP["snapshot ring<br/>(write-watched pages)"]
@@ -81,7 +81,7 @@ flowchart LR
 | `repsn.ini`, `community.ini` | `jsp/jsp_online.cpp` `jsp_online_boot` (`:712-740`; file rules in the header, `:9-17`) | sets `PS3_NET_ONLINE`, `PSNR_SERVER`, `PS3_NP_ONLINE_ID`, `PS3_NET_P2P_PORT`; rollback over re-psn reads the identity even with `enabled=0` (`jsp_online_repsn_identity`, `:645-653`); refuses online with gameplay mods (`refuse_for_mods`, `:324-333`) |
 | defaults on Go | `jpno::kDefaults` (`jsp_net_online.h:204-242`) | `JSP_FIGHT_HASH`, `JSP_SNAPSHOT*` (with the layout generation, lwmutex cache, quick save, background audit, site wait and site refusal), `JSP_STEP_TURBO`, `JSP_STEP_SKIP_DRAWS`, `JSP_ROLLBACK_SKIP_FINAL`, `JSP_SNAPSHOT_THREADS=registry` ... |
 | test switches | `gated_get` (`jsp_net_game.cpp:124-131`) through `jpdg::honoured` (`jsp_net_debug_gate.h`) | the keys in `kGated` and `kGatedHash` (audio tick lock, sound-server lock, guest clock, helper thread registers, sparse saving, start point, recorded inputs, fight hash A/B parts) apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1`; none is in the handshake, so a value set on one PC alone is ignored and logged |
-| what the host proposes | `jpsm::host_proposal` (`jsp_session_registry.h:265`; the overload with a reader in `jsp_session_effective.h:49-54`), called from `pump_tick` (`jsp_net_game.cpp:1072`) | the host's own values, except each Live SharedProfile field (Model detail, Object draw distance, Shadow range), which becomes `jpss::conservative()`, and each Startup SharedProfile field (`PIPE`, `JSP_RENDER60`), which becomes the value the renderer started with |
+| what the host proposes | `jpsm::host_proposal` (`jsp_session_registry.h:265`; the overload with a reader in `jsp_session_effective.h:49-54`), called from `pump_tick` (`jsp_net_game.cpp:1149`) | the host's own values, except each Live SharedProfile field (Model detail, Object draw distance, Shadow range), which becomes `jpss::conservative()`, and each Startup SharedProfile field (`PIPE`, `JSP_RENDER60`), which becomes the value the renderer started with |
 | session layer | `GameReader::applied` / `restored` (`jsp_net_game.cpp:236-238`), `session_text` (`:208-215`) | the host's values override local reads while a match runs; startup-only fields are never layered (`:211`) |
 
 ## 4. Rollback: start and match
@@ -94,17 +94,17 @@ Start, in order:
    keys, a bench depth outside 1-8 or a bench with a role key, not wired) or `Go` (and applies `kDefaults`).
 3. `main.cpp` reserves guest memory with write watch (`jsp_rollback_reserve_guest`, `jsp_rollback.cpp:27-37`), then after the
    function table `jsp_rollback_after_table` installs the stepper and `jsp_net_game_install` (`jsp_rollback.cpp:41-46`).
-4. `jsp_net_game_install` (`jsp_net_game.cpp:2004-2051`): the build word with the mod set folded in (`:2008-2012`); with
-   `JSP_ROLLBACK_BENCH` the bench is armed at once, with no socket and no handshake (`:2014-2026`); else the start-up role is read and
-   `conn_open` (`:1899-1957`) opens one session: re-psn identity, `UdpMux::open`, local manifest values, `MessageHub`, rendezvous,
-   `M2LinkT`, `M2Pump::start`. Then `install_process_wide` (`:1827-1842`) installs the 4 frame hooks (table at `:1742`: BeginFrame
+4. `jsp_net_game_install` (`jsp_net_game.cpp:2081-2128`): the build word with the mod set folded in (`:2085-2089`); with
+   `JSP_ROLLBACK_BENCH` the bench is armed at once, with no socket and no handshake (`:2091-2103`); else the start-up role is read and
+   `conn_open` (`:1976-2034`) opens one session: re-psn identity, `UdpMux::open`, local manifest values, `MessageHub`, rendezvous,
+   `M2LinkT`, `M2Pump::start`. Then `install_process_wide` (`:1903-1918`) installs the 4 frame hooks (table at `:1818`: BeginFrame
    `0x00642C3C`, `0x0064EBEC`, `0x0064EF10`, pad update `0x003F7E2C`), drops an F9 pad binding and sets the settings text hook.
-   `conn_close` (`:1961-1995`) undoes `conn_open`; on `main` only the start-up path calls them (the comment at `:1819-1822` names
+   `conn_close` (`:2038-2072`) undoes `conn_open`; on `main` only the start-up path calls them (the comment at `:1895-1898` names
    a runtime lobby as a later caller).
-5. At the first fight tick after the handshake (`boundary`, `jsp_net_game.cpp:1576`), `start_session` (`:1402-1468`) refuses a
-   3 vs 3 fight (rule in `jsp_net_team_rule.h`, call at `jsp_net_game.cpp:1422-1426`), starts the GekkoNet session (with recording when
-   `JSP_ROLLBACK_RECORD=1`, `jsp_net_game.cpp:1418-1419`), the stepper, then the audio tick lock, the lockstep clock with the session's host
-   abort handle, the guest clock shift and the sound-server lock and the NULL-call guard (`jsp_net_game.cpp:1461-1465`).
+5. At the first fight tick after the handshake (`boundary`, `jsp_net_game.cpp:1656`), `start_session` (`:1479-1548`) refuses a
+   3 vs 3 fight (rule in `jsp_net_team_rule.h`, call at `jsp_net_game.cpp:1499-1503`), starts the GekkoNet session (with recording when
+   `JSP_ROLLBACK_RECORD=1`, `jsp_net_game.cpp:1495-1496`), the stepper, then the audio tick lock, the lockstep clock with the session's host
+   abort handle, the guest clock shift and the sound-server lock and the NULL-call guard (`jsp_net_game.cpp:1538-1545`).
 
 ```mermaid
 sequenceDiagram
@@ -142,7 +142,7 @@ sequenceDiagram
     PR-->>MT: remote input, then Save, Load, Advance events to the stepper
     MT->>MT: Commit: snapshot commit + helper thread registers + fight hash, checksum = hash ^ ((tick - base) * 2654435761), KO / time-up recorded
     MT->>MT: Rollback: restore the snapshot and registers, replay ticks fast without present or draws
-    MT->>MT: Run: audio blocks of the tick, one sound-server cycle, adaptive input delay
+    MT->>MT: Run: audio blocks of the tick in JSP_NET_CRI_PER_TICK parts with a sound-server cycle after each, adaptive input delay
   end
   opt the guest takes no flip (lost flip or stall)
     FC->>FC: stall rule: write the flip off (7927), or fail after 60 s
@@ -157,21 +157,22 @@ sequenceDiagram
   end
 ```
 
-The per-tick order is in `jsp_net_glue.h:5-13` and `jsp_net_game.cpp:1576-1736`; the checksum is at `:1131` (commit) and `:1145` (hash
+The per-tick order is in `jsp_net_glue.h:5-13` and `jsp_net_game.cpp:1656-1812`; the checksum is at `:1208` (commit) and `:1222` (hash
 only). A desync ends the match; there is no resync.
 
-How a match ends, all in `boundary` (`jsp_net_game.cpp:1576-1736`) unless named:
+How a match ends, all in `boundary` (`jsp_net_game.cpp:1656-1812`) unless named:
 
 | End | Where | Rule |
 |---|---|---|
-| KO or time up | `ko_record` (`jsp_net_game.cpp:1219-1227`), `ko_scan` (`jsp_net_game.cpp:1232-1242`); rules in `jsp_net_ko_rule.h` | the winner of every saved tick is recorded; the earliest one on a confirmed tick ends the match on both PCs, quietly, with no abort (`jsp_net_game.cpp:1702-1703`) |
-| Disconnect | `ko_after_disconnect` (`jsp_net_game.cpp:1245-1255`), `jkr::disconnect_result` | a result survives a disconnect only when the live confirmation watermark covers its tick; anything else ends as "Opponent disconnected" |
-| Desync | `jsp_net_game.cpp:1666-1679` (events sorted Desync first, `:1656`; one `poll()` before the abort, `:1678`) | ends the match (the bench only counts it) |
-| NULL-call loop | `nullcall_tick` (`jsp_net_game.cpp:820`, called at `:1621`; also `nullcall_say` `:810` from the stopped commit `:1124` and rollback `:1171`), the guard `nc_icall` (`:755`) | a guest thread making 32 NULL (or impossible-target) indirect calls within one tick ends the match with one log line and the failure Cancel; the snapshot gate stops at once (`jsp_snapshot_ext_set_stop_hook`, `jsp_snapshot.cpp:2171`; a stopped gate is not a snapshot failure, `:1744-1752`) |
-| Rollback refused | `GameGlue::rollback` (`jsp_net_game.cpp:1165-1170`), `ww_transaction` (`jsp_snapshot.cpp:1733-1743`) | a restore the site rule refuses (a helper thread still away from its save-time wait) touches no memory and ends only this fight, the room stays |
+| KO or time up | `ko_record` (`jsp_net_game.cpp:1296-1304`), `ko_scan` (`jsp_net_game.cpp:1309-1319`); rules in `jsp_net_ko_rule.h` | the winner of every saved tick is recorded; the earliest one on a confirmed tick ends the match on both PCs, quietly, with no abort (`jsp_net_game.cpp:1782-1783`) |
+| Disconnect | `ko_after_disconnect` (`jsp_net_game.cpp:1322-1332`), `jkr::disconnect_result` | a result survives a disconnect only when the live confirmation watermark covers its tick; anything else ends as "Opponent disconnected" |
+| Desync | `jsp_net_game.cpp:1746-1759` (events sorted Desync first, `:1736`; one `poll()` before the abort, `:1758`) | ends the match (the bench only counts it) |
+| NULL-call loop | `nullcall_tick` (`jsp_net_game.cpp:881`, called at `:1701`; also `nullcall_say` `:871` from the stopped commit `:1201` and rollback `:1248`), the guard `nc_icall` (`:816`) | a guest thread making 32 NULL (or impossible-target) indirect calls within one tick ends the match with one log line and the failure Cancel; the snapshot gate stops at once (`jsp_snapshot_ext_set_stop_hook`, `jsp_snapshot.cpp:2171`; a stopped gate is not a snapshot failure, `:1744-1752`) |
+| Rollback refused | `GameGlue::rollback` (`jsp_net_game.cpp:1242-1247`), `ww_transaction` (`jsp_snapshot.cpp:1733-1743`) | a restore the site rule refuses (a helper thread still away from its save-time wait) touches no memory and ends only this fight, the room stays |
+| Audio or sound-server wait failed | `end_on_audio_error` (`jsp_net_game.cpp:1022`), called from `start_session` (`:1539`, `:1544`) and from the tick's run (`:1796`) | the mixer, the lock, the sound server or its file threads did not reach their state within the wait (patch 3014 and `audio_cri_tick`): the match ends for both players through the failure Cancel, never a log line only |
 | Frame clock stall | `jsp_stall_rule.h`, `jsp_stepper.cpp:513`, `:553`; `jsp_host_abort.h` | the frame clock writes a lost flip off, or fails after `kFailMs` (60 s) and posts the host abort, which the keepalive worker turns into `NetSession::fail` (`jsp_net_session.cpp:585`) |
-| No sync | `jsp_net_game.cpp:1690-1693` (`kSyncDeadlineMs` 45 s, `jsp_net_game.cpp:1563`) | the peer never reached its fight |
-| F9 held | `jsp_net_game.cpp:1618` (`jpno::cancel_held`, 1.5 s) | ended by the player |
+| No sync | `jsp_net_game.cpp:1770-1773` (`kSyncDeadlineMs` 45 s, `jsp_net_game.cpp:1643`) | the peer never reached its fight |
+| F9 held | `jsp_net_game.cpp:1698` (`jpno::cancel_held`, 1.5 s) | ended by the player |
 
 ## 5. Rollback pieces
 
@@ -189,13 +190,13 @@ Every glue file is also listed in [layers.md](layers.md#l3-game-glue-installerpo
 | Session settings | `jsp_session_registry.h`, `jsp_session_manifest.h`, `jsp_session_digest.h`, `jsp_session_effective.h`, `jsp_session_reader.h`, `jsp_session_settings.h` | registry (with `host_proposal`, `jsp_session_registry.h:265`), canonical manifest, SHA-256 digest, effective values (`host_proposal` with startup evidence, `jsp_session_effective.h:52-62`), readers, the shared graphics profile |
 | NetSession | `jsp_net_session.h:308-412`, `jsp_net_session.cpp:473-870` | GekkoNet wrapper in three modes (`SessionMode` Game, Stress, Replay); desync detection on; keepalive thread (`:571-592`); `stop()` returns it to its constructed state so a later session can start in the same process |
 | Host abort | `jsp_host_abort.h`, `NetSession::host_abort_handle` | the frame clock's failure request to the keepalive worker; a retired handle posts nothing |
-| Replays | `save_replay` (`jsp_net_game.cpp:879-900`), `SessionConfig::record`, `NetSession::recording` / `start_replay` | opt-in `JSP_ROLLBACK_RECORD=1`: confirmed inputs and per-tick checksums in GekkoNet's GKRP v2 format, one `.gkrp` file per match under `replays/` (or `JSP_ROLLBACK_RECORD_DIR`); played back by the host test `net_replay_test.cpp` |
-| Bench | `start_bench` (`jsp_net_game.cpp:1472-1495`), `bench_iteration` (`:1497-1516`), `jpno::bench_depth` (`jsp_net_online.h`) | test tooling: `JSP_ROLLBACK_BENCH=N` runs the fight through a local stress session that rolls back N ticks every tick and logs the cost |
+| Replays | `save_replay` (`jsp_net_game.cpp:940-961`), `SessionConfig::record`, `NetSession::recording` / `start_replay` | opt-in `JSP_ROLLBACK_RECORD=1`: confirmed inputs and per-tick checksums in GekkoNet's GKRP v2 format, one `.gkrp` file per match under `replays/` (or `JSP_ROLLBACK_RECORD_DIR`); played back by the host test `net_replay_test.cpp` |
+| Bench | `start_bench` (`jsp_net_game.cpp:1552-1575`), `bench_iteration` (`:1577-1596`), `jpno::bench_depth` (`jsp_net_online.h`) | test tooling: `JSP_ROLLBACK_BENCH=N` runs the fight through a local stress session that rolls back N ticks every tick and logs the cost |
 | Adaptive input delay | `jsp_net_delay_rule.h` (pure), `adapt_settings` / `adapt_delay` (`jsp_net_game.cpp:420-465`) | on unless `JSP_INPUT_DELAY_AUTO=0`; each PC sets only its own input delay from GekkoNet's round trips and deep rollbacks; `JSP_ROLLBACK_PREDICTION` (default 6) caps the prediction window |
 | Match rules | `jsp_net_ko_rule.h`, `jsp_net_team_rule.h` | KO / time-up end and the live watermark; 2 vs 2 only |
 | Debug gate | `jsp_net_debug_gate.h`, `gated_get` (`jsp_net_game.cpp:124-131`) | test switches apply only with `JSP_ROLLBACK_ALLOW_DEBUG=1` |
-| Tick locks | `jsp_net_game.cpp`: audio `audio_lock_*` `:469-508` (patch 3005), guest clock `:509-546` and `guest_clock_*` `:646-664` (patch 3006), sound server `cri_*` `:547-645` (the usleep hook of patch 3006), helper thread registers `regs_save` / `regs_restore` `:673-733` (patch 7923, `jsp_thread_bit.h`; every skipped write-back is logged by `regs_skip_line`, `:706`) | what one PC's guest sees of the host's clocks and threads follows the game tick, so two PCs simulate the same ticks |
-| Rollback guards | `jsp_rb_guard.h` (pure: NULL-call count, call-target kinds, desync-first order, write-back skip kinds), `jsp_net_game.cpp:706-826` (`regs_skip_line`, `regs_restore`, `nc_icall`, `nullcall_start` / `_end` / `_say` / `_tick`), `jsp_snapshot_sync.h:351-378` (`site_step`, `site_settle_`), `jsp_snapshot.cpp:1660-1669` (`site_safe_mask`), `jsp_snapshot_hostthr.h` (the driver-thread skip list) | `JSP_SNAPSHOT_SITE_REFUSE_MS`, `JSP_SNAPSHOT_SITE_SAFE`, `JSP_NET_NULLCALL_GUARD`, `JSP_NET_REGS_SKIP_FAIL`; the refuse deadline is a compared tick mode (`TickMode::SnapshotSiteRefuseMs`, `jsp_session_registry.h:289-345`) |
+| Tick locks | `jsp_net_game.cpp`: audio `audio_lock_*` `:469-520` (patches 3005, 3014), guest clock `:521-558` and `guest_clock_*` `:707-725` (patch 3006), sound server `cri_*` and the split tick `audio_cri_tick` `:559-706` (the usleep hook of patch 3006), helper thread registers `regs_save` / `regs_restore` `:734-794` (patch 7923, `jsp_thread_bit.h`; every skipped write-back is logged by `regs_skip_line`, `:706`) | what one PC's guest sees of the host's clocks and threads follows the game tick, so two PCs simulate the same ticks |
+| Rollback guards | `jsp_rb_guard.h` (pure: NULL-call count, call-target kinds, desync-first order, write-back skip kinds), `jsp_net_game.cpp:767-887` (`regs_skip_line`, `regs_restore`, `nc_icall`, `nullcall_start` / `_end` / `_say` / `_tick`), `jsp_snapshot_sync.h:351-378` (`site_step`, `site_settle_`), `jsp_snapshot.cpp:1660-1669` (`site_safe_mask`), `jsp_snapshot_hostthr.h` (the driver-thread skip list) | `JSP_SNAPSHOT_SITE_REFUSE_MS`, `JSP_SNAPSHOT_SITE_SAFE`, `JSP_NET_NULLCALL_GUARD`, `JSP_NET_REGS_SKIP_FAIL`; the refuse deadline is a compared tick mode (`TickMode::SnapshotSiteRefuseMs`, `jsp_session_registry.h:289-345`) |
 | Glue | `jsp_net_glue.h:36-174` | the per-iteration driver; with `JSP_ROLLBACK_SKIP_FINAL` a save below GekkoNet's final frame (`gekko_final_frame`, a local GekkoNet addition, `gekkonet/PIN.md`) gets a checksum but no snapshot |
 | Stepper | `jsp_stepper.h` (pure), `jsp_stepper.cpp` | maps the GekkoNet frame to the game tick; fast replay on the frame-clock thread (`jsp_rollback_clock_turbo`, `:546`) with re-run draws skipped (patch 7919); the replay flag `jsp_stepper_in_replay` (`:208`); the lockstep clock (`:324-349`) with the stall rule (`jsp_stall_rule.h`, patch 7927); canonical pad through `g_cellpad_canon_hook` and pad info through `g_cellpad_info_hook` (patch 7915, `jsp_stepper.cpp:627-647`); local pad read with `ps3_pad_peek_record` (patch 7922) |
 | Step effects | `jsp_step_effects.h`, `jsp_effects_request` (`jsp_stepper.cpp:611`) | which side effects a re-run tick may repeat |
@@ -205,8 +206,8 @@ Every glue file is also listed in [layers.md](layers.md#l3-game-glue-installerpo
 | Fight hash | `jsp_fight_hash.cpp`, `jsp_fight_setup_rule.h` | tick = counted scene pass at `0x0014EA68`; FNV-1a over guest bytes; seeded `cellRtcGetCurrentTick` HLE; the battle setup table is hashed into its own part and kept out of the checksum only on a native online fight (this build has none, so it stays in); KO winner and end state for the match rules (`jsp_fight_hash.cpp:645`, `:661`) |
 | Sound preload | `jsp_sound_preload.cpp`, `jsp_sound_preload_rule.h` | the sound archive held in RAM for the session (`jsp_sound_preload_install` in `jsp_net_game_install`, `jsp_sound_preload_fight_start` at the session start); `JSP_SOUND_PRELOAD_MB`, 0 off |
 | Badge | `jsp_net_badge.h`, drawn in `jsp_net_game.cpp:369-387` | opt-in status text (`JSP_ROLLBACK_BADGE=1`) |
-| Shared overlay layer | `jsp_net_overlay_held` (`jsp_net_game.cpp:2000`), `jsp_port_menu_overlay_held` (`jsp_port_menu.cpp:752`) | the Training readout (`jsp_train_readout.h`, drawn by `jsp_game.cpp`) yields the layer while either holds it (`jsp_game.cpp:3353`); it also ignores re-run ticks through `jsp_stepper_in_replay` (`jsp_game.cpp:75`, `:2935`, `:3020`) |
-| Build word | `jsp_build_id.cmake`, `jsp_net_game.cpp:341-352`, `:2008-2012` | the release build id with the gameplay mod set folded in; a peer with another word is refused in the handshake (`jsp_session_handshake.h:349`, `:681`) |
+| Shared overlay layer | `jsp_net_overlay_held` (`jsp_net_game.cpp:2077`), `jsp_port_menu_overlay_held` (`jsp_port_menu.cpp:752`) | the Training readout (`jsp_train_readout.h`, drawn by `jsp_game.cpp`) yields the layer while either holds it (`jsp_game.cpp:3353`); it also ignores re-run ticks through `jsp_stepper_in_replay` (`jsp_game.cpp:75`, `:2935`, `:3020`) |
+| Build word | `jsp_build_id.cmake`, `jsp_net_game.cpp:341-352`, `:2085-2089` | the release build id with the gameplay mod set folded in; a peer with another word is refused in the handshake (`jsp_session_handshake.h:349`, `:681`) |
 
 ## 6. The game's own online (toolkit side)
 
@@ -223,14 +224,14 @@ Every glue file is also listed in [layers.md](layers.md#l3-game-glue-installerpo
 
 | Thread | Created | Owns | Locks |
 |---|---|---|---|
-| Main (guest main thread) | runtime | `boundary()` (`jsp_net_game.cpp:1576-1736`) and the 4 frame hooks (`:1742-1763`, installed by `:1809`), Glue, Stepper, snapshot commit and rollback, `NetSession` update / poll / abort / start / stop, the tick locks, overlay, match end | the pump mutex around handshake calls; `NetSession::gmu_` inside session calls |
+| Main (guest main thread) | runtime | `boundary()` (`jsp_net_game.cpp:1656-1812`) and the 4 frame hooks (`:1818-1839`, installed by `:1885`), Glue, Stepper, snapshot commit and rollback, `NetSession` update / poll / abort / start / stop, the tick locks, overlay, match end | the pump mutex around handshake calls; `NetSession::gmu_` inside session calls |
 | M2Pump | `jsp_net_m2_link.h:62-92` | every 10 ms `UdpMux::pump` and the 'S' queue; every 100 ms the re-psn client, `MessageHub::pump`, rendezvous poll, handshake | its own mutex |
 | Keepalive | `jsp_net_session.cpp:578-591` | network poll and events when no game call came for 250 ms; turns a posted host abort into `NetSession::fail` | `gmu_` by try-lock only |
 | Frame clock | `main.cpp:891` | vblank and flip ticks, FIFO drain, present, replay speed-up, the lockstep clock and the stall rule (`jsp_stepper.cpp`) | toolkit GCM locks |
 | re-psn connect worker | `jsp_net_repsn_client.h:64` (detached) | one connect, result handed over through a shared struct | its own mutex |
 | Snapshot copy workers | `jsp_snapshot.cpp:292-317` | page copies for the snapshot; live for the process, exempt from the pause | a semaphore |
 | Thread audit worker | `jsp_snapshot.cpp:1462-1475` (`JSP_SNAPSHOT_AUDIT_ASYNC=1`, a rollback default) | lists the process's threads every period for the thread registry | inferred: none shared with the game thread |
-| Task watch arm | `jsp_net_game.cpp:1362-1369` (diagnostic, `JSP_NET_TASK_WATCH=1`) | arms the watch, then exits; the main thread waits up to 5 s | none |
+| Task watch arm | `jsp_net_game.cpp:1439-1446` (diagnostic, `JSP_NET_TASK_WATCH=1`) | arms the watch, then exits; the main thread waits up to 5 s | none |
 | Game's polling thread | game | `np_psnr_pump` (game's own online only) | np_psnr lock |
 
 ## 8. In review

@@ -473,37 +473,49 @@ uint64_t rz_rejected() { if (auto* d = dynamic_cast<DirectRendezvous*>(g.rz.get(
 extern "C" volatile long long g_ps3_audio_lock_target, g_ps3_audio_lock_done;
 extern "C" volatile int g_ps3_audio_lock_mute;
 // FIX (choppy fight audio, patch 3008): the time-sync stretch of the tick period that starts at this boundary, in microseconds (0 = none). The output
-// side of the lock plays the tick's blocks over the stretched period (AUDIO_LOCK_FF=0 turns that off); written before ps3_audio_lock_set_target, whose
+// side of the lock plays the tick's blocks over the stretched period (AUDIO_LOCK_FF=0 turns that off); written before ps3_audio_lock_set_tick_target, whose
 // release store publishes it. Output only: the blocks mixed, the read index and the notify events do not depend on it.
 extern "C" volatile int g_ps3_audio_lock_stretch_us;
 extern "C" int ps3_audio_lock_idle(void);
 extern "C" void ps3_audio_lock_rewind(long long blocks);
-extern "C" void ps3_audio_lock_set_target(long long blocks);   // sets the target and wakes the mix thread
+extern "C" int ps3_audio_lock_start(void);   // patch 3014: 1 = a lock started (target 0, the mixer will acknowledge it); 0 = a block of the last lock is still retiring
+extern "C" int ps3_audio_lock_set_tick_target(long long blocks, long long tick_end);   // patch 3014: publishes the target with its tick's end (-1 = none: the lock ends) and wakes the mix thread; 0 = refused
 bool audio_lock_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_AUDIO_TICKLOCK", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
 long long audio_blocks_at(uint32_t done) { return (long long)(done - g.base) * 25 / 4; }   // 48000 / 256 / 30 = 6.25 blocks per tick
 uint64_t g_audio_waits = 0, g_audio_timeouts = 0; double g_audio_wait_ms = 0;
-void audio_lock_wait()
+// FIX (rollback determinism, patch 3014): true when the mixer took and finished every block it was allowed (and every notify receiver is idle) within 250 ms.
+// `starting`: the lock is being started, so the previous lock's last block may still be retiring and the mixer has to acknowledge the new one after its
+// last free-running iteration; both, and the notify-queue drain after them, share the one 250 ms budget (the caller ends the session on false).
+bool audio_lock_wait(bool starting = false)
 {
     const int64_t t0 = qpc_now();
-    for (int spins = 0; !ps3_audio_lock_idle(); spins++) {
-        if (qpc_ms(t0, qpc_now()) > 250.0) { if (g_audio_timeouts++ < 5) std::fprintf(stderr, "[net] audio lock: the audio thread did not take its blocks within 250 ms (target %lld, mixed %lld)\n", (long long)g_ps3_audio_lock_target, (long long)g_ps3_audio_lock_done); break; }
+    bool idle = false;
+    for (int spins = 0; qpc_ms(t0, qpc_now()) < 250.0; spins++) {
+        if (starting && ps3_audio_lock_start()) starting = false;
+        if (!starting && ps3_audio_lock_idle()) { idle = qpc_ms(t0, qpc_now()) < 250.0; break; }
         if (spins > 50) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
     }
     g_audio_waits++; g_audio_wait_ms += qpc_ms(t0, qpc_now());
+    if (!idle && g_audio_timeouts++ < 5)
+        std::fprintf(stderr, "[net] audio lock: %s within 250 ms (target %lld, mixed %lld)\n",
+                     starting ? "the previous block did not retire" : "the mixer or its receiver did not become idle",
+                     (long long)__atomic_load_n(&g_ps3_audio_lock_target, __ATOMIC_ACQUIRE), (long long)__atomic_load_n(&g_ps3_audio_lock_done, __ATOMIC_ACQUIRE));
+    return idle;
 }
-void audio_lock_start()
+bool audio_lock_start()
 {
     g_ps3_audio_lock_stretch_us = 0;   // FIX (choppy fight audio): no stretch carried over from the last match
-    if (!audio_lock_on() || g.bench) return;
-    g_ps3_audio_lock_mute = 0; g_ps3_audio_lock_done = 0; ps3_audio_lock_set_target(0);
-    audio_lock_wait();
+    if (!audio_lock_on() || g.bench) return true;
+    g_ps3_audio_lock_mute = 0;
+    if (!audio_lock_wait(true)) return false;
     std::fprintf(stderr, "[net] audio locked to the game tick (6.25 blocks per tick from base %u)\n", g.base);
+    return true;
 }
 void audio_lock_end()
 {
     g_ps3_audio_lock_stretch_us = 0;   // FIX (choppy fight audio): no stretch carried over from the last match
     if (g_ps3_audio_lock_target < 0) return;
-    ps3_audio_lock_set_target(-1); g_ps3_audio_lock_mute = 0;
+    ps3_audio_lock_set_tick_target(-1, -1); g_ps3_audio_lock_mute = 0;
     std::fprintf(stderr, "[net] audio lock ended: %llu waits, mean %.2f ms, %llu timeouts\n", (unsigned long long)g_audio_waits, g_audio_waits ? g_audio_wait_ms / g_audio_waits : 0.0, (unsigned long long)g_audio_timeouts);
 }
 // FIX (rollback determinism, JSP_NET_GUEST_CLOCK=0 turns it off): the game's main thread reads a clock that advances with the game tick (patch 3006).
@@ -554,9 +566,14 @@ uint64_t g_regs_saved = 0, g_regs_restored = 0, g_regs_skipped = 0, g_regs_allow
 double g_hold_ms = 0; uint64_t g_holds = 0, g_hold_renders = 0;   // FIX (hold at the boundary while no tick may run): totals for the end line   // helper thread registers (regs_save / regs_restore below)
 std::atomic<bool> g_cri_on{false}; std::atomic<uint32_t> g_cri_go{0}, g_cri_ack{0}; std::atomic<int> g_cri_parked{0}; std::atomic<DWORD> g_cri_tid{0};
 HANDLE g_cri_ev = nullptr; uint64_t g_cri_cycles = 0, g_cri_timeouts = 0; double g_cri_wait_ms = 0;
-int cri_usleep_hook(ppu_context* c, uint64_t)
+int cri_per_tick();   // below
+int cri_parts() { return audio_lock_on() ? cri_per_tick() : 1; }   // the cycles per tick that really run (the parts need the audio tick lock)
+int cri_usleep_hook(ppu_context* c, uint64_t usec)
 {
     if ((uint32_t)c->lr != 0x004D4F30u || !g_cri_on.load()) return 0;
+    { static std::atomic<int> logged{0}; if (!logged.exchange(1))   // DIAGNOSTIC (once per process): the server's own sleep, what CRI's server_frequency asks for
+        std::fprintf(stderr, "[net] sound server sleeps %llu us at its first wait in a match (%.1f Hz); the lock runs it %d times per tick (%d Hz)\n", (unsigned long long)usec,
+                     usec ? 1e6 / (double)usec : 0.0, cri_parts(), 30 * cri_parts()); }
     g_cri_tid.store(GetCurrentThreadId());
     const uint32_t my = g_cri_go.load();
     g_cri_ack.store(my); g_cri_parked.store(1);
@@ -565,14 +582,20 @@ int cri_usleep_hook(ppu_context* c, uint64_t)
     return 1;
 }
 bool cri_lock_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_NET_CRI_LOCK", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
-void cri_wait(uint32_t want, double budget_ms)
+// FIX (patch 3014): true when the server acknowledged grant `want` and sits parked again within the budget. A false result ends the match (the callers
+// return a reason): a later grant must never be issued while the server may still be inside the earlier cycle, or the two grants would collapse into one
+// (the server re-enters its hook with the later count and parks without running a cycle).
+bool cri_wait(uint32_t want, double budget_ms)
 {
     const int64_t t0 = qpc_now();
-    for (int spins = 0; !(g_cri_ack.load() == want && g_cri_parked.load()); spins++) {
-        if (qpc_ms(t0, qpc_now()) > budget_ms) { if (g_cri_timeouts++ < 5) std::fprintf(stderr, "[net] sound server lock: no cycle within %.0f ms (released %u, done %u)\n", budget_ms, want, g_cri_ack.load()); break; }
+    bool parked = false;
+    for (int spins = 0; qpc_ms(t0, qpc_now()) < budget_ms; spins++) {
+        if (g_cri_ack.load() == want && g_cri_parked.load()) { parked = qpc_ms(t0, qpc_now()) < budget_ms; break; }
         if (spins > 50) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
     }
     g_cri_wait_ms += qpc_ms(t0, qpc_now());
+    if (!parked && g_cri_timeouts++ < 5) std::fprintf(stderr, "[net] sound server lock: no cycle within %.0f ms (released %u, done %u)\n", budget_ms, want, g_cri_ack.load());
+    return parked;
 }
 // FIX (rollback determinism, with the sound server lock): the sound library's file threads ("CRI FS File Access" x4, "CRI FS Data Decompression",
 // "CRI FS Memory File System") stream voice and music data from disk; a read finishes when the PC's disk is done, so a voice that has to wait for its data
@@ -602,37 +625,75 @@ bool fs_idle_once()
     for (int i = 0; i < g_fs_n; i++) { const uint32_t t = g_fs_tids[i]; if (alive[t] && !(kind[t] != 0 && lr[t] == 0x004D3D4Cu)) return false; }
     return true;
 }
-void fs_wait()
+bool fs_wait()   // patch 3014: false = still busy after 500 ms (the caller ends the match; a cycle must not run over unfinished reads)
 {
     const int64_t t0 = qpc_now();
-    for (int spins = 0;; spins++) {
-        if (fs_idle_once()) { YieldProcessor(); if (fs_idle_once()) break; }
-        const double ms = qpc_ms(t0, qpc_now());
-        if (ms > 500.0) { if (g_fs_timeouts++ < 5) std::fprintf(stderr, "[net] file threads still busy after 500 ms at tick %u\n", g.done_now); break; }
+    bool idle = false;
+    for (int spins = 0; qpc_ms(t0, qpc_now()) < 500.0; spins++) {
+        if (fs_idle_once()) { YieldProcessor(); if (fs_idle_once()) { idle = qpc_ms(t0, qpc_now()) < 500.0; break; } }
         if (spins > 20) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
     }
     const double ms = qpc_ms(t0, qpc_now()); g_fs_waits++; g_fs_wait_ms += ms; if (ms > g_fs_wait_max) g_fs_wait_max = ms;
+    if (!idle && g_fs_timeouts++ < 5) std::fprintf(stderr, "[net] file threads or SPU jobs still busy after 500 ms at tick %u\n", g.done_now);
+    return idle;
 }
-void cri_cycle()   // boundary, before a tick runs (live or re-run): one server cycle at this tick's time
+// FIX (choppy fight audio, JSP_NET_CRI_PER_TICK, default 2): CRI's manual says its server must run at least server_frequency times a second (60 by
+// default) or playing sound cuts out, and buffers are sized from that rate. Once per 30 Hz tick is half
+// that rate, and the tick's blocks arrive as one burst. Now the boundary mixes the tick's blocks in N parts with a server cycle
+// after each part, at the tick's time minus the part of the tick still to come: the same steps on every PC and in a re-run (a function of the tick).
+// Every peer must use the same N: it is a tick mode of the settings handshake (jpsm::TickMode::CriPerTick, read by jpsm::read_tick_mode).
+std::atomic<int64_t> g_cri_sub_tb{0};   // the server's clock offset within the tick (0 or negative), read by guest_tb_shift
+int cri_per_tick()
 {
-    if (!g_cri_on.load()) return;
-    fs_wait();   // reads started in the tick before are done
+    static const int v = [] { char b[8] = {}; return (int)jpsm::read_tick_mode(TickMode::CriPerTick, jsp_setting_get("JSP_NET_CRI_PER_TICK", b, sizeof b) && b[0] ? b : nullptr); }();
+    return v;
+}
+// Returns nullptr, or the reason the match ends (patch 3014; the base logged the timeout and went on).
+const char* cri_cycle(int64_t sub_tb = 0)   // boundary, before a tick runs (live or re-run): one server cycle at this tick's time (+ sub_tb, 0 or negative)
+{
+    if (!g_cri_on.load()) return nullptr;
+    if (!fs_wait()) return "Rollback session ended: sound file or SPU work did not finish before the sound server cycle";   // reads started in the tick before are done
     const uint32_t want = g_cri_go.load() + 1;
+    g_cri_sub_tb.store(sub_tb);   // the cycle's time within the tick (the go store below publishes it)
     g_cri_go.store(want); SetEvent(g_cri_ev);
-    cri_wait(want, 250.0);
+    if (!cri_wait(want, 250.0)) return "Rollback session ended: sound server wait timed out";
     g_cri_cycles++;
-    fs_wait();   // reads the cycle started are done
+    if (!fs_wait()) return "Rollback session ended: sound file or SPU work did not finish after the sound server cycle";   // reads the cycle started are done
+    return nullptr;
 }
-void cri_lock_start()
+// FIX (split audio/CRI tick, patch 3014): the tick's blocks in parts (see cri_cycle), a server cycle after each. A part the mixer did not finish within its
+// 250 ms, or one the lock refuses (an earlier explicit part is incomplete), fails the session before another part can grant blocks or run a server cycle
+// against an unfinished mix; the caller ends the match with the returned text. prev is where the last boundary (or a rollback's rewind) left the audio:
+// blocks_at(done_now - 1) on every path. The first tick of a match (no blocks) keeps one cycle at its time.
+const char* audio_cri_tick(bool replay)
 {
-    if (!cri_lock_on() || g.bench) return;
+    const bool locked = __atomic_load_n(&g_ps3_audio_lock_target, __ATOMIC_ACQUIRE) >= 0;
+    const long long cur = locked ? audio_blocks_at(g.done_now) : 0;
+    const long long prev = locked && g.done_now > g.base ? audio_blocks_at(g.done_now - 1) : cur;
+    const int parts = g_cri_on.load() && cur > prev ? cri_per_tick() : 1;
+    if (locked) __atomic_store_n(&g_ps3_audio_lock_mute, replay ? 1 : 0, __ATOMIC_RELAXED);   // FIX (tick-locked audio): re-runs are muted
+    for (int k = 1; k <= parts; k++) {
+        if (locked) {
+            g_jsp_main_stage = 3;   // DIAGNOSTIC
+            if (!ps3_audio_lock_set_tick_target(prev + (cur - prev) * k / parts, cur)) return "Rollback session ended: incomplete audio allowance";
+            if (!audio_lock_wait()) return "Rollback session ended: audio block wait timed out";
+        }
+        g_jsp_main_stage = 4;   // DIAGNOSTIC
+        if (const char* why = cri_cycle(-(int64_t)(kTbPerTick * (uint64_t)(parts - k) / (uint64_t)parts))) return why;   // FIX (sound server lock): a cycle at this part's time, after its audio blocks
+    }
+    return nullptr;
+}
+const char* cri_lock_start()   // nullptr, or the reason the match does not start (patch 3014: the server must be seen parked within 1.5 s)
+{
+    if (!cri_lock_on() || g.bench) return nullptr;
     if (!g_cri_ev) g_cri_ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    g_cri_go.store(0); g_cri_ack.store(0xFFFFFFFFu); g_cri_parked.store(0); g_cri_cycles = g_cri_timeouts = 0; g_cri_wait_ms = 0;
+    g_cri_sub_tb.store(0); g_cri_go.store(0); g_cri_ack.store(0xFFFFFFFFu); g_cri_parked.store(0); g_cri_cycles = g_cri_timeouts = 0; g_cri_wait_ms = 0;
     g_ps3_usleep_hook = cri_usleep_hook;
     fs_find_threads(); g_fs_waits = g_fs_timeouts = 0; g_fs_wait_ms = g_fs_wait_max = 0;
     g_cri_on.store(true);
-    cri_wait(0, 1500.0);   // its current sleep (at most 1 s) ends, and the next one is ours
-    std::fprintf(stderr, "[net] sound server runs one cycle per game tick%s\n", g_cri_parked.load() ? "" : " (NOT parked yet: it was not seen sleeping within 1.5 s)");
+    if (!cri_wait(0, 1500.0)) return "Rollback session could not start: sound server did not park";   // its current sleep (at most 1 s) ends, and the next one is ours
+    std::fprintf(stderr, "[net] sound server runs %d cycle%s per game tick\n", cri_parts(), cri_parts() > 1 ? "s" : "");
+    return nullptr;
 }
 void cri_lock_end()
 {
@@ -647,7 +708,7 @@ int64_t guest_tb_shift(uint64_t real)
 {
     if (clock_diag()) note_clock_reader(GetCurrentThreadId());
     if (g_cri_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_cri_tid.load(std::memory_order_relaxed))   // the sound server: the tick's time, exactly
-        return (int64_t)(g_vc_t0 + (uint64_t)(g.done_now - g.base) * kTbPerTick - real);
+        return (int64_t)(g_vc_t0 + (uint64_t)(g.done_now - g.base) * kTbPerTick - real) + g_cri_sub_tb.load(std::memory_order_relaxed);
     if (GetCurrentThreadId() != g_vc_tid.load(std::memory_order_relaxed)) return 0;
     const uint64_t vt = g_vc_t0 + (uint64_t)(g.done_now - g.base) * kTbPerTick + (uint64_t)(++g_vc_reads) * 80;
     g_vc_total_reads++;
@@ -957,6 +1018,13 @@ void send_failure_cancel()
     std::lock_guard<std::mutex> lk(g.pump.mutex());
     if (g.host && g.mh) g.mh->cancel(jpsm::Reason::SessionFailed); else if (!g.host && g.mc) g.mc->abort(jpsm::Reason::SessionFailed);
 }
+// A local audio failure (the lock did not start, or a part of a tick was not mixed in time): the peer is told why, the session aborts and the match ends.
+void end_on_audio_error(const char* why)
+{
+    send_failure_cancel();
+    g.sess.abort(why);
+    end_with(why);
+}
 bool m2_cancelled_within(int ms, std::string* text)
 {
     for (int waited = 0;; waited += 20) {
@@ -1001,9 +1069,18 @@ uint64_t random_session_id()
 }
 
 // ---- the pump thread: rendezvous, handshake objects, handshake driving (everything under the pump mutex) ----------------------------------------------------------
+// True once nothing more is driven: no connection, or the match ended (settings refusal or failure). An ended match still repeats the Cancel of its
+// handshake object, on either role, until the bounded repeats are used up (jpsm::pump_ended_match).
+bool pump_match_stopped(uint64_t t)
+{
+    if (g.phase.load() == Phase::Off) return true;
+    const bool ended = g.m2_ended.load();
+    jpsm::pump_ended_match(ended, g.mh.get(), t);
+    return jpsm::pump_ended_match(ended, g.mc.get(), t);
+}
 void pump_tick(uint64_t t)
 {
-    if (g.phase.load() == Phase::Off || jpsm::pump_ended_match(g.m2_ended.load(), g.mh.get(), t)) return;
+    if (pump_match_stopped(t)) return;
     if (g.rp) g.rp->pump();   // re-psn: from the very first tick, BEFORE the startup-evidence wait (up to 240 s): the server drops a client that does not poll for 90 s (heartbeat inside psnr_poll); this thread is the only one that calls the psnr client
     if (!g.evidence_ready.load()) {   // the handshake belongs after boot: Startup-field evidence (renderer pipe state, installed render60 mode) must exist when a proposal is checked
         uint64_t& first = g.ev_first; uint64_t& next = g.ev_next;   // per connection (conn_close resets them)
@@ -1458,10 +1535,13 @@ void start_session(ppu_context* c)
     g.phase = Phase::Running; g.last_run_ms = GetTickCount64(); g.started_ms = g.last_run_ms;
     log("session started", std::string(start_at_anchor() ? "at the camera anchor, " : "at the fight scene, ") + "base tick " + std::to_string(g.done_now) + " slots " + std::to_string(g.plan.local_first) + " of " + std::to_string(g.plan.total_players));
     task_watch_start();   // DIAGNOSTIC (JSP_NET_TASK_WATCH=1)
-    audio_lock_start();
+    if (!audio_lock_start()) {   // FIX (patch 3014): the previous lock's last block, the mixer's acknowledgement and the notify receivers share one 250 ms budget
+        end_on_audio_error("Rollback session could not start: audio lock did not become idle");
+        return;
+    }
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
-    cri_lock_start();
+    if (const char* why = cri_lock_start()) { end_on_audio_error(why); return; }
     nullcall_start();   // the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
     jsp_sound_preload_fight_start();   // FIX (sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
@@ -1712,13 +1792,9 @@ void boundary(ppu_context* c)
         if (g.sess.synced() && now - g.last_run_ms > 1000)
             show("Reconnecting... " + std::to_string((now - g.last_run_ms) / 1000) + " s (F9 held: end match)");
     }
-    if (op.kind == jsx::OpKind::Run && !op.regrant && g_ps3_audio_lock_target >= 0) {   // FIX (tick-locked audio): the audio of every tick before this one, taken
-        g_ps3_audio_lock_mute = op.replay ? 1 : 0;
-        ps3_audio_lock_set_target(audio_blocks_at(g.done_now));
-        g_jsp_main_stage = 3;   // DIAGNOSTIC
-        audio_lock_wait();
+    if (op.kind == jsx::OpKind::Run && !op.regrant) {   // FIX (tick-locked audio, sound server lock): the audio of every tick before this one, taken, a server cycle after each part
+        if (const char* why = audio_cri_tick(op.replay)) { end_on_audio_error(why); return; }
     }
-    if (op.kind == jsx::OpKind::Run && !op.regrant) { g_jsp_main_stage = 4; cri_cycle(); }   // FIX (sound server lock): one cycle at this tick's time, after the audio blocks
     g_jsp_main_stage = 5;
     if (op.kind == jsx::OpKind::Run && op.replay && !op.regrant) jsp_stepper_rerun_tick(op.tick, (!g.bench && tick_log()) ? 1 : 0);   // DIAGNOSTIC (re-run stalls)
     const bool rep = g.stepper.replaying();
@@ -1842,12 +1918,13 @@ void install_process_wide()
 }
 
 // These startup switches are exported before main. Use the same sources and defaults as the
-// existing capture readers. The CRI loop here has one cycle and uses the original file wait.
+// existing capture readers. The CRI loop runs JSP_NET_CRI_PER_TICK cycles per tick and uses the original file wait.
 jpsm::TickModes local_tick_modes()
 {
     jpsm::TickModes modes;
     modes[TickMode::AudioLock] = audio_lock_on();
     modes[TickMode::CriLock] = cri_lock_on();
+    modes[TickMode::CriPerTick] = static_cast<uint64_t>(cri_per_tick());
     modes[TickMode::GuestClock] = guest_clock_on();
     modes[TickMode::ThreadRegs] = thread_regs_on();
     modes[TickMode::Start] = start_at_anchor();
