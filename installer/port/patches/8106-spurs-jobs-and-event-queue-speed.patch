@@ -1,0 +1,356 @@
+Patch 8106: SPURS jobs are staged straight into their local store; event queue receive without a switch lookup per call; test switches.
+
+On by default:
+- a SPURS job is staged straight into its context's local store, one pass over 256 KB a job instead of four
+  (SPURS_JOB_STAGE=0: the old way; SPURS_JOB_STAGE_ALT=<ms>: both in turn, for paired measurements);
+- the event queue receive no longer looks up a test switch at every call of queues 2 and 3.
+Off by default (switches for slower or smaller PCs and for measurements):
+- EVQ_SUBMS_WAIT_MINLP=<n>: EVQ_SUBMS_WAIT=0 only counts with at least n logical processors (polling flat out loses
+  with few); EVQ_SUBMS_WAIT_ALT=<ms>: both in turn;
+- EVQ_SUBMS_BURST_US=<us>: sub-millisecond polls return at once for a set time after the thread took a real event;
+- SPURS_GUARD_CV=1: one condition variable per job guard, so a notify wakes that guard's walker only;
+  SPURS_GUARD_CV_ALT=<ms>: both in turn;
+- SPURS_GUARD_LOCK=1 / _ALT and SPURS_GUARD_SPIN_US / _MINLP / _ALT: measured, no gain, kept for measurements.
+Measured, old against new, one stage at 720p: at the game's 30 the busiest thread went from 22.1 to 19.0 ms a frame;
+with the game run at 60 in a test, 3 vs 3 went from 44.8 to 52.3 frames a second and the game's CPU use
+from 8.1 to 5.9 cores.
+
+diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
+index 611a15f..303f52a 100644
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -2815,6 +2815,80 @@ static struct {
+ #ifdef _WIN32
+ static SRWLOCK s_jg_lock = SRWLOCK_INIT;
+ static CONDITION_VARIABLE s_jg_cv = CONDITION_VARIABLE_INIT;
++/* SPURS_GUARD_CV=1 (default off = the one shared condition variable; an experiment): each guard has its own
++ * condition variable, so a notify wakes the walker waiting at that guard only. With the shared one every notify
++ * woke every walker sleeping at any guard (J-Stars: about 20 walkers, thousands of notifies a second), and all but
++ * one took the lock, looked and went back to sleep. Zero-filled is CONDITION_VARIABLE_INIT.
++ * Measured in J-Stars at 60 (a heavy stage, 2026-12-14): 45.5 against 42.0 frames a second, but 9.1 against 6.8
++ * cores of processor time, and no gain together with EVQ_SUBMS_WAIT=0: not a clear win, so it stays off. */
++static CONDITION_VARIABLE s_jg_cvs[MAX_JOBGUARDS];
++/* 2960. SPURS_GUARD_CV_ALT=<ms> (test): the shared one and one per guard in turn, with a line at each change. While
++ * it is set a notify wakes both, so a walker that went to sleep on the other kind before a change is still woken. */
++static int s_jg_cv_alt = -1;
++static int jg_own_cv(void)
++{
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("SPURS_GUARD_CV"); const char* a = getenv("SPURS_GUARD_CV_ALT");
++                 s_jg_cv_alt = a ? atoi(a) : 0; if (s_jg_cv_alt < 0) s_jg_cv_alt = 0;
++                 v = (e && *e == '1') ? 1 : 0; }
++    if (s_jg_cv_alt > 0) {
++        extern unsigned long long ps3_qpc_us(void);
++        static volatile long s_phase = -1;
++        const long ph = (long)((ps3_qpc_us() / 1000ull / (unsigned long long)s_jg_cv_alt) & 1ull);
++        if (ph != s_phase) { s_phase = ph;
++            fprintf(stderr, "[cellSpurs] SPURS_GUARD_CV_ALT: guards wait on %s from here%c", ph ? "OWN condition variables" : "the shared one", 10); }
++        return ph ? 1 : 0;
++    }
++    return v;
++}
++/* 2961. SPURS_GUARD_LOCK=1 (default off; an experiment): each guard has its own lock as well. With the one lock,
++ * every walker that a burst of notifies wakes has to take the lock the notifier takes again for its next notify.
++ * SPURS_GUARD_LOCK_ALT=<ms> (test): the own lock and the one lock in turn, with a line at each change; while it is
++ * set a notify takes both, so a walker on either kind cannot miss it. Zero-filled is SRWLOCK_INIT. */
++static SRWLOCK s_jg_locks[MAX_JOBGUARDS];
++static int s_jg_lock_alt = -1;
++static int jg_own_lock(void)
++{
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("SPURS_GUARD_LOCK"); const char* a = getenv("SPURS_GUARD_LOCK_ALT");
++                 s_jg_lock_alt = a ? atoi(a) : 0; if (s_jg_lock_alt < 0) s_jg_lock_alt = 0;
++                 v = (e && *e == '1') ? 1 : 0; }
++    if (s_jg_lock_alt > 0) {
++        extern unsigned long long ps3_qpc_us(void);
++        static volatile long s_phase = -1;
++        const long ph = (long)((ps3_qpc_us() / 1000ull / (unsigned long long)s_jg_lock_alt) & 1ull);
++        if (ph != s_phase) { s_phase = ph;
++            fprintf(stderr, "[cellSpurs] SPURS_GUARD_LOCK_ALT: guards use %s from here%c", ph ? "OWN locks" : "the one lock", 10); }
++        return ph ? 1 : 0;
++    }
++    return v;
++}
++/* 2962. SPURS_GUARD_SPIN_US=<n> (default 0 = off; an experiment): a walker that reaches a closed guard looks at it
++ * for up to n microseconds before it goes to sleep, so a notify that comes soon after its last job finds it awake
++ * (no wake-up, no hand-off delay). Costs processor time: SPURS_GUARD_SPIN_MINLP=<n> takes it only when the process
++ * may use at least n logical processors. SPURS_GUARD_SPIN_ALT=<ms> (test): spin and no spin in turn, with a line at
++ * each change. */
++static int jg_spin_us(void)
++{
++    static int v = -1, alt = 0;
++    if (v < 0) { const char* e = getenv("SPURS_GUARD_SPIN_US"); const char* m = getenv("SPURS_GUARD_SPIN_MINLP"); const char* a = getenv("SPURS_GUARD_SPIN_ALT");
++                 int n = e ? atoi(e) : 0; const int minlp = m ? atoi(m) : 0; if (n < 0) n = 0;
++                 if (n > 0 && minlp > 0) { DWORD_PTR pm = 0, sm = 0; int lp = 0;
++                     if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) lp++;
++                     fprintf(stderr, "[cellSpurs] SPURS_GUARD_SPIN_MINLP=%d: %d logical processors, walkers %s%c", minlp, lp, lp >= minlp ? "SPIN at a closed guard" : "sleep at once", 10);
++                     if (lp < minlp) n = 0; }
++                 alt = a ? atoi(a) : 0; if (alt < 0) alt = 0;
++                 v = n; }
++    if (alt > 0 && v > 0) {
++        extern unsigned long long ps3_qpc_us(void);
++        static volatile long s_phase = -1;
++        const long ph = (long)((ps3_qpc_us() / 1000ull / (unsigned long long)alt) & 1ull);
++        if (ph != s_phase) { s_phase = ph;
++            fprintf(stderr, "[cellSpurs] SPURS_GUARD_SPIN_ALT: walkers %s from here%c", ph ? "SPIN at a closed guard" : "sleep at once", 10); }
++        return ph ? v : 0;
++    }
++    return v;
++}
+ #endif
+ static int jg_event_on(void)
+ {
+@@ -2880,11 +2954,18 @@ s32 cellSpursJobGuardNotify(u64 guard_ea)
+      * was still running -- the title notified 6 times and the chain completed
+      * 2 laps, so the thread waiting on the other 4 completions never woke. */
+ #ifdef _WIN32
+-    if (jg_event_on()) AcquireSRWLockExclusive(&s_jg_lock);
++    int lk_one = 0, lk_own = 0;
++    if (jg_event_on()) { lk_own = jg_own_lock(); lk_one = !lk_own; if (s_jg_lock_alt > 0) lk_one = lk_own = 1;
++                         if (lk_one) AcquireSRWLockExclusive(&s_jg_lock);
++                         if (lk_own) AcquireSRWLockExclusive(&s_jg_locks[i]); }
+ #endif
+     _InterlockedIncrement((volatile long*)&s_jobguards[i].pending);
+ #ifdef _WIN32
+-    if (jg_event_on()) { ReleaseSRWLockExclusive(&s_jg_lock); WakeAllConditionVariable(&s_jg_cv); }
++    if (jg_event_on()) { if (lk_own) ReleaseSRWLockExclusive(&s_jg_locks[i]);
++                         if (lk_one) ReleaseSRWLockExclusive(&s_jg_lock);
++                         const int own = jg_own_cv();
++                         if (s_jg_cv_alt > 0) { WakeAllConditionVariable(&s_jg_cvs[i]); WakeAllConditionVariable(&s_jg_cv); }
++                         else WakeAllConditionVariable(own ? &s_jg_cvs[i] : &s_jg_cv); }
+ #endif
+     { u32 remaining = (s_jobguards[i].pending >= s_jobguards[i].reset)
+                     ? 0u : s_jobguards[i].reset - s_jobguards[i].pending;
+@@ -2928,21 +3009,29 @@ static int jg_wait(u32 ea, int slot)
+     if (i < 0) return 1;
+ #ifdef _WIN32
+     if (jg_event_on()) {
+-        AcquireSRWLockExclusive(&s_jg_lock);
++        SRWLOCK* const lk = jg_own_lock() ? &s_jg_locks[i] : &s_jg_lock;
++        { const int spin = jg_spin_us();
++          if (spin > 0 && *(volatile u32*)&s_jobguards[i].pending < s_jobguards[i].reset) {
++              extern unsigned long long ps3_qpc_us(void);
++              const unsigned long long t0 = ps3_qpc_us();
++              for (;;) { int k; for (k = 0; k < 32; k++) YieldProcessor();
++                         if (*(volatile u32*)&s_jobguards[i].pending >= s_jobguards[i].reset || s_jobchains[slot].shutdown) break;
++                         if (ps3_qpc_us() - t0 >= (unsigned long long)spin) break; } } }
++        AcquireSRWLockExclusive(lk);
+         for (;;) {
+-            if (s_jobchains[slot].shutdown) { ReleaseSRWLockExclusive(&s_jg_lock); return 0; }
++            if (s_jobchains[slot].shutdown) { ReleaseSRWLockExclusive(lk); return 0; }
+             if (s_jobguards[i].pending >= s_jobguards[i].reset) {
+                 /* as below: consume exactly one release worth of credits */
+                 _InterlockedExchangeAdd((volatile long*)&s_jobguards[i].pending, -(long)s_jobguards[i].reset);
+                 if (!s_jobguards[i].auto_reset) s_jobguards[i].reset = 0;
+                 s_jobguards[i].count = s_jobguards[i].reset;
+-                ReleaseSRWLockExclusive(&s_jg_lock);
++                ReleaseSRWLockExclusive(lk);
+                 vm_write32(ea, s_jobguards[i].count);
+                 return 1;
+             }
+             /* 50 ms cap per sleep: a release by a path that does not wake (Initialize, Reset, shutdown) is still
+              * seen soon. */
+-            SleepConditionVariableSRW(&s_jg_cv, &s_jg_lock, 50, 0);
++            SleepConditionVariableSRW(jg_own_cv() ? &s_jg_cvs[i] : &s_jg_cv, lk, 50, 0);
+         }
+     }
+ #endif
+diff --git a/runtime/spu/spurs_job.c b/runtime/spu/spurs_job.c
+index c57bcd9..b6cb8af 100644
+--- a/runtime/spu/spurs_job.c
++++ b/runtime/spu/spurs_job.c
+@@ -123,9 +123,37 @@ enum {
+ static uint8_t  s_job_ls[SPU_LS_SIZE];
+ static int      s_job_ls_valid;
+ uint32_t        g_spurs_job_ls_handle;   /* set by the chain walker */
++/* 2957 SPURS_JOB_STAGE (default on, =0 the old way): a job is staged straight into its context's local store.
++ * Before, every job zeroed a 256 KB heap block, cleared the context (256 KB again), copied the block into it and,
++ * after the run, copied the store into s_job_ls: four passes over 256 KB per job, with about a hundred jobs a frame
++ * in a J-Stars fight on some twenty walker threads, all of them writing the one s_job_ls. Now one pass (the
++ * context's clear). s_job_ls is only filled once somebody has asked for a chain's store (the SPU printf service);
++ * that first ask gets "not there", as before the first job.
++ * SPURS_JOB_STAGE_ALT=<ms> (test): old and new way in turn, with a line at each change. */
++static int      s_job_stage = -1, s_job_stage_alt = 0;
++static volatile int s_job_ls_want;
++static int spurs_job_stage_now(void)
++{
++    if (s_job_stage < 0) { const char* e = getenv("SPURS_JOB_STAGE"); const char* a = getenv("SPURS_JOB_STAGE_ALT");
++                           s_job_stage_alt = a ? atoi(a) : 0; if (s_job_stage_alt < 0) s_job_stage_alt = 0;
++                           s_job_stage = (e && *e == '0') ? 0 : 1; }
++    if (s_job_stage_alt > 0) {
++        extern unsigned long long ps3_qpc_us(void);
++        static volatile long s_phase = -1;
++        const long ph = (long)((ps3_qpc_us() / 1000ull / (unsigned long long)s_job_stage_alt) & 1ull);
++        if (ph != s_phase) { s_phase = ph;
++            fprintf(stderr, "[spurs-job] SPURS_JOB_STAGE_ALT: staging the %s way from here%c", ph ? "OLD" : "new", 10); }
++        return ph ? 0 : 1;
++    }
++    return s_job_stage;
++}
+ 
+ const uint8_t* spurs_job_ls_for_handle(uint32_t handle)
+ {
++    if (handle && handle == g_spurs_job_ls_handle && !s_job_ls_want) {
++        s_job_ls_want = 1;
++        fprintf(stderr, "[spurs-job] a chain's local store was asked for (handle 0x%08X): job stores are kept from now on%c", handle, 10);
++    }
+     if (!s_job_ls_valid || !handle || handle != g_spurs_job_ls_handle) return 0;
+     return s_job_ls;
+ }
+@@ -180,7 +208,10 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+         return -1;
+     }
+ 
+-    uint8_t* ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
++    spu_context ctx;
++    spu_context_init(&ctx, 0);
++    const int stage_new = spurs_job_stage_now();   /* 2957 */
++    uint8_t* ls = stage_new ? ctx.ls : (uint8_t*)calloc(1, SPU_LS_SIZE);
+     if (!ls) return -1;
+ 
+     /* ---- binary at LS 0 (PIC, so delta 0 keeps the lifted addresses) ---- */
+@@ -374,10 +405,8 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+     }
+ 
+     /* ---- enter the job -------------------------------------------------- */
+-    spu_context ctx;
+-    spu_context_init(&ctx, 0);
+     ctx.image_id = image_id;
+-    memcpy(ctx.ls, ls, SPU_LS_SIZE);
++    if (ls != ctx.ls) memcpy(ctx.ls, ls, SPU_LS_SIZE);
+     /* SPU stack grows down. A function saves its link register in its
+      * caller's frame, at 16($sp), so the entry's first store lands 16 bytes
+      * above $sp. The cache buffers start right at stack_top: with $sp at
+@@ -412,7 +441,8 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+      * comment here claimed they carried the title's bus counts; they do not,
+      * and feeding them into the completion event turned 0x40000000 into a 1 GB
+      * allocation request. Kept because the printf service needs them. */
+-    memcpy(s_job_ls, ctx.ls, SPU_LS_SIZE);   /* keep the store readable */
++    const int keep_ls = !stage_new || s_job_ls_want;   /* 2957 */
++    if (keep_ls) memcpy(s_job_ls, ctx.ls, SPU_LS_SIZE);   /* keep the store readable */
+     /* TEMP SPURS_JOB_LSWORD=<img>:<lsa>: after a job of that image, print the
+      * LS word at lsa and every other LS offset holding the same value. */
+     { static int img = -2; static uint32_t lsa; static int n = 0;
+@@ -429,7 +459,7 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+           }
+           fprintf(stderr, "\n");
+       } }
+-    s_job_ls_valid = 1;
++    if (keep_ls) s_job_ls_valid = 1;
+ 
+     g_spurs_job_mbox      = spu_channel_has_data(&ctx.ch_out_mbox)
+                           ? ctx.ch_out_mbox.value : 0;
+@@ -464,6 +494,6 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+     spu_mfc_release(&ctx);
+     spu_coh_unregister(&ctx);   /* stack local: out of the reserver set */
+     { extern void spu_mfc_release(spu_context*); spu_mfc_release(&ctx); }
+-    free(ls);
++    if (ls != ctx.ls) free(ls);
+     return 0;
+ }
+diff --git a/runtime/syscalls/sys_event.c b/runtime/syscalls/sys_event.c
+index f467e0d..84cf83d 100644
+--- a/runtime/syscalls/sys_event.c
++++ b/runtime/syscalls/sys_event.c
+@@ -361,10 +361,35 @@ static int s_ps3_waitbt = -1, s_ydkj_sputask = -1, s_ydkj_spurs_ready = -1, s_yd
+  * queue empty again within 2 ms, it is in a loop, and it now really waits up to its timeout, on a high-resolution
+  * timer and on a per-queue event that a push sets, so an event that arrives meanwhile ends the wait early. */
+ static HANDLE s_evq_push_ev[SYS_EVENT_QUEUE_MAX];   /* auto-reset, created on first use */
++/* 2958. EVQ_SUBMS_WAIT_MINLP=<n> (default 0 = off): EVQ_SUBMS_WAIT=0 only counts when the process may use at least
++ * <n> logical processors (its affinity mask, read once at the first poll). Polling flat out is the faster way when
++ * cores are free (J-Stars at 60 frames a second), but with few of them the polling threads take the processor from
++ * the threads that do the frame's work (J-Stars 2 vs 2 held to 4 logical processors: 35 to 39 frames a second
++ * polling, 43 waiting). A line says which way was taken.
++ * EVQ_SUBMS_WAIT_ALT=<ms> (test): waiting and polling in turn, with a line at each change. */
+ static int evq_subms_wait_on(void)
+ {
+-    static int v = -1;
+-    if (v < 0) { const char* e = getenv("EVQ_SUBMS_WAIT"); v = (e && *e == '0') ? 0 : 1; }
++    static int v = -1, alt_ms = 0;
++    if (v < 0) {
++        const char* e = getenv("EVQ_SUBMS_WAIT"); const char* m = getenv("EVQ_SUBMS_WAIT_MINLP"); const char* a = getenv("EVQ_SUBMS_WAIT_ALT");
++        int x = (e && *e == '0') ? 0 : 1; const int minlp = m ? atoi(m) : 0;
++        alt_ms = a ? atoi(a) : 0; if (alt_ms < 0) alt_ms = 0;
++        if (!x && minlp > 0) {
++            DWORD_PTR pm = 0, sm = 0; int n = 0;
++            if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) n++;
++            if (n > 0 && n < minlp) x = 1;
++            fprintf(stderr, "[evt] EVQ_SUBMS_WAIT_MINLP=%d: %d logical processors, sub-millisecond polls %s%c", minlp, n, x ? "WAIT (EVQ_SUBMS_WAIT=0 not taken)" : "return at once", 10);
++        }
++        v = x;
++    }
++    if (alt_ms > 0) {
++        extern unsigned long long ps3_qpc_us(void);
++        static volatile long s_phase = -1;
++        const long ph = (long)((ps3_qpc_us() / 1000ull / (unsigned long long)alt_ms) & 1ull);
++        if (ph != s_phase) { s_phase = ph;
++            fprintf(stderr, "[evt] EVQ_SUBMS_WAIT_ALT: sub-millisecond polls %s from here%c", ph ? "WAIT" : "spin", 10); }
++        return ph ? 1 : 0;
++    }
+     return v;
+ }
+ static void evq_push_wake(uint32_t queue_id)
+@@ -404,6 +429,34 @@ static int evq_is_poll_loop(uint32_t queue_id)
+     t_q = queue_id; t_last = now.QuadPart;
+     return loop;
+ }
++/* EVQ_SUBMS_BURST_US=<n> (default 0 = off): for <n> microseconds after a thread has taken a real event from any
++ * queue, its sub-millisecond polls return at once again instead of waiting (see EVQ_SUBMS_WAIT above). That wait is
++ * never shorter than about half a millisecond on Windows, while the guest asked for some tens of microseconds, so a
++ * job server that polls between the stages of a job chain moves the chain on in half-millisecond steps (J-Stars at
++ * 60 frames a second, a heavy stage: the main thread waited 8.8 ms of a 22.9 ms frame for its jobs). Outside such a
++ * burst the thread still sleeps, so idle screens stay cool. */
++static __declspec(thread) int64_t t_evq_last_evt;
++static int64_t evq_burst_q(void)
++{
++    static int64_t v = -1;
++    if (v < 0) {
++        const char* e = getenv("EVQ_SUBMS_BURST_US"); LARGE_INTEGER f; QueryPerformanceFrequency(&f);
++        int64_t x = e ? (int64_t)atoll(e) * f.QuadPart / 1000000 : 0;
++        v = x > 0 ? x : 0;
++    }
++    return v;
++}
++static void evq_note_event(void)
++{
++    if (evq_burst_q()) { LARGE_INTEGER n; QueryPerformanceCounter(&n); t_evq_last_evt = n.QuadPart; }
++}
++static int evq_in_burst(void)
++{
++    const int64_t q = evq_burst_q();
++    if (!q || !t_evq_last_evt) return 0;
++    LARGE_INTEGER n; QueryPerformanceCounter(&n);
++    return n.QuadPart - t_evq_last_evt < q;
++}
+ #endif
+ 
+ int64_t sys_event_queue_receive(ppu_context* ctx)
+@@ -556,7 +609,10 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
+     /* Diagnostic: main-thread per-frame poll on q=2/q=3 (timeout ~30us) never
+      * advances to content. Dump its guest call chain to identify the frame-loop
+      * function + the value it waits on. Fires a few times. YDKJ_Q23STACK. */
+-    if ((queue_id == 2 || queue_id == 3) && getenv("YDKJ_Q23STACK")) {
++    /* 2956: this was a getenv on every receive of queues 2 and 3. J-Stars' job server polls queue 2 in a loop, and
++     * with EVQ_SUBMS_WAIT=0 the lookup was 29 % of that thread's samples (run fps171-2v2-native-prof). Asked once now. */
++    static int s_q23stack = -1; if (s_q23stack < 0) s_q23stack = getenv("YDKJ_Q23STACK") ? 1 : 0;
++    if ((queue_id == 2 || queue_id == 3) && s_q23stack) {
+ #ifdef _WIN32
+         static int _gs23 = 0; if (PS3_LOG_FIRST(_gs23, 4)) {
+             void* fr[48]; unsigned short n=RtlCaptureStackBackTrace(0,48,fr,0);
+@@ -644,7 +700,7 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
+          * (each frame ate ~30ms in two polls). Honor the intent: check once and
+          * return ETIMEDOUT immediately if empty -- same result the game already
+          * handles, just without the bogus 15ms stall. */
+-        if ((q->count == 0 || !q->active) && q->active && evq_subms_wait_on() && evq_is_poll_loop(queue_id)) {
++        if ((q->count == 0 || !q->active) && q->active && evq_subms_wait_on() && !evq_in_burst() && evq_is_poll_loop(queue_id)) {
+             /* EVQ_SUBMS_WAIT: a polling loop waits its timeout (see above). */
+             LeaveCriticalSection(&q->lock);
+             evq_subms_wait(queue_id, timeout_us);
+@@ -699,6 +755,7 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
+     sys_event_t evt = q->buffer[q->head];
+     q->head = (q->head + 1) % q->capacity;
+     q->count--;
++    evq_note_event();   /* EVQ_SUBMS_BURST_US */
+ 
+     q->waiters--;
+     LeaveCriticalSection(&q->lock);

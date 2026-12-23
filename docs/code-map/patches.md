@@ -1,6 +1,6 @@
 # Toolkit patch map
 
-Every patch in `installer/port/patches/` on `main` (202), with the toolkit files it touches, its area, the environment switches it
+Every patch in `installer/port/patches/` on `main` (203), with the toolkit files it touches, its area, the environment switches it
 reads and the glue that calls into it. What each patch does, in one line, is in
 [`installer/port/patches/INDEX.md`](../../installer/port/patches/INDEX.md); the patch file's own header has the details.
 Conventions: [README.md](README.md#how-to-read-it).
@@ -28,7 +28,7 @@ The first digit is the group, the last three digits the line: x001-x499 fix, x50
 | 3 | audio | 3001, 3004 cellAudio; 3002, 3003 cellVdec (video decode); 3005 tick-locked cellAudio and 3006 guest clock shift (both for rollback matches); 3007-3012 the tick-locked output (cushion, stretch feed-forward, slow pace, refill, pitch-preserving stretch, fast pace); 3013 recorder of the WASAPI submissions (`AUDIO_REC`, off by default); 3900 audio diagnostic | 14 |
 | 6 | runtime/HLE/pad | 6001-6019 fixes (PPU, HLE, fs, pad scripting, GCM timing, lv2 usleep, lifter hooks, NP); 6500-6504 input and fs features (6504 port path resolver) | 20 |
 | 7 | (not declared in the index header) | 7904-7923, 7927, 7928, 7936, all on the experiment line: rollback support (census, gates, views, canonical pad, skipped re-run draws 7919, layout generation 7920, lwmutex census cache 7921, pad peek 7922, thread context 7923, lost-flip write-off 7927), multi-pad (7908, 7909), sys_net probe (7905), Matching2 (7906), re-psn client (7918), sys_net abort for the game's own online (7928), np_psnr remapped P2P port and relay by server capability (7936), two-thread drawing on by default (7907); renderer experiments 7929-7933 and 7937-7942 (texture units, HUD box, AVX2 index pass, prepare on the submit thread, window thread, video memory budget, GPU overlap, tearing and waitable present, GPU pass names, vertex ring in video memory), the fiber stale-thread guard (7980), HD texture dump and replace (7995) and the HD texture pack provider (7996) | 37 |
-| 8 | (not declared in the index header) | 8001-8061, all on the fix line by number, for the picture and its pacing: filtered downsample (8001, on), colour grade (8003), bloom (8004), lighting (8005), HDR10 (8007), glow sub-taps (8008), cel shading (8011, 8012), effect layers and shadows (8021, 8022), present pacing (8031, off unless `PACE=1`), stutter log (8041), fullscreen refresh match (8051), atmosphere (8061), a frame held for its shader builds on a scene never drawn on this PC (8071, on; applied last because it sits on the renderer patches before it); 8002 and 8006 are logs. All off by default except 8001 and 8071; prepare on the submit thread on by default (8101); 16-byte gather copy (8102); native triangle strips (8103); black bars outside 16:9 (8104); the game's scissor rectangle on draws (8105) | 22 |
+| 8 | (not declared in the index header) | 8001-8061, all on the fix line by number, for the picture and its pacing: filtered downsample (8001, on), colour grade (8003), bloom (8004), lighting (8005), HDR10 (8007), glow sub-taps (8008), cel shading (8011, 8012), effect layers and shadows (8021, 8022), present pacing (8031, off unless `PACE=1`), stutter log (8041), fullscreen refresh match (8051), atmosphere (8061), a frame held for its shader builds on a scene never drawn on this PC (8071, on; applied last because it sits on the renderer patches before it); 8002 and 8006 are logs. All off by default except 8001 and 8071; prepare on the submit thread on by default (8101); 16-byte gather copy (8102); native triangle strips (8103); black bars outside 16:9 (8104); the game's scissor rectangle on draws (8105); SPURS job staging and event queue speed (8106) | 23 |
 
 ```mermaid
 flowchart LR
@@ -295,6 +295,7 @@ use; "-" means the patch is self-contained or only switched by an environment va
 | 8103 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | NATIVE_STRIPS | - |
 | 8104 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | ASPECT_BARS | - |
 | 8105 | fix | libs/video/rsx_d3d12_backend.c | rsx (d3d12) | GUEST_SCISSOR, GUEST_SCISSOR_LOG | - |
+| 8106 | fix | libs/spurs/cellSpurs.c, runtime/spu/spurs_job.c, runtime/syscalls/sys_event.c | spurs, lv2 event queue | SPURS_JOB_STAGE, EVQ_SUBMS_WAIT_MINLP, EVQ_SUBMS_BURST_US, SPURS_GUARD_CV, SPURS_GUARD_LOCK, SPURS_GUARD_SPIN_US | - |
 
 ## Tests that name a patch
 
