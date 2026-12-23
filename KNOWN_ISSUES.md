@@ -1,6 +1,6 @@
 # Known problems
 
-Of the default build (the v19 tree, built on ps3recomp v0.19.0): pre-release 0.6.1 and `main` after it. The status of each item is tracked in
+Of the default build (the v19 tree, built on ps3recomp v0.19.0): 0.8.0 and `main` after it. The status of each item is tracked in
 [issue #9](https://github.com/Tsamiuy/jsp-vs-ex/issues/9) (body refreshed 2026-11-16). "Not re-checked" means not
 run again on v19. To report a problem, see "Troubleshooting and reporting a problem" in the [README](README.md).
 
@@ -31,10 +31,12 @@ run again on v19. To report a problem, see "Troubleshooting and reporting a prob
 | Choosing the player order (Select + L3 + R3, or Port Settings) and rumble going to the pad the game sees on the port: not tried with real pads | 0.5.0 | `PAD_JOIN=0` turns the player-order join off | not tested |
 | Setup refuses an EBOOT as an unknown build (check `E3`) | game update 1.02, digital editions, other builds | use the EBOOT of the 1.00 disc of the same region as the disc folder | open as reported; a disc image given as a single `.iso` file is recognised but cannot be read: setup needs an extracted disc folder |
 | Lighting on some floors washed out; a white bar under the left portrait | earlier v18 build | none | not compared on v19; the bar is not explained |
-| A loading page; a black window of about two minutes at the first start; log files stay at 0 bytes during play and fill at exit | v19 reports | wait for the window | not re-checked after the boot fix |
+| A loading page; a black window of about two minutes at the first start | v19 reports | wait for the window | not re-checked after the boot fix |
 | "Fight again" from the result menu left a flat brown screen | v18 | none | not re-checked on v19 |
-| Not tried yet: key rebinds and controller remaps by hand, playing to a K.O., characters other than the route's five, Windows 10 with the menu fix, long runs, the lost-device case | v19 | none | not tested |
-| Needs a CPU with AVX2 | default build | a hand build with `-DJSP_AVX2=OFF` | by design |
+| Not tried yet: key rebinds and controller remaps by hand, Windows 10 with the menu fix, long runs, the lost-device case | v19 | none | not tested |
+| Needs a CPU with AVX2 and FMA | default build | a hand build with `-DJSP_AVX2=OFF` | by design; on `main` after 0.8.0 the game says so at start instead of closing without a word |
+| The 60 FPS mode is experimental: it needs a fast PC, a move or screen that was not compared may still run at another speed or length (2 Players split screen and J-Adventure towns and story scenes were not compared), and online is refused while it is on | `main` after 0.8.0, with the mode on | leave "60 FPS (experimental)" unticked (the default) | experimental |
+| The opening movie is a black screen of about 1 min 40 s when the movie decoder files are missing | 0.8.0 and older | press a button to skip it | fixed on `main` after 0.8.0 (skipped after a few seconds); the same movie shown again from the title's idle loop is still black |
 | Online and Cross-Save upload need PSN and do nothing; Cross-Save is now "Exit Game". Online Battle over a re-psn server is experimental and off unless turned on | default build | see [docs/ONLINE.md](docs/ONLINE.md) | by design |
 | A hand build from this repository (the pinned ps3recomp v0.19.0 submodule plus `installer/port/patches`, see [docs/BUILDING.md](docs/BUILDING.md)) has not been tried on a clean machine | hand builds | use the installer, which applies the same patches | not tested |
 | The scripts change your power plan and mount the disc image | `.bat`/`.ps1` scripts | read [docs/SCRIPTS.md](docs/SCRIPTS.md) first | by design |

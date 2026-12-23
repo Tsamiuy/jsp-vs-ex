@@ -102,6 +102,7 @@ Startup and registration
 | File | Purpose |
 |---|---|
 | `main.cpp` | Entry point: guest memory reservation, ELF load, VFS / hdd0 / flash mapping, title id from PARAM.SFO, registration order, the frame-clock thread (vblank, flip, present, FIFO drain), `ppu_run` |
+| `jsp_cpu_check.c` | The processor check before anything else runs: a message on a processor without AVX2 and FMA (built without them) |
 | `stubs.cpp` | `ps3_load_prx_modules()` (`:46-58`) calls every `jsp_register_*` in a fixed order, which is also the hook chaining order |
 | `jsp_region.h` | Which disc the exe is lifted from: `JSP_US_CODE` (compile time, from `JSP_GAME_REGION`) and `jsp_game_is_us()` (run time). The US-only features (fixed US 1.00 addresses) are compiled out or not installed on the EU disc and log `JSP_NOT_THIS_DISC` |
 | `jsp_hook_chain.h` | `install_with()`: chains several wrappers on one guest address through `ppu_register_function` (the toolkit keeps one function per address) |
@@ -147,6 +148,8 @@ Save, unlock, roster
 | `jsp_unlock.cpp` | Opt-in `JSP_UNLOCK_ALL`: edits the in-memory save; wraps the save-update function `0x0014E898` (`:155-163`) |
 | `jsp_roster.cpp` | Opt-in roster mod: adds fighters on character select (`:165-201`) |
 | `feat_skip_logos.cpp`, `jsp_skip_logos.h` | Opt-in `SKIP_LOGOS`: the boot logo list without the four company logos (the copyright notice stays); wraps the list builder `0x00143A84` |
+| `feat_ko_window.cpp` | The "KOs to win" window on Free Battle's Stage Select (`KO_WINDOW=0` for the L1 / R1 line); offline only |
+| `feat_fps_probe.cpp` | The experimental 60 FPS mode (`FPS_60=1`, off by default, offline only) and the probes it was built with |
 | `main.cpp:680-698` | `PS3_GAMEDATA_ROOT` (default `<hdd0>_gamedata`) and the `/dev_hdd0`, `/dev_flash` mappings |
 
 Menus and settings

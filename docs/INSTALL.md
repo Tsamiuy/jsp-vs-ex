@@ -11,7 +11,7 @@ Contents: [What you need](#what-you-need) · [Steps](#steps) · [With RecompLaun
 | Windows | Windows 10 or 11, x64. The install is per user and needs no admin rights. |
 | Your game | The disc folder (the one with `PS3_GAME`) of the US disc BLUS31519 or the EU disc BLES02136. |
 | The decrypted EBOOT | `EBOOT.elf` from your own copy, see RPCS3 and its documentation. Nothing from the game is shipped here. |
-| CPU | AVX2 and FMA: Intel Haswell (2013) or newer, AMD Excavator or Zen. The port is built for it by default (`JSP_AVX2`, [installer/port/jsp/CMakeLists.txt](../installer/port/jsp/CMakeLists.txt)). Setup does not test for it. The game has not been tried on an older CPU, and there it will most likely not run. A hand build can use `-DJSP_AVX2=OFF` for any x86-64 CPU. |
+| CPU | AVX2 and FMA: Intel Haswell (2013) or newer, AMD Excavator or Zen. The port is built for it by default (`JSP_AVX2`, [installer/port/jsp/CMakeLists.txt](../installer/port/jsp/CMakeLists.txt)). Setup does not test for it. The game checks at start and shows a message on a processor without them (tried under an emulated older processor, not a real one). A hand build can use `-DJSP_AVX2=OFF` for any x86-64 CPU. |
 | Disk space | Setup refuses to build with less than 4 GB free where the build goes, and warns under 10 GB. The game data install needs about 2.5 GB more, in your user data folder. It runs the first time you start the game. |
 | Memory | The build runs one compile per CPU core, and no more than there are free GB of RAM (about 1 GB each). |
 | Graphics | A Windows 10 or 11 graphics driver with Direct3D 12. Play testers used AMD and NVIDIA graphics. No minimum GPU is stated or checked in the code. |
