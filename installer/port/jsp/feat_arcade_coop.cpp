@@ -1,14 +1,20 @@
-/* Arcade co-op: a 1 Player / 2 Players window for Arcade, with both players on the same team. On by default (ARC_COOP=0 off).
- * Does nothing in a rollback run (jsp_session_on).
+/* Arcade for 2 players: both on the same team, in split screen. On by default (ARC_COOP=0 off). Does nothing in a
+ * rollback run (jsp_session_on).
  *
- * Choosing Arcade (the game's row 2, on the Battle Modes page or the old menu) opens the port's two-button window
- * "1 Player" / "2 Players". With 2 Players, Player 2 plays Player 1's partner on the same team in every fight of that
- * Arcade run, in split screen; back on the main menu it is forgotten. Player 2 picks the partner on Character
- * Select: while Player 1's cursor is on the partner's box, Player 2's pad counts there too (ARC_COOP_P2PICK=0: Player 1
- * picks both).
- * ARC_COOP_ANSWER=1|2 (scripted runs, the auto pilot): no window, that answer is taken.
+ * Choosing Arcade on the Battle Modes page opens the game's own 1 Player / 2 Players list, the one Free Battle uses,
+ * with the title "Arcade" (ARC_COOP_LIST=0, or the one-page menu: the port's two-button window "1 Player" /
+ * "2 Players" instead). With 2 Players the game opens its 2 Players Character Select: a grid for each player, and the
+ * partner's box of Player 1's team is Player 2's (ARC_COOP_CS2P=0: the 1 Player screen, where Player 2's pad counts
+ * while Player 1's cursor is on the partner's box; ARC_COOP_P2PICK=0 there: Player 1 picks both). Player 2 then plays
+ * that fighter in every fight of the Arcade run; back on the main menu the answer is forgotten.
+ * The 2 Players Character Select comes with the game's list only: with the window or ARC_COOP_ANSWER it is the 1 Player
+ * screen unless ARC_COOP_CS2P=2 is set. The list's "Arcade" title needs the English, Spanish or French pictures of the
+ * US disc (feat_menu_pages.cpp); the list is used only when the lift carries the hooks file (jsp_mp_enabled).
+ * ARC_COOP_ANSWER=1|2 (scripted runs): no list and no window, that answer is taken.
+ * Test switches that also work in a normal build: ARC_COOP_PADSLOT=<n> (the pad slot written to the partner's unit,
+ * default 1), ARC_COOP_W18=1 (the world's 2-player word in every scene).
  *
- * How (from scripted runs): the setup table's slot (+0x14 "who drives") does NOT reach Arcade's fights. In the battle
+ * How the fights get Player 2: the setup table's slot (+0x14 "who drives") does NOT reach Arcade's fights. In the battle
  * world (*(TOC - 0x7A90)) the partner, unit 2 (+0x60 + 2 * 0x94), gets +0x20 = 1 (player; 3 CPU) and +0x1C = 1 (pad slot =
  * Player 2's port, as Player 2's unit in Impossible 2 Players): written while Arcade's battle list is up (the units are
  * filled there, unit state 0x11) and kept. The world word +0x18 = 1 (the 2-player word: 1 in Impossible 2 Players, 0 in
@@ -18,13 +24,15 @@
  * Player 2's input.
  * ASSUMPTION: these unit and world words were found by comparing a Free Battle / Impossible 2 Players fight with
  * Arcade's on the US disc, not read from the game's code.
- * Experiments builds only: ARC_COOP_DUMP=1 (units and world head every 12 s), ARC_TEST_DMG=<n> (see below). */
+ * Only with JSP_EXPERIMENTS: ARC_COOP_DUMP=1 (units and world head every 12 s), ARC_COOP_CSLOG=1 (Character Select's
+ * cursors and states), ARC_COOP_ASKLOG=1 (what a Cross on the main menu sees), ARC_TEST_DMG=<n> (see below). */
 #ifndef JSP_EXPERIMENTS
 #define JSP_EXPERIMENTS 0
 #endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -41,6 +49,10 @@ extern "C" int jsp_ac_on_stagesel(void);      // jsp_game.cpp: Stage Select is u
 extern "C" int jsp_ac_charsel_slot(void);     // jsp_game.cpp: Character Select's slot cursor, -1 when the screen is not up
 extern "C" void jsp_set_two_players(int on);  // jsp_game.cpp: Player 2's pad counts (as after Free Battle > 2 Players)
 extern "C" int jsp_ac_main_list_open(void);   // jsp_game.cpp: the main list is up (no submenu)
+extern "C" __attribute__((weak)) uint32_t jsp_ac_charsel_obj(void); // jsp_game.cpp: the Character Select screen object, 0 when it is not up
+extern "C" __attribute__((weak)) uint32_t jsp_cs_state_obj(void);   // Character Select's player state object (state word at +0x60 + 0x14 * player), 0 when unknown
+extern "C" __attribute__((weak)) int jsp_mp_entry(void);   // the two-page menu: 16 (its kMpEntryArcList) = Arcade's row opened the 1 Player / 2 Players list
+extern "C" __attribute__((weak)) int jsp_mp_enabled(void); // the two-page menu is on and its hooks are in the lift
 extern "C" int jsp_ac_menu_page(void);        // jsp_game.cpp: 1 = the game's rows (Battle Modes page or the old menu)
 extern "C" int jsp_session_on(void);          // jsp_game.cpp: a rollback run, an online session or a re-run tick: nothing here runs
 extern "C" int cellOskDialog_overlay_active(void);
@@ -51,6 +63,40 @@ extern "C" int cellOskDialog_choice_open(const wchar_t* prompt, const wchar_t* l
 namespace {
 bool enabled() { static const bool on = [] { const char* e = std::getenv("ARC_COOP"); return !(e && e[0] == '0'); }(); return on; }
 bool g_coop = false;   /* 2 Players chosen for this Arcade run */
+bool g_said = false;   /* Player 2's pad was switched on for this answer */
+bool list_entry() { return jsp_mp_entry && jsp_mp_entry() == 16; }
+bool arcade_row() { return vm_read32(0x00956550u) == 2u || list_entry(); }   /* the main menu's row word is Arcade's, or Free Battle's while Arcade came through the list */
+}
+
+/* The game's own list instead of the port's window: the 1 Player / 2 Players choice that Free Battle uses, shown
+ * before Arcade's Character Select. ARC_COOP_LIST=0: the window. The two-page menu sends Cross on Arcade's row to Free
+ * Battle's row (feat_menu_pages.cpp mp_real_row, entry 16), so the game opens Free Battle's list with its two rows. When a row
+ * is chosen the game calls its row action func_001DD5DC(menu, row 3, ...): the hook below makes it row 2, Arcade's
+ * action, and keeps the answer (the list widget at menu +0x90, its cursor at +4, counted from the bottom: 0 = 2
+ * Players, as two_player_watch in jsp_game.cpp reads it). The main menu's row word and cursor are set to Arcade's row
+ * there too, so the rest of the run reads as an Arcade run started from its own row.
+ * ASSUMPTION: r3 = the main menu object and r4 = the row are read from the US disc's code (the callers of
+ * func_001DD5DC); the list widget's place and its cursor's meaning were found by runs on the US disc.
+ * Not with ARC_COOP_ANSWER (scripted runs) and not without the two-page menu: there the window above stays. */
+int arc_coop_list()
+{
+    static const bool on = [] { const char* e = std::getenv("ARC_COOP_LIST"); const char* a = std::getenv("ARC_COOP_ANSWER");
+                                return !(e && e[0] == '0') && !(a && (a[0] == '1' || a[0] == '2')); }();
+    return on && enabled() && !jsp_session_on() && jsp_mp_entry && jsp_mp_enabled && jsp_mp_enabled() ? 1 : 0;
+}
+extern "C" void arc_noop_leave(ppu_context*) {}
+extern "C" void arc_rowact_enter(ppu_context* ctx)
+{
+    if (jsp_session_on()) return;   /* a rollback run or an online session: nothing here runs */
+    if (!arc_coop_list() || !list_entry() || (uint32_t)ctx->gpr[4] != 3u) return;
+    const uint32_t menu = (uint32_t)ctx->gpr[3];
+    if (menu < 0x10000u || menu >= 0x30000000u || (menu & 3u) || vm_read32(menu) != 0x0087D600u) return;   /* not the main menu object */
+    g_coop = vm_read32(menu + 0x90u + 4u) == 0u;
+    g_said = false;                                                     /* a new answer: with 2 Players, Player 2's pad is switched on again */
+    ctx->gpr[4] = 2;
+    vm_write32(menu + 0x44u, 2u);                                       /* the main list's cursor */
+    vm_write32(0x00956550u, 2u);                                        /* and the row word the other features read */
+    std::printf("[arccoop] list: %s chosen, the row action is Arcade's (menu %08X)\n", g_coop ? "2 Players" : "1 Player", menu); std::fflush(stdout);
 }
 
 #if JSP_EXPERIMENTS
@@ -99,12 +145,12 @@ static void unit_takeover()
     const uint32_t u = world + 0x60u + 0x94u * 2u;
     if (vm_read32(u + 0x0C) != 0u) return;   /* not on Player 1's team */
     if (vm_read32(u + 0x08) != 2u) return;   /* not the partner (role 2) */
-    {   /* the world's 2-player word: 1 only while a fight's scenes run, the game's own value again after (ARC_COOP_W18=1: in every scene, as before 2026-11-25) */
+    {   /* the world's 2-player word: 1 only while a fight's scenes run, the game's own value again after (ARC_COOP_W18=1: in every scene) */
         static const bool always = [] { const char* e = std::getenv("ARC_COOP_W18"); return e && e[0] == '1'; }();
         static uint32_t w18_world = 0, w18_was = 0; static unsigned n18 = 0;
         /* from the moment the partner's unit is filled for the next fight (unit state 0x11, on Arcade's battle list) to
          * the end of the fight's scenes (scene word 0xB and up). Written only once the loading had begun (scene 0xB),
-         * the loading never ended (run bench\github\2026-11-25_0547-rv-arc-window): the game reads the word when it
+         * the loading never ended (seen in a scripted run): the game reads the word when it
          * sets the fight up. */
         const bool fight = always || vm_read32(0x0094DEC4u) >= 0xBu || vm_read32(u + 0x14) == 0x11u;
         if (fight && vm_read32(world + 0x18) != 1u) {
@@ -124,6 +170,68 @@ static void unit_takeover()
     }
 }
 
+/* 2 Players on the game's own 2 Players Character Select, so that the game knows Player 2 there and lays the screen
+ * out for two players. ARC_COOP_CS2P=0: off (the 1 Player screen), =1 the players word only (test,
+ * only with JSP_EXPERIMENTS), =2 also Player 2 on the partner's box. Not set: 2 when the answer came from the game's list,
+ * 0 with the port's window or ARC_COOP_ANSWER (there the answer comes later, and the 1 Player screen with Player 2's
+ * pad on the partner's box is the tested way).
+ * The game keeps a mode block G = *(0x00953604) (func_00155274): +0x14 the mode (0 Free Battle, 3 Arcade; written by
+ * the main menu's row action func_001DD5DC), +0x0C the players word (1 = 2 Players: func_001852D8). Character Select's
+ * start func_001890A0 picks its parts by them: modes 0, 2, 3 take the 1 Player parts (func_001904D4) or, with the
+ * players word 1, the 2 Players parts (func_00190804). Arcade's row writes the players word 0, so Arcade always got the
+ * 1 Player screen; with the word at 1 before the screen starts it is the 2 Players screen.
+ * ASSUMPTION: read from the US disc's code; what the rest of Arcade does with the word at 1 is found by runs.
+ * ASSUMPTION: the controller word of a slot record (+0x14: 0 Player 1, 1 Player 2, 2 CPU), the three record tables and
+ * Player 2's first box were found by runs on the US disc, not read from the code. */
+static int cs2p_mode()
+{
+    static const int set = [] { const char* e = std::getenv("ARC_COOP_CS2P"); const int v = e ? std::atoi(e) : -1; return (!JSP_EXPERIMENTS && v > 0) ? 2 : v; }();
+    return set >= 0 ? set : (arc_coop_list() ? 2 : 0);
+}
+static void cs2p_tick()
+{
+    if (cs2p_mode() <= 0) return;
+    const uint32_t g = vm_read32(0x00953604u);
+    if (g < 0x10000u || g >= 0x30000000u || (g & 3u)) return;
+    if (vm_read32(g + 0x14) != 3u) return;   /* not Arcade */
+    static unsigned n = 0;
+    if (vm_read32(g + 0x0C) != 1u) {
+        if (n++ < 20) { std::printf("[arccoop] players word %u -> 1 (mode block %08X, scene %X, menu row word %u)\n", vm_read32(g + 0x0C), g, vm_read32(0x0094DEC4u), vm_read32(0x00956550u)); std::fflush(stdout); }
+        vm_write32(g + 0x0C, 1u);
+    }
+    const uint32_t scr = jsp_ac_charsel_obj ? jsp_ac_charsel_obj() : 0u;
+    if (!scr) return;
+#if JSP_EXPERIMENTS
+    {   /* the controller words of the four fighter slots, when they change (0 Player 1, 1 Player 2, 2 CPU) */
+        static uint32_t last = 0xFFFFFFFFu; static unsigned nl = 0; uint32_t now = 0;
+        for (uint32_t k = 0; k < 4; k++) now = (now << 8) | (vm_read32(0x009540E4u + 0x2Cu * k + 0x14) & 0xFFu);
+        if (now != last && nl++ < 30) { last = now; std::printf("[arccoop] cs controllers %u %u %u %u (screen %08X)\n", now >> 24, (now >> 16) & 0xFF, (now >> 8) & 0xFF, now & 0xFF, scr); std::fflush(stdout); }
+    }
+    /* each player's slot cursor (screen +0x3C8 + 0x1C * player: +4 the cell table, +8 the cell; a cell is 5 bytes, the
+     * last one its slot) and state word */
+    const uint32_t st_obj = jsp_cs_state_obj ? jsp_cs_state_obj() : 0u;
+    auto cell_slot = [&](uint32_t tab, uint32_t ci) -> int { return (tab >= 0x10000u && tab < 0x30000000u && ci < 64u) ? (int)(int8_t)vm_read8(tab + ci * 5u + 4u) : -1; };
+    {   /* ARC_COOP_CSLOG=1 (test): both cursors and states when they change */
+        static const bool lg = std::getenv("ARC_COOP_CSLOG") != nullptr; static uint32_t last[2][4]; static unsigned nc = 0;
+        if (lg) for (uint32_t pl = 0; pl < 2; pl++) {
+            const uint32_t cr = scr + 0x3C8u + 0x1Cu * pl, tab = vm_read32(cr + 4), ci = vm_read32(cr + 8);
+            const uint32_t now[4] = { tab, ci, vm_read32(cr + 0xC), st_obj ? vm_read32(st_obj + 0x60u + 0x14u * pl) : 0xFFFFFFFFu };
+            if (std::memcmp(now, last[pl], sizeof now) && nc < 300) { nc++; std::memcpy(last[pl], now, sizeof now);
+                std::printf("[arccoop] cs player %u: table %08X cell %u (slot %d) prev %d state %d\n", pl + 1, tab, ci, cell_slot(tab, ci), (int)now[2], (int)now[3]); std::fflush(stdout); } }
+    }
+#endif
+    if (cs2p_mode() < 2) return;
+    /* Player 2 on the partner's box (slot 1) of Player 1's team; slot 2 (the first opponent, where Free Battle puts
+     * Player 2) is the CPU's. The three record tables as feat Impossible 2 Players writes them (jsp_game.cpp). */
+    const uint32_t bases[3] = { 0x009540E4u, scr + 0x38u, scr + 0x168u };
+    for (uint32_t base : bases) {
+        if (vm_read32(base + 0x2Cu + 0x14) != 1u) vm_write32(base + 0x2Cu + 0x14, 1u);
+        if (vm_read32(base + 0x2Cu * 2u + 0x14) == 1u) vm_write32(base + 0x2Cu * 2u + 0x14, 2u);
+    }
+    /* Player 2's slot cursor needs nothing: the game starts it on that box (cell 1) and moves it as on its own 2
+     * Players screen. */
+}
+
 /* The window, on Cross / Start with Arcade's row on the main list. Input of both pads is kept from the game while it is
  * up; the answer passes one fresh Cross on (as the team size window, feat 3v3). Backing out is not an answer. */
 static bool ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
@@ -133,6 +241,11 @@ static bool ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     static uint16_t prev_b[2] = { 0, 0 }, prev_dir = 0; static int state = 0, pulse = 0; static uint32_t owner = 0;
     if (port > 1) return false;
     const uint16_t cur = *b, pressed = (uint16_t)(cur & ~prev_b[port]); prev_b[port] = cur;
+#if JSP_EXPERIMENTS
+    { static const bool lg = std::getenv("ARC_COOP_ASKLOG") != nullptr; static unsigned na = 0;   /* test: what a Cross on the main menu sees */
+      if (lg && port == 0 && (pressed & CROSS) && na++ < 12) { const char* a = std::getenv("ARC_COOP_ANSWER");
+          std::printf("[arccoop] Cross: list open %d page %d row word %u state %d list %d answer '%s'\n", jsp_ac_main_list_open(), jsp_ac_menu_page(), vm_read32(0x00956550u), state, arc_coop_list(), a ? a : "(none)"); std::fflush(stdout); } }
+#endif
     if (state == 1) {
         if (port == owner) {
             if (!cellOskDialog_overlay_active()) {
@@ -159,6 +272,7 @@ static bool ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     }
     if (state == 3) { if (!jsp_ac_main_list_open()) state = 0; else if (cur == 0 && port == owner) state = 0; }   /* the game took it */
     if (!jsp_ac_main_list_open() || jsp_ac_menu_page() != 1 || vm_read32(0x00956550u) != 2u) return false;
+    if (arc_coop_list()) return false;   /* the game's own list asks */
     if (state != 0 || !(pressed & (CROSS | START)) || (pressed & CIRCLE)) return false;
     /* Only Player 1's pad opens the window: the main menu is Player 1's, and the answer is passed on as a Cross on the
      * asking pad, which the game does not read from Player 2's on this screen (Arcade never started). */
@@ -245,7 +359,7 @@ void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         static const bool p2pick = [] { const char* e = std::getenv("ARC_COOP_P2PICK"); return !(e && e[0] == '0'); }();
         static uint16_t p2b = 0, p2lx = 128, p2ly = 128; static bool was = false;
         if (port == 1) { p2b = *b; p2lx = *lx; p2ly = *ly; }
-        if (port == 0 && p2pick && g_coop && vm_read32(0x00956550u) == 2u) {
+        if (port == 0 && p2pick && cs2p_mode() <= 0 && g_coop && arcade_row()) {   /* not on the 2 Players screen: there the game reads Player 2's pad itself */
 #if JSP_EXPERIMENTS
             { static const bool cslog = std::getenv("ARC_COOP_CSLOG") != nullptr; static int last = -9; static uint16_t lb = 0xFFFF; static unsigned n = 0;   /* ARC_COOP_CSLOG=1 (test): the slot cursor and Player 1's buttons when either changes */
               const int sl = jsp_ac_charsel_slot();
@@ -258,15 +372,18 @@ void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         }
     }
     if (port != 0) return;
-    static bool left_menu = false, said = false;
+    static bool left_menu = false;
     if (jsp_ac_main_menu_open()) {   /* back on the main list after an Arcade run: the answer is forgotten */
-        if (left_menu && jsp_ac_main_list_open()) { left_menu = false; said = false;
-            if (g_coop) { g_coop = false; std::printf("[arccoop] main menu: 2 Players off\n"); std::fflush(stdout); } }
+        if (left_menu && jsp_ac_main_list_open()) { left_menu = false; g_said = false;
+            if (g_coop) { g_coop = false; std::printf("[arccoop] main menu: 2 Players off\n"); std::fflush(stdout);
+                const uint32_t g = vm_read32(0x00953604u);   /* the players word of the run that ended: the game's value for Arcade again */
+                if (cs2p_mode() > 0 && g >= 0x10000u && g < 0x30000000u && !(g & 3u) && vm_read32(g + 0x14) == 3u && vm_read32(g + 0x0C) == 1u) vm_write32(g + 0x0C, 0u); } }
         return;
     }
     left_menu = true;
-    if (!g_coop || vm_read32(0x00956550u) != 2u) return;   /* not a 2 Players Arcade run */
-    if (!said) { said = true; jsp_set_two_players(1); }
+    if (!g_coop || !arcade_row()) return;   /* not a 2 Players Arcade run */
+    if (!g_said) { g_said = true; jsp_set_two_players(1); }
+    cs2p_tick();
     unit_takeover();
 }
 #endif  // JSP_US_CODE

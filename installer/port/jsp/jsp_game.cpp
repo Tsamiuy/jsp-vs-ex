@@ -166,7 +166,7 @@ extern "C" __attribute__((weak)) int jsp_ps_active(void);        /* feat_port_se
 /* feat_model_preview.cpp (the Model Viewer in place of the grid on the 1 Player Character Select); weak: absent = the grid as before */
 __attribute__((weak)) void model_preview_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void model_preview_icall(uint32_t target, uint64_t* gpr);
-/* feat_arcade_coop.cpp (Arcade for 2 Players: a 1 Player / 2 Players window, Player 2 plays the partner in split screen); weak: absent = Arcade as before */
+/* feat_arcade_coop.cpp (Arcade for 2 Players: the game's 1 Player / 2 Players list or a window, 2 Players Character Select, Player 2 plays the partner in split screen); weak: absent = Arcade as before */
 __attribute__((weak)) void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void arc_coop_icall(uint32_t target, uint64_t* gpr);   /* a test switch of that file */
 /* feat_fps_probe.cpp (the 60 FPS mode, off unless its switches are set; weak: absent = nothing) */
@@ -4889,6 +4889,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 
 /* for feat_menu_pages.cpp */
 extern "C" uint32_t jsp_main_menu_obj(void) { return (uint32_t)g_seen_main.obj; }
+extern "C" int jsp_main_menu_up(void) { return screen_up(g_seen_main, 0x0087D600u) ? 1 : 0; }   /* the main menu object ran in the last moments (also under its lists) */
 extern "C" int jsp_main_list_open(void) { return main_list_open() ? 1 : 0; }
 extern "C" int jsp_in_menu_scene(void) { return in_menu_scene() ? 1 : 0; }
 /* for jsp_port_menu.cpp (the automatic resolution's safe mode): fight_hud_up() lives in this file's namespace */
@@ -4913,6 +4914,7 @@ extern "C" int jsp_ac_on_charsel(void) { return on_charsel() ? 1 : 0; }
 extern "C" int jsp_ac_on_stagesel(void) { return on_stagesel() ? 1 : 0; }
 extern "C" int jsp_ac_charsel_slot(void) { return on_charsel() ? (int)charsel_cursor() : -1; }   /* Character Select's slot cursor (setup slot numbers: 1 = Player 1's partner) */
 extern "C" int jsp_ac_main_list_open(void) { return main_list_open() ? 1 : 0; }
+extern "C" uint32_t jsp_ac_charsel_obj(void) { return on_charsel() ? (uint32_t)g_seen_charsel.obj : 0u; }   /* the Character Select screen object, 0 when the screen is not up */
 extern "C" int jsp_ac_menu_page(void) { return mp_on() ? mp_page_now() : 1; }   /* 1 = the game's rows (Battle Modes page or the old menu) */
 extern "C" void jsp_set_two_players(int on) { if (g_two_players != (on != 0)) { std::printf("[pad] %s (feature)\n", on ? "2 Players: player 2's pad counts" : "1 Player: player 2's pad off"); std::fflush(stdout); } g_two_players = on != 0; }
 /* for feat_training_opts.cpp and feat_training_menu.cpp */
