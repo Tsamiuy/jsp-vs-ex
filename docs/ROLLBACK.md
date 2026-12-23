@@ -327,6 +327,23 @@ the same kind of Matching2 room. It only logs: nothing acts on the kind yet. Too
 only (`jsp_net_room_kind.h`). Not run in a game yet; the pure part has a host test (`installer/tools/net_room_kind_test.sh`).
 From jamesdwise45-spec's community build.
 
+### Native fight takeover (not wired yet)
+
+`jsp_net_native_fight.cpp` is the part that lets a rollback session run the game's own Online Battle fight (a Friendly Match
+room) instead of a Free Battle: while armed, the online mode's pad take reads every fighter's pad from its rollback slot instead
+of the game's network queue, the share pad's queue and stall check are switched off through two guest words that roll back with
+the snapshot, and the game's own connection checks and network error reports are stubbed. Ten instruction patches in
+`lift_insn_patches.json` (guard `g_jsp_native_fight_armed`, US 1.00 only, mirrored as `jnf::kPatches` and host-tested against
+the file) reach the direct calls a runtime hook cannot. `jsp_native_fight_map` checks, before arming, that each PC's pad drives
+its own fighter (the game numbers net slots by team placement, not by room record). In a native online fight the battle setup
+table leaves the rollback checksum (`jsp_fight_hash_native_online`), because that fight never reads it.
+
+Nothing calls it yet: the native-room pairing in `jsp_net_game.cpp` (a later change) installs the hooks, maps the fighters and
+arms it. Until then no hook is installed and the guard stays 0, so each patched line of the lift takes its original instruction.
+On any disc other than the US 1.00 one (title id and every patched word checked) the hooks are never installed.
+`jsp_native_fight_online()` stays 0 until the hooks are installed, so the ghost training's online refusal is unchanged. Not run
+in a game in this form; the pure part has a host test (`installer/tools/native_fight_test.sh`). Community contribution, MIT.
+
 ### Rollback over re-psn (experimental)
 
 Instead of typing an address, the two players can meet in a room on a re-psn server (the same server and online name as the
