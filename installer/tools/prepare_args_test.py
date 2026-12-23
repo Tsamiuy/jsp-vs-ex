@@ -120,8 +120,8 @@ def main(scratch=None):
             r'"--disc=E:\\" --allow-unknown-eboot', "", "--allow-unknown-eboot"]
     check(fix(good) == good, "correctly escaped and unquoted input is left as it is", repr(fix(good)))
     check(fix(fix(naive)) == fixed, "the fix is idempotent (a second pass changes nothing)")
-    # buffer bound: "E:\"" needs 6 bytes after the fix (E : \ \ " and the 0)
-    check(fix(['"E:\\"'], 5) == ["TOO SMALL"] and fix(['"E:\\"'], 6) == ['"E:\\\\"'], "a buffer one byte short is refused, not overrun")
+    # buffer bound: "E:\" needs 7 bytes after the fix (" E : \ \ " and the 0)
+    check(fix(['"E:\\"'], 6) == ["TOO SMALL"] and fix(['"E:\\"'], 7) == ['"E:\\\\"'], "a buffer one byte short is refused, not overrun")
     c = LAUNCHER_C.read_text(encoding="utf-8")
     rp = c[c.index("static int run_prepare"):]
     rp = rp[:rp.index("\n}\n")]
