@@ -1,0 +1,100 @@
+Patch 8107: the pipeline warm-up counts the processors the process may use; a texture unit resolved earlier in a batch is reused (TEXU_CACHE, on by default).
+
+- The pipeline builder count follows the logical processors the process may use, not the PC's: 8 builders on a
+  process held to 4 processors crashed inside a pipeline build or a draw about 2 s into the start in 12 of 43 starts;
+  with 2 builders, 0 of 15.
+- TEXU_CACHE: in render_frame_prepare's texture loop a unit whose 16-word record was already resolved in this batch
+  to a guest texture or an offscreen target takes the stored resource, view format, mapping and target. Never for
+  depth surfaces or cubes; a new table every batch. TEXU_CACHE=0: off.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 19fc8cd..6c0c7d6 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3733,7 +3733,17 @@ static void psow_start(void)
+     ReleaseSRWLockExclusive(&s_psow_lock);
+     if (!s_psow_total) return;
+     SYSTEM_INFO si; GetSystemInfo(&si);
+-    int nt = (int)si.dwNumberOfProcessors / 2; if (nt < 1) nt = 1; if (nt > 8) nt = 8;
++    int np = (int)si.dwNumberOfProcessors;
++#ifdef _WIN32
++    /* 2959: count the logical processors this process may use, not the PC's. A game held to 4 of 32 (a start with an
++     * affinity mask) got 8 builders for its 4 processors, and the graphics driver then crashed inside a pipeline build
++     * or a draw about 2 s into the start in 12 of 43 starts (0xC0000005 or 0xC0000409 in the driver); with 2
++     * builders, 0 of 15. */
++    { DWORD_PTR pm = 0, sm = 0; int n = 0;
++      if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) n++;
++      if (n > 0 && n < np) np = n; }
++#endif
++    int nt = np / 2; if (nt < 1) nt = 1; if (nt > 8) nt = 8;
+     { const char* e = getenv("PSO_WARMUP_THREADS"); if (e && atoi(e) > 0) nt = atoi(e); }
+     s_psow_t0 = perf_now();
+     int started = 0;
+@@ -10657,6 +10667,14 @@ static void render_frame_prepare(RfFrame* f)
+         s_fp_collect = 0;
+         vp_fp_run_jobs();
+     }
++    /* TEXU_CACHE (=0 off): a unit resolved earlier in this batch takes the stored result. */
++    enum { TEXU_N = 4096 };
++    typedef struct { u32 gen, h; u32 rec[16]; ID3D12Resource* res; u32 fmt, map; int rt; u32 st; } TexuEnt;
++    static TexuEnt* s_texu = NULL; static u32 s_texu_g = 0;
++    static int s_texu_on = -1;
++    if (s_texu_on < 0) { const char* e = getenv("TEXU_CACHE"); s_texu_on = (e && *e == '0') ? 0 : 1; }
++    if (++s_texu_g == 0) s_texu_g = 1;
++    const int texu_on = s_texu_on && (s_texu || (s_texu = (TexuEnt*)calloc(TEXU_N, sizeof(TexuEnt))) != NULL);
+     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
+     for (u32 _d = 0; _d < f->n && _d < MAX_DRAWS; _d++) {
+         D3D12DrawRecord* dr = &f->draws[_d];
+@@ -10778,11 +10796,29 @@ static void render_frame_prepare(RfFrame* f)
+                 srv_write(wslot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+                 continue;
+             }
++            TexuEnt* _ue = NULL;   /* TEXU_CACHE: this unit's entry (filled below on a miss) */
++            if (texu_on && dr->tex[_u].set && !dr->tex[_u].cube) {
++                const u32* rw = (const u32*)&dr->tex[_u];
++                const u32 ust = (u32)s_subvp_n ^ (u32)(uintptr_t)s_screen_copy;
++                u32 h = 2166136261u;
++                for (size_t i = 0; i < sizeof dr->tex[_u] / 4u; i++) { h ^= rw[i]; h *= 16777619u; }
++                h ^= ust; h *= 16777619u;
++                TexuEnt* e = &s_texu[(h ^ (h >> 15)) & (TEXU_N - 1u)];
++                if (e->gen == s_texu_g && e->h == h && e->st == ust && !memcmp(e->rec, rw, sizeof dr->tex[_u])) {
++                    dr->tex_rt[_u] = e->rt;
++                    srv_write_ex(wslot, e->res, (DXGI_FORMAT)e->fmt, e->map, 0);
++                    continue;
++                }
++                e->gen = 0;   /* filled only if the unit ends in a cacheable rule below */
++                e->h = h; e->st = ust; memcpy(e->rec, rw, sizeof dr->tex[_u]);
++                _ue = e;
++            }
+             /* A depth surface read as a texture: its colour copy (made in the
+              * RT pre-pass), refreshed from the depth buffer just before this
+              * draw (ds_convert). */
+             if (dr->tex[_u].set) {
+                 const int ds = off_ds_find(dr->tex[_u].raw);
++                if (ds >= 0) _ue = NULL;   /* TEXU_CACHE: depth surfaces are resolved every time */
+                 /* 2048: an A8R8G8B8 view read with TXP and a depth func is compared (vp_shadow_pack); the comparison
+                  * samples the depth surface itself, at full precision, instead of the byte copy. */
+                 if (ds >= 0 && zargb_txp_on() && (dr->tex[_u].fmt & 0x9Fu) == 0x85u &&
+@@ -10878,6 +10914,8 @@ static void render_frame_prepare(RfFrame* f)
+                     dr->tex_rt[_u] = rt;
+                     srv_write(wslot, s_d3d.off_rt[rt].res, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                               D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
++                    if (_ue) { _ue->res = s_d3d.off_rt[rt].res; _ue->fmt = (u32)s_d3d.off_rt[rt].dxgi;   /* TEXU_CACHE */
++                               _ue->map = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; _ue->rt = rt; _ue->gen = s_texu_g; }
+                     continue;
+                 }
+                 u32 _bf = dr->tex[_u].fmt & 0x9F;
+@@ -10923,10 +10961,9 @@ static void render_frame_prepare(RfFrame* f)
+                               else if (sf == DXGI_FORMAT_BC3_UNORM) sf = DXGI_FORMAT_BC3_UNORM_SRGB;
+                               else if (sf == DXGI_FORMAT_R8G8B8A8_UNORM) sf = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                               else if (sf == DXGI_FORMAT_BC7_UNORM) sf = DXGI_FORMAT_BC7_UNORM_SRGB; } }   /* 7995 */
+-                        srv_write_ex(wslot, s_d3d.vp_tex[ts].res, sf,
+-                                  (_bf == 0x81) ? 0x1000
+-                                                : rsx_remap_to_d3d(dr->tex[_u].ctrl1, _bf),
+-                                  _cube);
++                        const UINT _map = (_bf == 0x81) ? 0x1000 : rsx_remap_to_d3d(dr->tex[_u].ctrl1, _bf);
++                        srv_write_ex(wslot, s_d3d.vp_tex[ts].res, sf, _map, _cube);
++                        if (_ue && !_cube) { _ue->res = s_d3d.vp_tex[ts].res; _ue->fmt = (u32)sf; _ue->map = _map; _ue->rt = -1; _ue->gen = s_texu_g; }   /* TEXU_CACHE */
+                         continue;
+                     }
+                 }
