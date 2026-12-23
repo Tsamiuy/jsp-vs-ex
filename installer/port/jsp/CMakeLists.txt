@@ -220,12 +220,14 @@ endif()
 
 add_executable(${PROJECT_NAME}
     main.cpp
+    jsp_cpu_check.c    # the processor check at start: a clear message instead of a silent close on a CPU without AVX2 / FMA
     stubs.cpp
     jsp_jobqueue.cpp   # cellSpursJq Port2 (after the v0.15 stubs.cpp)
     jsp_sysutil.cpp    # cellSearch / cellMusic callbacks (after the v0.15 jstars_sysutil.cpp)
     jsp_hle.cpp        # UCS2toUTF8, NetCtl GetState, BGM status (after the v0.15 stubs.cpp)
     jsp_autopilot.cpp  # test auto-pilot (AUTO_FIGHT / AUTO_MENU), off unless set
     jsp_game.cpp       # the v0.15 jstars_game.cpp: PC text, Exit Game, menus, HUD size, FPS counter, Training
+    feat_ko_window.cpp  # ENHANCEMENT: KOs to win as a window of its own on Free Battle's Stage Select (title "KOs"; KO_WINDOW=0: the small L1 / R1 line); offline only
     jsp_net_probe.cpp  # experimental default-off socket-call discovery
     jsp_online.cpp     # ENHANCEMENT: reads repsn.ini / community.ini at startup, sets the runtime's online environment
     jsp_unlock.cpp     # ENHANCEMENT: unlock-everything cheat, JSP_UNLOCK_ALL=1 (the launcher's Cheats tab)
@@ -330,6 +332,8 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
 endif()
 
+# jsp_cpu_check.c runs before anything else and must run on any x86-64 processor: no AVX / AVX2 / FMA in it
+set_source_files_properties(jsp_cpu_check.c PROPERTIES COMPILE_OPTIONS "-mno-avx;-mno-avx2;-mno-fma")
 set_source_files_properties(jsp_net_probe.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/libs/network")
 set_source_files_properties(jsp_stepper.cpp PROPERTIES
