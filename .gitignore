@@ -169,6 +169,7 @@ __pycache__/
 !/installer/launcher/
 /installer/launcher/*
 !/installer/launcher/launcher.c
+!/installer/launcher/prepare_args.h
 !/installer/tools/
 /installer/tools/*
 !/installer/tools/*.py

@@ -41,6 +41,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include "prepare_args.h"
 
 static int file_exists(const char *path)
 {
@@ -346,16 +347,20 @@ static void say_out(const char *msg)
 
 static int run_prepare(const char *here, const char *args)
 {
-    char py[MAX_PATH * 2], cl[MAX_PATH * 6];
+    char py[MAX_PATH * 2], cl[MAX_PATH * 10], fixed[MAX_PATH * 6];
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     DWORD code = 1;
+    if (!prepare_args_fix(args, fixed, sizeof fixed)) {   /* a quoted drive root "E:\" (prepare_args.h) */
+        say_out("The setup arguments are too long.");
+        return 2;
+    }
     snprintf(py, sizeof py, "%s\\toolchain\\python\\python.exe", here);
     if (GetFileAttributesA(py) == INVALID_FILE_ATTRIBUTES) {
         say_out("The bundled Python is missing from this folder. Install the game again, or unpack the whole zip again keeping its folders.");
         return 2;
     }
-    snprintf(cl, sizeof cl, "\"%s\" -X utf8 \"%s\\firstrun.py\" --prepare --root \"%s\" %s", py, here, here, args);
+    snprintf(cl, sizeof cl, "\"%s\" -X utf8 \"%s\\firstrun.py\" --prepare --root \"%s\" %s", py, here, here, fixed);
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
