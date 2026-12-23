@@ -34,7 +34,7 @@ flowchart LR
   subgraph GameOwn["Game's own online (toolkit)"]
     GAME["lifted Online Battle code"] --> NP["sceNp, sceNpMatching2, sys_net<br/>(patches 6018, 6019, 7905, 7906, 7928)"]
     NP --> NPP["np_psnr.c<br/>pumped from cellSysutilCheckCallback"]
-    NPP --> PSNR1["psnr client (patch 7918: re-psn v0.8.0)"]
+    NPP --> PSNR1["psnr client (patch 7918: open-net v0.18.1, formerly re-psn)"]
   end
   PSNR1 <-->|TCP + UDP| SRV[(re-psn server)]
   subgraph Rollback["Rollback (jsp_net_*)"]
@@ -214,7 +214,7 @@ Every glue file is also listed in [layers.md](layers.md#l3-game-glue-installerpo
   made when the game first starts an NP context; `np_psnr_pump` runs from `cellSysutilCheckCallback`, that is on the game's own
   polling thread. These toolkit facts are inferred from the exported and patched toolkit, not traced in a running game.
 - Patches: 6018 (NP dialogs close at once), 6019 (NP identity log hygiene), 7905 (sys_net call-site probe, default off), 7906
-  (reject Matching2 work after the context ends), 7918 (the psnr client replaced by the re-psn v0.8.0 client, shared with the
+  (reject Matching2 work after the context ends), 7918 (the psnr client replaced by the open-net v0.18.1 (formerly re-psn) client, shared with the
   rollback rendezvous), 7928 (`sys_net_abort_socket` wakes a receive blocked on that socket, and errno is per thread: the game's
   P2P teardown after a lost opponent no longer hangs; from the patch header). Details: [patches.md](patches.md).
 

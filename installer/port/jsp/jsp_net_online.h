@@ -41,7 +41,7 @@ inline int bench_depth(const char* v) { return (v && v[0] >= '1' && v[0] <= '8' 
 // rollback-capable (the defaults below are set and the hooks are installed) with no session yet, and it may run next to the game's own online (its rooms are
 // watched by the room-kind observer, jsp_net_room_kind.h). Without JSP_ROLLBACK_LOBBY=1 a start without a role key is refused as before (RoleKeys, BothOn).
 static const char* const kKeyLobby = "JSP_ROLLBACK_LOBBY";
-// The real psnr transport (PsnrClientTransport over the re-psn v0.8.0 client, jsp_net_repsn_client.h) is wired into jsp_net_game.cpp: a re-psn start is allowed.
+// The real psnr transport (PsnrClientTransport over the open-net v0.18.1 (formerly re-psn) client, jsp_net_repsn_client.h) is wired into jsp_net_game.cpp: a re-psn start is allowed.
 static const bool kRepsnWired = true;
 static const char* const kKeyModsOff = "JSP_MODS_ONLINE_OFF";   // set to 1 by jsp_online.cpp when a gameplay mod set turned the game's own online off (ENHANCEMENT, mods)
 static const char* const kKeyRefused = "JSP_NET_REFUSED";   // set to 1 by resolve_env whenever it refused a rollback start (both methods on, or no valid role key)
