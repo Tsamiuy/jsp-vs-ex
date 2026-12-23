@@ -186,15 +186,15 @@ Training, Quick Select and Ghost Training (offline only: each returns in an onli
 | `feat_training_menu.cpp` | The two-window Training pause menu (off unless `REMASTER_MENUS=1`, the "Remastered menus" box; off or `TRAIN_MENU=0`: the game's own pause menu with its Training settings row): categories, rows, the Skill table and Yes / No box over the right window |
 | `feat_training_opts.cpp` | Training options (on by default, `TRAIN_OPTS=0` off): Infinite Support, Infinite Victory Burst, CPU options, position resets, no fighter intros (`TRAIN_NOINTRO`) |
 | `feat_training_swap.cpp` | Quick Select (on by default, `TRAIN_SWAP=0` hidden): new fighters, Supports and stage, and the new fight without Character Select |
-| `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, the Workshop), the match rules |
+| `feat_ghost_training.cpp` | Ghost Training: the Training menu's Ghost category (Start Ghost Match, Record my fights with its consent step, Make my ghost for a first ghost, the Workshop), the match rules |
 | `jsp_ghost.cpp` | The ghost CPU: a ghost built from recordings plays one CPU slot of an offline fight (`JSP_GHOST_PLAY`, `JSP_GHOST_LEVEL`, `JSP_GHOST_SLOT`) |
 | `jsp_ghost_rec.cpp`, `jsp_ghost_rec.h` | The recorder (off unless `JSP_GHOST_RECORD=1`, written by the consent row): every offline fight to `run\ghost_rec\*.csv`; the pure part is host-tested (`ghost_rec_test`) |
 | `jsp_ghost_core.h` | Pure: the `.jghost` file, the situation key and the policy (`ghost_core_test`) |
-| `jsp_ghost_gt.h` | Pure: the offline gate, match rules, ghost list and the consent step (`ghost_gt_test`) |
+| `jsp_ghost_gt.h` | Pure: the offline gate, match rules, ghost list, the consent step and the Make my ghost rules: row, words, tag, file name, how a build ends (`ghost_gt_test`) |
 | `jsp_ghost_build.cpp`, `jsp_ghost_build.h` | The in-game ghost builder, a line-for-line port of `installer/tools/ghost_build.py` (`ghost_build_parity`) |
 | `jsp_ghost_stats.h`, `jsp_ghost_advice.h` | Pure: per-match counters (`ghost_stats.txt`) and the advice from the player's own matches |
 | `jsp_ghost_tune.h`, `jsp_ghost_profile.h`, `jsp_ghost_drill.h` | Pure: the Workshop's controls, the player's edits to a ghost (`.jgtune`) and player-made drills |
-| `jsp_ghost_ui.h`, `jsp_ghost_reclist.h` | Pure: the Workshop's model and the list of recordings it reads |
+| `jsp_ghost_ui.h`, `jsp_ghost_reclist.h` | Pure: the Workshop's model (and the confirm / progress / result cards Make my ghost reuses) and the list of recordings it reads (`ghost_ui_test`) |
 | `jsp_unit_names.h` | The fighters' and Supports' English names for the port's own text |
 
 Mods

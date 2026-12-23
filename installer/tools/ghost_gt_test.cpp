@@ -326,7 +326,8 @@ int main(int argc, char** argv)
         }
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
-        CHECK(record_name_help("").find("JSP_GHOST_NAME_P1") != std::string::npos && record_name_help("ace").find("saved as ace.") != std::string::npos);
+        CHECK(record_name_help("") == "On. Your ghost will be called MyGhost. Left: off." && record_name_help(kDefaultTag) == record_name_help("") && record_name_help("ace").find("saved as ace.") != std::string::npos);
+        CHECK(record_name_help("").find("play_settings") == std::string::npos);   // no step needs a text file
         CHECK(ascii(record_name_help("")) && record_name_help(std::string(80, 'x')).size() < 90);
         Panel pn; CHECK(!pn.match && pn.level == kDefaultLevel && !pn.have_vs);
         std::printf("style tags of the synth ghost: %s (as if from 50 matches: %s)\n", tags_text(t).c_str(), tags_text(t2).c_str());
@@ -484,6 +485,252 @@ int main(int argc, char** argv)
         int bad = 0; for (const std::string& s : all) if (!clean(s)) { bad++; std::printf("  rebuild words: \"%s\"\n", s.c_str()); }
         CHECK(bad == 0);
         std::printf("rebuild: %zu row / card words checked (ASCII, <= 90, no win / loss words)\n", all.size());
+    }
+    // ---- Make my ghost (the first ghost of a player who has none): when the row is there, what it says, the tag and file name, how a build ends
+    {
+        auto clean = [](const std::string& s) {
+            std::string l = s; for (char& c : l) c = char(std::tolower((unsigned char)c));
+            return ascii(s) && s.size() <= kTipMax && l.find(" win") == std::string::npos && l.find("won") == std::string::npos && l.find("loss") == std::string::npos &&
+                   l.find("lost") == std::string::npos && (l.find("record") == std::string::npos || l.find("record my fights") != std::string::npos);
+        };
+        // the tag: JSP_GHOST_NAME_P1 when set, else a fixed neutral name (never read from the PC)
+        CHECK(own_tag("") == "MyGhost" && own_tag("ace") == "ace" && own_tag(std::string(40, 'x')) == std::string(31, 'x') && std::string(kDefaultTag) == "MyGhost");
+        CHECK(jgh::alias_ok(own_tag("")) && jgh::alias_ok(own_tag("a_b-9")));
+        // the row is in the list under Record my fights, only on the practice and after-match pages, never in a ghost match or a drill
+        for (bool m : { false, true }) for (bool d : { false, true }) for (bool r : { false, true }) for (int n = 0; n <= 3; n++) {
+            const std::vector<int> off = rows_cc(m, d, r, n), on = rows_cc(m, d, r, n, true);
+            const bool want = !m && !d;
+            size_t rec = 99, mk = 99, cnt = 0; for (size_t i = 0; i < on.size(); i++) { if (on[i] == G_RECORD) rec = i; if (on[i] == G_MAKE) { mk = i; cnt++; } }
+            CHECK(want ? (cnt == 1 && mk == rec + 1) : cnt == 0);
+            CHECK(on.size() == off.size() + (want ? 1 : 0) && cat_of(G_MAKE, m) == 0);
+            for (int id : off) CHECK(id != G_MAKE);
+        }
+        CHECK(std::string(row_label(G_MAKE)) == "Make my ghost" && ascii(row_help(G_MAKE)) && std::strlen(row_help(G_MAKE)) <= kTipMax);
+        // has_own_ghost: a ghost under the player's tag; a foreign ghost, a house ghost and an empty tag do not count
+        {
+            Entry mine; mine.alias = "MyGhost"; Entry other; other.alias = "Ann"; Entry house; house.alias = "MyGhost"; house.house = true;
+            CHECK(has_own_ghost({ mine }, "MyGhost") && has_own_ghost({ other, mine }, "MyGhost"));
+            CHECK(!has_own_ghost({}, "MyGhost") && !has_own_ghost({ other }, "MyGhost") && !has_own_ghost({ house }, "MyGhost") && !has_own_ghost({ other, house }, "MyGhost"));
+            CHECK(!has_own_ghost({ mine }, "") && !has_own_ghost({ mine }, "Ann"));
+        }
+        // 0, 4 and 5 matches, recording off and on, an empty fighter name
+        auto plan = [](int usable, bool rec, const char* fighter, bool own = false, bool match = false, bool offline = true) {
+            MakeIn in; in.usable = usable; in.recording_on = rec; in.fighter = fighter; in.has_own = own; in.match_on = match; in.offline_1p = offline; in.online = usable / 2;
+            return make_plan(in);
+        };
+        {
+            const MakePlan p0 = plan(0, false, "Goku");
+            CHECK(p0.shown && p0.kind == kInfo && !p0.can_start && p0.label == "Make my ghost" && p0.value == "Goku: 0 of 5");
+            CHECK(p0.help == "Turn on Record my fights, then fight 5 matches as Goku.");
+            const MakePlan p0r = plan(0, true, "Goku");
+            CHECK(p0r.kind == kInfo && p0r.value == "Goku: 0 of 5" && p0r.help == "Record my fights is on. Fight 5 more matches as Goku to make your ghost.");
+            const MakePlan p4 = plan(4, true, "Goku");
+            CHECK(p4.kind == kInfo && !p4.can_start && p4.value == "Goku: 4 of 5" && p4.help == "Record my fights is on. Fight 1 more match as Goku to make your ghost.");
+            const MakePlan p4o = plan(4, false, "Goku");
+            CHECK(p4o.help == "Turn on Record my fights, then fight 1 more match as Goku." && p4o.kind == kInfo);
+            const MakePlan p3 = plan(3, false, "");
+            CHECK(p3.help == "Turn on Record my fights, then fight 2 more matches as this fighter." && p3.value == "3 of 5 matches");
+            const MakePlan p5 = plan(5, true, "Goku");
+            CHECK(p5.kind == kAction && p5.can_start && p5.value == "Goku: 5 matches" && p5.help == "Cross: make your ghost from your 5 matches as Goku. It stays on this PC.");
+            const MakePlan p9 = plan(9, false, "");   // recording is off now but the matches are there: it builds
+            CHECK(p9.kind == kAction && p9.can_start && p9.value == "9 matches" && p9.help.find("as ") == std::string::npos);
+            const MakePlan pn = plan(-3, true, "Goku");
+            CHECK(pn.kind == kInfo && pn.value == "Goku: 0 of 5");
+            for (const MakePlan* p : { &p0, &p0r, &p4, &p4o, &p3, &p5, &p9, &pn }) CHECK(clean(p->help) && clean(p->value) && p->value.size() <= 28 && p->label.size() <= 28);
+            // a long fighter name still fits the help bar
+            CHECK(clean(plan(0, false, "Pegasus Seiya and Friends").help) && clean(plan(7, true, "Pegasus Seiya and Friends").help));
+        }
+        // the row names the fighter that fits; a long name is cut so the value stays short; no name: the plain count
+        CHECK(plan(3, false, "").value == "3 of 5 matches" && plan(7, true, "").value == "7 matches");
+        CHECK(plan(2, true, "Pegasus Seiya").value == "Pegasus Seiya: 2 of 5" && plan(2, true, std::string(40, 'W').c_str()).value.size() <= 28 && plan(12, true, std::string(40, 'W').c_str()).value.size() <= 28);
+        // the player's fighter and the opponent's: the row follows the PLAYER's fighter (Goku, 7) whatever the opponent (Luffy, 8)
+        {
+            Entry gk; gk.alias = "MyGhost"; gk.character = 7; Entry lf; lf.alias = "MyGhost"; lf.character = 8; Entry gh; gh.alias = "Ann"; gh.character = 7; Entry hs; hs.alias = "MyGhost"; hs.character = 7; hs.house = true;
+            CHECK(own_ghost_chars({}, "MyGhost").empty() && own_ghost_chars({ gk }, "").empty() && own_ghost_chars({ gh, hs }, "MyGhost").empty());
+            CHECK(own_ghost_chars({ gk, lf, gk }, "MyGhost") == std::vector<int>({ 7, 8 }));
+            // same fighter on both sides: the usual case; no own ghost yet: the row, counting that fighter
+            std::vector<int> none; MakeIn in; in.fighter = "Goku"; in.usable = 3; in.has_own = fighter_has_own(none, 7);
+            CHECK(make_plan(in).shown && make_plan(in).value == "Goku: 3 of 5" && own_elsewhere_char(none, 7, 7) == -1);
+            // different fighters, 0 / 4 / 5 matches as the PLAYER's fighter: the count is Goku's, not Luffy's
+            for (int n : { 0, 4, 5 }) { MakeIn d; d.fighter = "Goku"; d.usable = n; d.has_own = fighter_has_own(none, 7);
+                const MakePlan p = make_plan(d); CHECK(p.shown && p.can_start == (n >= 5) && p.value == (n >= 5 ? "Goku: 5 matches" : "Goku: " + std::to_string(n) + " of 5")); }
+            // an own ghost of the player's fighter (Goku) but not the opponent's (Luffy): no row; Start's help names Goku
+            const std::vector<int> g7 = own_ghost_chars({ gk }, "MyGhost");
+            MakeIn o; o.fighter = "Goku"; o.usable = 9; o.has_own = fighter_has_own(g7, 7);
+            CHECK(!make_plan(o).shown && own_elsewhere_char(g7, 7, 8) == 7 && own_elsewhere_char(g7, 7, 7) == -1);
+            { LockedIn li; li.own_elsewhere = "Goku"; CHECK(locked_help(li) == "You have a ghost of Goku: put Goku on the other side with Quick Select."); }
+            // the other way round: an own ghost of the opponent's fighter (Luffy) but not of the player's (Goku): the row is there for Goku
+            const std::vector<int> g8 = own_ghost_chars({ lf }, "MyGhost");
+            MakeIn r; r.fighter = "Goku"; r.usable = 5; r.has_own = fighter_has_own(g8, 7);
+            CHECK(make_plan(r).shown && make_plan(r).can_start && own_elsewhere_char(g8, 7, 8) == -1 && own_elsewhere_char(g8, 7, 7) == 8);
+            { LockedIn a; a.list_has_own = true; a.own_in_picker = true; LockedIn b = a; b.own_elsewhere = "Goku";
+              CHECK(locked_help(a) == "Pick your ghost with the Ghost row first." && locked_help(b) == locked_help(a)); }
+            // own ghosts of several fighters: the player's own fighter is the one named, else the first that is not the opponent
+            const std::vector<int> two = { 8, 7, 9 };
+            CHECK(own_elsewhere_char(two, 7, 8) == 7 && own_elsewhere_char(two, 5, 8) == 7 && own_elsewhere_char(two, 5, 7) == 8 && own_elsewhere_char({ 8 }, 5, 8) == -1);
+            { LockedIn li; li.own_elsewhere = "Pegasus Seiya"; CHECK(clean(locked_help(li)) && locked_help(li).size() <= kTipMax); }
+        }
+        // 65 and more ghosts in the folder: "has the player a ghost of this fighter" is decided from every header, so an own ghost in position 70
+        // is found (the picker list stops at 64 files and would not see it)
+        {
+            auto hdr = [](const char* alias, int ch, int flags, int ver = 2, bool badmagic = false) {
+                std::vector<uint8_t> b(160, 0); std::memcpy(b.data(), badmagic ? "NOTAGHST" : "JGHOST\r\n", 8);
+                b[8] = (uint8_t)ver; b[10] = 160; for (int i = 0; i < 4; i++) { b[12 + i] = (uint8_t)(jgh::kGameplayId >> (8 * i)); b[16 + i] = (uint8_t)(jgh::kSchemaId >> (8 * i)); }
+                b[22] = (uint8_t)(ch & 255); b[23] = (uint8_t)(ch >> 8); b[28] = 2; b[29] = (uint8_t)flags; std::memcpy(b.data() + 32, alias, std::strlen(alias)); return b; };
+            const std::vector<uint8_t> g = hdr("MyGhost", 39, 0);
+            const HeaderInfo h = header_info(g.data(), 64);
+            CHECK(h.ok && h.alias == "MyGhost" && h.character == 39 && !h.house && header_info(hdr("MyGhost", 39, 1).data(), 64).house);
+            CHECK(!header_info(g.data(), 63).ok && !header_info(nullptr, 64).ok && !header_info(hdr("MyGhost", 39, 0, 2, true).data(), 64).ok);
+            CHECK(!header_info(hdr("MyGhost", 39, 0, 3).data(), 64).ok && !header_info(hdr("MyGhost", 1000, 0).data(), 64).ok && !header_info(hdr("My/Ghost", 5, 0).data(), 64).ok);
+            CHECK(!header_info(hdr("", 5, 0).data(), 64).ok && !header_info(hdr("MyGhost", 5, 8).data(), 64).ok);
+            std::vector<HeaderInfo> all;
+            for (int i = 0; i < 69; i++) { const std::string a = "Other" + std::to_string(i); all.push_back(header_info(hdr(a.c_str(), 7, 0).data(), 64)); }   // 69 ghosts of other people
+            const std::string myid = std::string(32, 'a'), otherid = std::string(32, 'b');
+            const std::vector<std::string> ids = { myid };
+            CHECK(all.size() == 69 && own_chars_of_headers(all, "MyGhost", ids).empty());
+            HeaderInfo mine = h; mine.id = myid; HeaderInfo dl = h; dl.id = otherid;
+            all.push_back(dl);                                                                                     // a downloaded MyGhost of the same fighter: its id is not noted
+            CHECK(own_chars_of_headers(all, "MyGhost", ids).empty());
+            all.push_back(mine);                                                                                      // the own ghost is file number 70
+            { HeaderInfo hh = header_info(hdr("MyGhost", 8, 1).data(), 64); hh.id = myid; all.push_back(hh); }      // a house ghost of the same alias and id: not the player's
+            all.push_back(header_info(hdr("MyGhost", 9, 0, 2, true).data(), 64));                                 // an unreadable header: not counted
+            const std::vector<int> own = own_chars_of_headers(all, "MyGhost", ids);
+            CHECK(own == std::vector<int>({ 39 }) && fighter_has_own(own, 39) && !fighter_has_own(own, 8) && !fighter_has_own(own, 9));
+            CHECK(own_chars_of_headers(all, "", ids).empty() && own_chars_of_headers(all, "Ann", ids).empty());
+            CHECK(own_chars_of_headers(all, "MyGhost", {}).empty());                                              // no list (a missing or damaged progress file): none counts
+            // so with 70 ghosts the row stays away for that fighter (no _2, _3 copies) and stays for another one
+            MakeIn a; a.usable = 9; a.fighter = "Fighter 39"; a.has_own = fighter_has_own(own, 39); MakeIn b2 = a; b2.has_own = fighter_has_own(own, 40);
+            CHECK(!make_plan(a).shown && make_plan(b2).shown);
+        }
+        // whose is a ghost called MyGhost: its id must be in the local list (ghost_progress.txt); a named player keeps the alias-only rule
+        {
+            const std::string id1(32, '1'), id2(32, '2'), id3(32, '3');
+            const std::vector<std::string> ids = { id1 };
+            CHECK(is_own_ghost("MyGhost", "MyGhost", false, id1, ids));                                           // the player's own
+            CHECK(!is_own_ghost("MyGhost", "MyGhost", false, id2, ids));                                          // a downloaded MyGhost: an id nobody noted
+            CHECK(!is_own_ghost("MyGhost", "MyGhost", false, "", ids) && !is_own_ghost("MyGhost", "MyGhost", false, id1, {}));   // no id read, no list
+            CHECK(!is_own_ghost("MyGhost", "MyGhost", true, id1, ids) && !is_own_ghost("MyGhost", "Ann", false, id1, ids) && !is_own_ghost("", "", false, id1, ids));
+            CHECK(is_own_ghost("ace", "ace", false, id2, ids) && is_own_ghost("ace", "ace", false, "", {}));      // named: alias alone, an old file still counts
+            CHECK(!is_own_ghost("ace", "MyGhost", false, id1, ids) && !is_own_ghost("ace", "ace", true, id1, ids));
+            // a rebuild that changes the id (a format 1 ghost gets a new one): own only once the new id is noted; the old one stays listed
+            Progress p; CHECK(own_ids_of(p).empty() && own_id_add(&p, id1) && own_ids_of(p) == std::vector<std::string>({ id1 }));
+            CHECK(!is_own_ghost("MyGhost", "MyGhost", false, id2, own_ids_of(p)));
+            CHECK(own_id_add(&p, id2) && own_id_add(&p, id2) && own_ids_of(p) == std::vector<std::string>({ id1, id2 }) && is_own_ghost("MyGhost", "MyGhost", false, id2, own_ids_of(p)));
+            // a rebuild that keeps its id (format 2): nothing new is listed
+            CHECK(own_id_add(&p, id1) && own_ids_of(p).size() == 2);
+            // the file is rewritten (a win counted, the setup note, a new ghost) and read again: the list, the rows and the other lines survive
+            p.other.push_back("# setup done"); p.add("Ann", 7, 2, 1);
+            Progress q = Progress::parse(p.text());
+            CHECK(own_ids_of(q) == own_ids_of(p) && q.rows.size() == 1 && q.find("Ann", 7, 2) && !q.other.empty());
+            CHECK(own_id_add(&q, id3)); Progress r = Progress::parse(q.text());
+            CHECK(own_ids_of(r) == std::vector<std::string>({ id1, id2, id3 }) && Progress::parse(r.text()).text() == r.text());
+            bool setup = false; for (const std::string& l : r.other) setup |= l == "# setup done"; CHECK(setup);
+            // a damaged line (short, upper case, not hex, a stray prefix) is not an id, is kept as it was, and does not stop a good one
+            Progress d = Progress::parse("# own ghost zz\r\n# own ghost " + std::string(31, '1') + "\r\n# own ghost " + std::string(32, 'A') + "\r\n# own ghost\r\n# own ghost " + id1 + "x\r\n");
+            CHECK(own_ids_of(d).empty() && d.other.size() == 5);
+            CHECK(own_id_add(&d, id2) && own_ids_of(d) == std::vector<std::string>({ id2 })); { size_t kept = 0; for (const std::string& l : Progress::parse(d.text()).other) if (l.rfind("# own ghost", 0) == 0) kept++; CHECK(kept == 6); }   // all six lines survive a rewrite
+            CHECK(!own_id_add(&d, "nothex") && !own_id_add(&d, std::string(33, 'a')) && !own_id_add(&d, ""));
+            // a missing file: nothing is listed, so a MyGhost is not the player's (it still plays: it is in the list as any ghost)
+            CHECK(own_ids_of(Progress::parse("")).empty() && !is_own_ghost("MyGhost", "MyGhost", false, id1, own_ids_of(Progress::parse(""))));
+            // bounded: the oldest ids go when more than kMaxOwnIds are noted
+            Progress big; for (size_t i = 0; i < kMaxOwnIds + 5; i++) { char b[40]; std::snprintf(b, sizeof b, "%032zx", i + 1); own_id_add(&big, b); }
+            const std::vector<std::string> bi = own_ids_of(big);
+            char first[40], last[40]; std::snprintf(first, sizeof first, "%032zx", (size_t)6); std::snprintf(last, sizeof last, "%032zx", kMaxOwnIds + 5);
+            CHECK(bi.size() == kMaxOwnIds && bi.front() == first && bi.back() == last);   // ids 1..5 were dropped, 6.. kept
+        }
+        // gates: a player with a ghost of their own has no row; a ghost match, Training with 2 Players and an online session lock it with their reasons
+        {
+            const MakePlan own = plan(9, true, "Goku", true);
+            CHECK(!own.shown && !own.can_start && !make_row_shown([] { MakeIn i; i.has_own = true; return i; }()));
+            const MakePlan lk = plan(9, true, "Goku", false, true);
+            CHECK(lk.shown && lk.kind == kLocked && !lk.can_start && lk.value == "After this match" && lk.help.find("between matches") != std::string::npos && clean(lk.help));
+            const MakePlan off = plan(9, true, "Goku", false, false, false);
+            CHECK(off.shown && off.kind == kLocked && !off.can_start && off.help.find("offline") != std::string::npos && clean(off.help));
+            CHECK(plan(9, true, "Goku", false, true, false).kind == kLocked);                         // both: still locked, never startable
+            // a foreign or a house ghost installed does not hide the row: the caller passes has_own false for them
+            Entry foreign; foreign.alias = "Ann"; Entry hs; hs.alias = "MyGhost"; hs.house = true;
+            MakeIn in; in.usable = 6; in.has_own = has_own_ghost({ foreign, hs }, own_tag("")); in.fighter = "Goku";
+            CHECK(make_plan(in).shown && make_plan(in).can_start);
+        }
+        // every locked row says what to do
+        {   // every state a locked row can be in: the line names only what can be done then (the Make row only when it is listed)
+            for (int m = 0; m < 2; m++) for (int bad = 0; bad < 2; bad++) for (int listed = 0; listed < 3; listed++) for (int el = 0; el < 2; el++) for (int ho = 0; ho < 2; ho++) {
+                LockedIn li; li.make_shown = m; li.picked_bad = bad; li.listed = listed; li.own_elsewhere = el ? "Goku" : ""; li.list_has_own = ho;
+                const std::string h = locked_help(li);
+                CHECK(clean(h) && !h.empty());
+                CHECK(!(h.find("Make my ghost") != std::string::npos && !m));                     // never "use Make my ghost" when the row is hidden
+                CHECK(!(h.find("below") != std::string::npos));                                    // no position words
+                CHECK(!(h.find("Pick another") != std::string::npos && listed <= 1));              // no other ghost to pick
+            }
+            LockedIn none; CHECK(locked_help(none).find("Add a .jghost") != std::string::npos);    // row hidden, nothing else: the file
+            LockedIn mk; mk.make_shown = true; mk.usable = 9; CHECK(locked_help(mk).find("Make my ghost row") != std::string::npos);
+            LockedIn bd; bd.picked_bad = true; bd.listed = 1; bd.make_shown = true; bd.usable = 9; CHECK(locked_help(bd).find("cannot be read") != std::string::npos && locked_help(bd).find("Make my ghost") != std::string::npos);
+            {   // round 4: under 5 matches the help counts, it does not name the action; the Ghost row only when the ghost is in the picker
+                LockedIn c; c.make_shown = true; c.usable = 3; c.fighter = "Goku"; c.recording_on = true;
+                CHECK(locked_help(c).find("2 more") != std::string::npos && locked_help(c).find("Make my ghost row") == std::string::npos && clean(locked_help(c)));
+                c.recording_on = false; CHECK(locked_help(c).find("Record my fights") != std::string::npos && locked_help(c).find("2 more") != std::string::npos);
+                c.usable = 5; CHECK(locked_help(c).find("Make my ghost row") != std::string::npos);
+                LockedIn g; g.list_has_own = true; CHECK(locked_help(g).find("Ghost row") == std::string::npos && locked_help(g).find("64") != std::string::npos && clean(locked_help(g)));
+                g.own_in_picker = true; CHECK(locked_help(g).find("Ghost row") != std::string::npos);
+                LockedIn bd2; bd2.picked_bad = true; bd2.listed = 1; bd2.make_shown = true; bd2.usable = 2; CHECK(locked_help(bd2).find("Make my ghost") == std::string::npos);
+            }
+            {   // an own ghost not read yet is never "none"; a damaged body is not a ghost to own; the 2P/online gate answers from the cache
+                std::vector<int> o39 = { 39 }, none;
+                CHECK(make_has_own_rule(false, true, true, false, none, 7));                       // unreadable fighter: hidden
+                CHECK(make_has_own_rule(true, true, false, false, none, 7));                       // gate open, nothing read yet: not "none"
+                CHECK(make_has_own_rule(true, true, true, true, none, 7));                         // read only in part: not "none"
+                CHECK(!make_has_own_rule(true, true, true, false, none, 7));                       // all read, none: the row may show
+                CHECK(make_has_own_rule(true, true, true, true, o39, 39));                         // found already: own, even if more is unread
+                CHECK(make_has_own_rule(true, false, true, false, o39, 39));                       // 2 Players / online: the cached own ghost hides the locked row
+                CHECK(!make_has_own_rule(true, false, false, false, none, 39) && !make_has_own_rule(true, false, true, true, none, 7));   // nothing known there: unchanged
+                std::vector<HeaderInfo> hs; HeaderInfo h; h.ok = true; h.alias = "MyGhost"; h.character = 39; h.id = std::string(32, 'a'); hs.push_back(h);
+                const std::vector<std::string> ids = { std::string(32, 'a') };
+                CHECK(own_scan_pending(hs) == false && fighter_has_own(own_chars_of_headers(hs, "MyGhost", ids), 39));
+                hs[0].body_ok = false; CHECK(!fighter_has_own(own_chars_of_headers(hs, "MyGhost", ids), 39));   // a damaged body does not count
+                hs[0].body_ok = true; hs[0].unread = true; CHECK(own_scan_pending(hs) && !fighter_has_own(own_chars_of_headers(hs, "MyGhost", ids), 39));
+                CHECK(join_notes("", "") == "" && join_notes("a", "") == "a" && join_notes("", "b") == "b" && join_notes("a", "b") == "a\nb");
+            }
+            CHECK(no_ghost_row_help(true).find("Make my ghost") != std::string::npos && no_ghost_row_help(false).find("Make my ghost") == std::string::npos);
+            CHECK(clean(no_ghost_row_help(true)) && clean(no_ghost_row_help(false)));
+        }
+        CHECK(clean(unusable_help(true)) && clean(unusable_help(false)));
+        CHECK(std::string(unusable_help(true)).find("Leave it") != std::string::npos && std::string(unusable_help(false)).find("switch Training back to 1 Player") != std::string::npos);
+        // the file name: <tag>_<fighter id>.jghost, never a name that is taken
+        {
+            std::vector<std::string> taken;
+            auto ex = [&](const std::string& f) { for (const std::string& t : taken) if (t == f) return true; return false; };
+            CHECK(make_file_name("MyGhost", 39, ex) == "MyGhost_39.jghost" && is_ghost_name(make_file_name("MyGhost", 39, ex)));
+            taken.push_back("MyGhost_39.jghost");
+            CHECK(make_file_name("MyGhost", 39, ex) == "MyGhost_39_2.jghost");
+            taken.push_back("MyGhost_39_2.jghost");
+            CHECK(make_file_name("MyGhost", 39, ex) == "MyGhost_39_3.jghost" && make_file_name("MyGhost", 7, ex) == "MyGhost_7.jghost");
+            CHECK(make_file_name("a b/c\\d:e", 5, ex) == "a_b_c_d_e_5.jghost" && make_file_name("", 5, ex) == "MyGhost_5.jghost" && make_file_name("x", -4, ex) == "x_0.jghost");
+            CHECK(make_file_name(std::string(60, 'z'), 1, ex) == std::string(31, 'z') + "_1.jghost");
+            CHECK(make_file_name("MyGhost", 1, [](const std::string&) { return true; }).empty());   // everything taken: no name, so no build and no overwrite
+            int asked = 0; make_file_name("MyGhost", 1, [&](const std::string&) { asked++; return true; }); CHECK(asked == 99);
+        }
+        // how a build ends: only a built, placed and readable ghost is kept; a cancel wins; a temp file is never the result
+        {
+            const MakeEnd ok = make_end(true, false, "", true, kReadOk);
+            CHECK(ok.keep && !ok.cancelled && ok.why.empty());
+            const MakeEnd c1 = make_end(true, true, "", true, kReadOk), c2 = make_end(false, true, "cancelled", false, kReadOk);
+            CHECK(!c1.keep && c1.cancelled && !c2.keep && c2.cancelled);                       // a cancel after the build finished keeps nothing
+            const MakeEnd f1 = make_end(false, false, "the builder found nothing to learn from", false, kReadOk);
+            CHECK(!f1.keep && !f1.cancelled && f1.why == "the builder found nothing to learn from");
+            const MakeEnd f2 = make_end(false, false, "", false, kReadOk);
+            CHECK(!f2.keep && f2.why == "the builder stopped");
+            const MakeEnd f3 = make_end(true, false, "", false, kReadOk), f4 = make_end(true, false, "", true, kReadRefused);
+            CHECK(!f3.keep && f3.why.find("saved") != std::string::npos && !f4.keep && f4.why.find("read") != std::string::npos);
+            // a file that cannot be opened for the check is KEPT (only one whose own bytes were read and refused is deleted), with a note
+            const MakeEnd f5 = make_end(true, false, "", true, kReadNoOpen);
+            CHECK(f5.keep && !f5.note.empty() && clean(f5.note) && make_end(true, false, "", true, kReadOk).note.empty() && !f4.keep);
+            for (const MakeEnd* e : { &f1, &f2, &f3, &f4 }) CHECK(clean(make_fail_words(e->why)) && make_fail_words(e->why).find("Not made: ") == 0);
+            CHECK(make_fail_words("") == "Your ghost could not be made." && make_fail_words(std::string(300, 'x')).size() <= kTipMax);
+        }
+        CHECK(make_need_words(5, "Goku", true) == "You have enough matches. Try Make my ghost again." && make_need_words(40, "", false) == make_need_words(5, "", true));
+        // the words of a short run: a count that grows reaches the row's action at exactly 5
+        { bool started_at_5 = true; for (int n = 0; n <= 12; n++) started_at_5 &= plan(n, true, "Goku").can_start == (n >= kRebuildMin); CHECK(started_at_5); }
+        std::printf("make my ghost: rows, words, tag, file names and the ways a build ends checked\n");
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

@@ -100,6 +100,7 @@ extern "C" __attribute__((weak)) void jsp_ghost_menu_change(int row, int dir);
 // an action jsp_ghost_menu_go() may name one of the game's own pause rows to do (4 Re-select: a ghost match starts from Character Select);
 // the help line is asked live (it can say the situation or the consent text); jsp_ghost_menu_closed() when the windows go.
 extern "C" __attribute__((weak)) int jsp_ghost_menu_gen(void);
+extern "C" __attribute__((weak)) int jsp_ghost_menu_remap(int old_row);   /* feat_ghost_training.cpp: where a Ghost row went when the model was built again, -1 gone */
 extern "C" __attribute__((weak)) int jsp_ghost_menu_match(void);        // 1: this fight is a ghost match (a standard match)
 extern "C" __attribute__((weak)) int jsp_ghost_menu_cats(void);         // categories of the ghost rows (0 or 1: one "Ghost")
 extern "C" __attribute__((weak)) const char* jsp_ghost_menu_cat_name(int cat);
@@ -251,6 +252,7 @@ using jptskin::V_RESET_SAVED; using jptskin::V_GHOST0;
 
 /* the categories and rows (jsp_train_skin.h build_model: the same rows as before the re-skin); built once, after the art is there (the
  * game's own row names come from it). Only called while tm_set() is non-null. */
+int g_cat = 0, g_focus = 0, g_row = 0, g_scroll = 0;   /* the cursor: category, 0 the list / 1 the rows, row, scroll (read by cats(), which keeps it on its row) */
 const std::vector<Cat>& cats()
 {
     static std::vector<Cat>& c = *new std::vector<Cat>;   /* never destroyed: the pad thread may still read it while exit() runs */
@@ -259,6 +261,12 @@ const std::vector<Cat>& cats()
     const int gen = (jsp_ghost_menu_gen ? jsp_ghost_menu_gen() : -1) ^ (tswap_rows && tswap_on && tswap_on() ? (tswap_rows() >> 16) << 12 : 0);   /* GT0: built again when the ghost side changes; and when this fight's fields do */
     if (built == gen && !c.empty()) return c;
     built = gen;
+    /* the cursor is on a row, not on a place: when the model is built again a row may have come or gone (Make my ghost, a ghost match), and the
+     * same place would be another row, one that a Cross press could start. Note the row under the cursor, find it again below. */
+    int old_kind = -1, old_id = -1;
+    if (g_focus == 1 && !c.empty() && g_cat >= 0 && g_cat < (int)c.size() && g_row >= 0 && g_row < (int)c[(size_t)g_cat].opts.size()) {
+        const Opt& oo = c[(size_t)g_cat].opts[(size_t)g_row]; old_kind = oo.kind; old_id = oo.id;
+    }
     c = [] {
         jptskin::Flags f;
         f.opts = train_opt_on() != 0;   /* TRAIN_OPTS=0: the rows that feat_training_opts.cpp does are not shown (they would do nothing) */
@@ -277,6 +285,15 @@ const std::vector<Cat>& cats()
         if (f.quick) { const int r = tswap_rows(); f.quick_rows = unsigned(r) & 0x3Fu; f.quick_p2 = (r & 0x100) != 0; }
         f.merge_game = envi("TRAIN_MENU_MERGE", 1) != 0;   /* the game's own rows as one category with its rows in the right window */
         return jptskin::build_model(f, tm_set()); }();
+    if (old_kind == K_GHOST) {   /* the Ghost page only: the other pages' rows are as they were */
+        int id = old_id;
+        { const int ni = jsp_ghost_menu_remap ? jsp_ghost_menu_remap(old_id - V_GHOST0) : -1; id = ni >= 0 ? V_GHOST0 + ni : -1; }
+        bool found = false;
+        for (size_t ci = 0; ci < c.size() && !found && id >= 0; ci++)
+            for (size_t ri = 0; ri < c[ci].opts.size(); ri++)
+                if (c[ci].opts[ri].kind == old_kind && c[ci].opts[ri].id == id) { g_cat = (int)ci; g_row = (int)ri; found = true; break; }
+        if (!found) { g_focus = 0; g_row = 0; g_scroll = 0; if (g_cat >= (int)c.size()) g_cat = 0; }   /* the row is gone: back to the category list, never onto another row */
+    }
     return c;
 }
 
@@ -314,7 +331,6 @@ void change(const Opt& o, int dir)
 volatile bool g_shown = false;   /* our windows are up */
 volatile bool g_cover = false;   /* the game's pause panel is not drawn (the render thread reads it in train_menu_hide): while our windows are
                                   * up and while the hidden selector is walked to a row */
-int g_cat = 0, g_focus = 0, g_row = 0, g_scroll = 0;
 uint16_t g_prev = 0xFFFF;
 int g_hold_dir = 0, g_hold = 0;
 /* a row of the game's own pause menu being done: walk to it, press Cross, then wait for the game to act */

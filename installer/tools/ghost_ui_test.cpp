@@ -64,6 +64,14 @@ struct FakeRb : Fake {
     int rebuild(jgb::Progress** p) override { starts++; if (code != jgw::kRbStarted) { *p = nullptr; return code; } *p = &pr; return jgw::kRbStarted; }
     bool rebuild_done(Rebuilt* o) override { if (!done) return false; *o = out; done = false; return true; }
 };
+// Make my ghost: the glue's side for a player with no ghost of their own (the need, the first build's Progress, the finished result)
+struct FakeMk : Fake {
+    MakeNeed need; int starts = 0, code = jgw::kRbStarted, needs = 0; jgb::Progress pr; bool done = false; Rebuilt out;
+    FakeMk() { own = false; setup = true; }
+    MakeNeed make_need() override { needs++; return need; }
+    int make_ghost(jgb::Progress** p) override { starts++; if (code != jgw::kRbStarted) { *p = nullptr; return code; } *p = &pr; return jgw::kRbStarted; }
+    bool rebuild_done(Rebuilt* o) override { if (!done) return false; *o = out; done = false; return true; }
+};
 static jgp::RecInfo rec(int ch, bool online = false, bool opp = false, const char* tag = "", int secs = 120, int local = 0)
 {
     jgp::RecInfo r; r.file = "x.csv"; r.local = local; r.chars[local] = ch; r.ctl[local] = 0; r.chars[local ^ 2] = 3; r.online = online; r.opp_side = opp; r.tag = tag; r.secs = secs;
@@ -604,6 +612,104 @@ int main(int argc, char** argv)
                                 std::printf("  rebuild: the synth ghost against itself changed %.0f%%\n", 100 * ghost_change(s, s)); } }
         }
         std::printf("  rebuild: own-side rules, row, confirm, progress, cancel, result and refusals checked\n");
+    }
+    // Make my ghost: the first ghost of a player who has none (Ghost page row, Model::make_ask): what is missing is said in a toast; at 5 matches
+    // the rebuild's own confirm, progress and result cards open with first-ghost words, even with the Workshop shut; a failure or a cancel says
+    // that nothing was saved; the old-ghost words of a rebuild never show
+    {
+        auto clean = [](const std::string& s) { std::string l = s; for (char& c : l) c = char(std::tolower((unsigned char)c));
+            return ascii(s) && l.find(" win") == std::string::npos && l.find("won") == std::string::npos && l.find("loss") == std::string::npos && l.find("lost") == std::string::npos; };
+        auto card_ok = [&](const Model& m) { const Model::Card& c = m.card(); bool ok = !c.title.empty() && clean(c.title) && !c.lines.empty();
+                                             for (const std::string& l : c.lines) ok = ok && clean(l) && l.size() <= 120; return ok; };
+        auto no_old = [](const Model& m) { for (const std::string& l : m.card().lines) if (l.find("old ghost") != std::string::npos || l.find("backup") != std::string::npos) return false; return true; };
+        // a Host without it, and a player who has a ghost of their own: nothing happens
+        { Fake f; Model m(&f); m.make_ask(); CHECK(m.screen() == kScrRows && !m.active() && m.toast_text().empty()); }
+        { FakeMk f; f.need.state = 0; Model m(&f); m.make_ask(); CHECK(m.screen() == kScrRows && !m.active() && f.starts == 0); }
+        // a ghost match: locked, with the reason
+        { FakeMk f; f.need.state = 2; f.need.usable = 9; Model m(&f); m.make_ask();
+          CHECK(!m.active() && m.toast_text().find("between matches") != std::string::npos && f.starts == 0); }
+        // 0, 3 and 4 matches: a toast with what to do, no card, nothing started; recording off says to turn it on
+        for (int n : { 0, 3, 4 }) for (bool rec : { false, true }) {
+            FakeMk f; f.need.state = 1; f.need.usable = n; f.need.recording_on = rec; f.need.fighter = "Goku"; Model m(&f); m.make_ask();
+            CHECK(!m.active() && m.screen() == kScrRows && m.rebuild_ui() == Model::kRbNone && f.starts == 0);
+            CHECK(m.toast_text() == jgt::make_need_words(n, "Goku", rec) && clean(m.toast_text()));
+            CHECK(rec ? m.toast_text().find("Turn on Record my fights") == std::string::npos : m.toast_text().find("Turn on Record my fights") == 0);
+        }
+        // 5 matches: confirm, a no, a yes, progress, the result
+        {
+            FakeMk f; f.need.state = 1; f.need.usable = 6; f.need.online = 2; f.need.recording_on = true; f.need.fighter = "Goku";
+            Model m(&f); CHECK(!m.is_open());
+            m.make_ask();
+            CHECK(m.active() && !m.is_open() && m.screen() == kScrWhy && m.card().kind == 2 && m.card().title == "Make your ghost?" && m.card().act1 == "Make" && card_ok(m) && f.starts == 0);
+            CHECK(m.card().lines[0] == "It learns from your 6 matches as Goku, 2 of them online." && no_old(m));
+            { const std::vector<Model::GuideKey> g = m.guide(); CHECK(g.size() == 2 && g[0].word == "Make" && g[1].word == "Cancel"); }
+            m.press(kCircle); CHECK(!m.active() && m.screen() == kScrRows && f.starts == 0);                  // anything but Cross is a no
+            m.make_ask(); m.press(kSquare); CHECK(!m.active() && f.starts == 0);
+            m.make_ask(); m.press(kCross);
+            CHECK(f.starts == 1 && m.rebuilding() && m.active() && !m.is_open() && m.screen() == kScrProgress && m.card().kind == 3 && m.card().title == "Making your ghost" && card_ok(m));
+            CHECK(m.card().lines[0] == "Reading your matches" && no_old(m) && m.card().lines[1] == "Nothing is saved until this is done. Circle: cancel.");
+            f.pr.total = 6; f.pr.done = 3; m.poll();
+            CHECK(m.card().lines[0] == "Reading 3 of 6 matches" && std::fabs(m.rebuild_fill() - 0.3) < 1e-9);
+            for (Key k : { kCross, kSquare, kTriangle, kStart, kUp, kDown, kL1, kR1, kLeft, kRight, kSelect }) m.press(k);
+            m.close(); CHECK(m.screen() == kScrProgress && m.active() && !f.pr.cancel.load());                  // only Circle leaves it
+            f.pr.step = 3; f.out = Host::Rebuilt(); f.out.first = true; f.out.ok = true; f.out.matches = 6; f.out.online = 2; f.out.coverage = 0.9; f.out.cpu_fill = 0.1; f.done = true; m.poll();
+            CHECK(m.screen() == kScrWhy && m.card().kind == 4 && m.card().title == "Your ghost is made" && card_ok(m) && no_old(m) && !m.rebuilding());
+            CHECK(m.card().lines[0] == "Learned from 6 of your matches, 2 of them online." && m.card().lines.back().find("Start Ghost Match") != std::string::npos);
+            { const std::vector<Model::GuideKey> g = m.guide(); CHECK(g.size() == 2 && g[0].word == "OK"); }
+            m.press(kCross); CHECK(!m.active() && m.screen() == kScrRows && m.rebuild_ui() == Model::kRbNone);
+            // the opponent is another fighter: the result card says how to fight the new ghost (and nothing else changes in it)
+            f.need.state = 1; f.need.usable = 5; m.make_ask(); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.first = true; f.out.ok = true; f.out.matches = 5; f.out.other_side = "Goku"; f.done = true; m.poll();
+            CHECK(m.card().title == "Your ghost is made" && card_ok(m) && no_old(m) && m.card().lines.back() == "To fight it: put Goku on the other side with Quick Select, then Start Ghost Match.");
+            m.press(kCross);
+            // a note about the saved file (it could not be opened to check, or the list is full) comes before the next step
+            f.need.state = 1; m.make_ask(); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.first = true; f.out.ok = true; f.out.matches = 5; f.out.note = "It is saved, but the list shows only 64 ghost files: move some out of the ghosts folder."; f.done = true; m.poll();
+            { const std::vector<std::string>& L = m.card().lines; CHECK(L.size() >= 2 && L[L.size() - 2] == f.out.note && card_ok(m)); }
+            // two notes joined: one line each, both kept
+            m.press(kCross); f.need.state = 1; m.make_ask(); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.first = true; f.out.ok = true; f.out.matches = 5; f.out.note = "First note." "\n" "Second note."; f.done = true; m.poll();
+            { const std::vector<std::string>& L = m.card().lines; CHECK(L.size() >= 3 && L[L.size() - 3] == "First note." && L[L.size() - 2] == "Second note." && card_ok(m)); }
+            m.press(kCross);
+            // the same fighter on both sides: Start Ghost Match is enough
+            f.need.state = 1; m.make_ask(); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.first = true; f.out.ok = true; f.out.matches = 5; f.done = true; m.poll();
+            CHECK(m.card().lines.back().find("Quick Select") == std::string::npos && m.card().lines.back().find("Start Ghost Match") != std::string::npos);
+            m.press(kCross); CHECK(!m.active());
+            // the next Cross on the row starts a rebuild's words again only through rebuild_ask: make_ is gone
+            f.need.state = 0; m.make_ask(); CHECK(!m.active());
+        }
+        // a cancel: Circle, "Stopping...", nothing saved, the card says so
+        {
+            FakeMk f; f.need.state = 1; f.need.usable = 5; Model m(&f); m.make_ask(); m.press(kCross);
+            CHECK(m.rebuilding()); m.press(kCircle);
+            CHECK(f.pr.cancel.load() && m.card().lines[0] == "Stopping..." && m.card().lines[1] == "Nothing is saved.");
+            f.out = Host::Rebuilt(); f.out.first = true; f.out.cancelled = true; f.done = true; m.poll();
+            CHECK(m.card().title == "Making stopped" && m.card().lines.size() == 1 && m.card().lines[0] == "Nothing was saved." && card_ok(m) && !m.rebuilding());
+            m.press(kCircle); CHECK(!m.active());
+        }
+        // a failure: the builder's reason in plain words, nothing saved; a result without the first flag after a make still reads as one
+        {
+            FakeMk f; f.need.state = 1; f.need.usable = 5; Model m(&f); m.make_ask(); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.why = "no recordings of this character"; f.done = true; m.poll();
+            CHECK(m.card().title == "Ghost not made" && m.card().lines[0] == "Not made: no recordings of this character." && m.card().lines[1] == "Nothing was saved." && card_ok(m) && no_old(m));
+            m.press(kCross); CHECK(!m.active());
+            f.out = Host::Rebuilt(); f.out.why = "the new ghost file could not be saved"; f.done = true;
+            m.make_ask(); m.press(kCross); m.poll();
+            CHECK(m.card().title == "Ghost not made" && m.card().lines[0].find("could not be saved") != std::string::npos);
+        }
+        // the glue refuses at the start (a build already running, the pause closed, too few after all, no builder): a toast, no progress card
+        for (int code : { jgw::kRbBusy, jgw::kRbNotNow, jgw::kRbTooFew, jgw::kRbFailed }) {
+            FakeMk f; f.need.state = 1; f.need.usable = 5; f.code = code; Model m(&f); m.make_ask(); m.press(kCross);
+            CHECK(f.starts == 1 && !m.rebuilding() && !m.active() && m.rebuild_ui() == Model::kRbNone && !m.toast_text().empty() && clean(m.toast_text()) && m.toast_text().find("rebuild") == std::string::npos);
+        }
+        // the rebuild of an existing ghost is unchanged by all this: its own words, its own Host call
+        {
+            FakeRb f; for (int i = 0; i < 6; i++) f.recs.push_back(rec(7)); Model m(&f); m.open(); go_row(m, find_row(m, R_REBUILD)); m.press(kCross);
+            CHECK(m.card().title == "Rebuild your ghost?" && m.card().act1 == "Rebuild"); m.press(kCross);
+            CHECK(f.starts == 1 && m.card().title == "Rebuilding your ghost");
+        }
+        std::printf("  make my ghost: need words, confirm, progress, cancel, result, failure and refusals checked\n");
     }
     // the Preview on the practice (house) ghost with no live situation (in-game walkthrough, test17): the showcase spots from its own tables
     // fill the bars, a slider moves them, and "No preview yet" stays only for a ghost with no usable tables

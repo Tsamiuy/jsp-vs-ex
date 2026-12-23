@@ -33,7 +33,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <chrono>
 #include <map>
+#include <set>
 #include <vector>
 #include "jsp_ghost_gt.h"
 #include "jsp_ghost_rec.h"
@@ -56,6 +58,12 @@
  * its name, the list and the profile are read again (the .jgtune edits are kept, also when the id changed), and the driver is re-armed
  * here on the pad-read thread (it plays from the next fight). A cancel, a failure or the pause closing keeps the old ghost. Nothing is
  * uploaded.
+ * MAKE MY GHOST (ENHANCEMENT): a player with no ghost of their own for the fighter they are using (Player 1's, not the opponent's) has a "Make my ghost" row under Record my fights. Under
+ * jgt::kRebuildMin of the player's own recorded matches as this fighter it is a read-only "3 of 5 matches" line whose help says what to do
+ * (turn on Record my fights, fight N more); from 5, Cross opens the rebuild's confirm / progress / result cards (Model::make_ask) and the same
+ * jgb::Job builds <ghosts folder>\<tag>_<fighter id>.jghost under the player's tag (JSP_GHOST_NAME_P1, else the fixed jgt::kDefaultTag): built
+ * to <name>.jghost.new, put in place without replacing a file, read back and picked; every failed or cancelled end removes the temp file.
+ * Nothing new is written to play_settings.txt. The decision rules are pure (jsp_ghost_gt.h make_plan / make_end / make_file_name).
  * The other lanes' headers: while they are not all merged the block compiles out (the gt0 rows stay as they were); JSP_GHOST_CC_REQUIRED=1
  * (the integration build: lane 4's merge sets it as the default below) turns a missing header into a hard #error, so a release can never
  * quietly ship without the feature. */
@@ -376,7 +384,8 @@ std::vector<Item> scan(int ch)
             if (hc >= 0 && hc != ch) continue;
             it.e.path = path; it.e.alias = name.substr(0, name.size() - 7); it.e.character = hc;
             it.why = (why.rfind("built for gameplay", 0) == 0 || why == "key schema" || why.rfind("format version", 0) == 0) ? "Needs update" : "Can't read file";
-            say("ghost %s refused: %s", name.c_str(), why.c_str());   // review: file names only in logs (support bundles)
+            { static std::set<std::string> told;   // once per file and run (the list is read again at every pause)
+              if (told.insert(name).second) say("ghost %s refused: %s", name.c_str(), why.c_str()); }   // review: file names only in logs (support bundles)
             bad.push_back(it);
         } while (FindNextFileA(h, &fd));
         FindClose(h);
@@ -453,19 +462,20 @@ void read_progress()
     if (FILE* f = std::fopen(progress_path().c_str(), "rb")) { char b[4096]; size_t n; while ((n = std::fread(b, 1, sizeof b, f)) > 0 && t.size() < 262144) t.append(b, n); std::fclose(f); }
     g_prog = jgt::Progress::parse(t);
 }
-void save_progress()
+bool save_progress()   // false: not saved (the in-memory list stays)
 {
     const std::string p = progress_path(), tmp = p + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (!f) { say("ghost record not saved: %s cannot be written", "ghost_progress.txt.tmp"); return; }
+    if (!f) { say("ghost record not saved: %s cannot be written", "ghost_progress.txt.tmp"); return false; }
     const std::string t = g_prog.text();
     bool ok = std::fwrite(t.data(), 1, t.size(), f) == t.size();
     if (std::fclose(f) != 0) ok = false;   // review: a failed close (disk full) is a failed save
 #ifdef _WIN32
-    if (!ok || !MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); }
+    if (!ok || !MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); return false; }
 #else
-    if (!ok || std::rename(tmp.c_str(), p.c_str())) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); }
+    if (!ok || std::rename(tmp.c_str(), p.c_str())) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); return false; }
 #endif
+    return true;
 }
 std::string rec_dir()
 {
@@ -515,6 +525,9 @@ void ensure_list()
     g_gen++;
 }
 const Item* picked() { return g_pick >= 0 && g_pick < (int)g_list.size() ? &g_list[(size_t)g_pick] : nullptr; }
+#if JSP_GT_CC
+bool picked_ok() { ensure_list(); return picked() && picked()->ok; }   // a ghost the driver can play is picked
+#endif
 std::string house_for(const Item& it)
 {
     if (it.e.house) return "";
@@ -585,8 +598,10 @@ void save_record(bool on)
 
 #if JSP_GT_CC
 int cc_nadv();   // the Advice lines there are (below)
-// CREATIVE CONTROL: the same rows plus Style and My Ghost... under Level, and Advice 1-3 in the after-match panel (lane 5's rows_cc)
-std::vector<int> rows_now() { return jgt::rows_cc(g_flow.live(), g_flow.drill(), have_panel(), cc_nadv()); }
+bool make_has_own();   // the player has a ghost of their own for this fighter (Make my ghost, below)
+// CREATIVE CONTROL: the same rows plus Style and My Ghost... under Level, and Advice 1-3 in the after-match panel (lane 5's rows_cc);
+// Make my ghost under Record my fights until the player has a ghost of their own for this fighter
+std::vector<int> rows_now() { return jgt::rows_cc(g_flow.live(), g_flow.drill(), have_panel(), cc_nadv(), !make_has_own()); }
 #else
 std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel()); }
 #endif
@@ -784,14 +799,29 @@ void cc_profile_changed()
 void cc_new_round() { if (g_tune_pending) push_tune("the match restarted"); }
 
 // ---- the advice (lane 1): the player's own counted matches, the player's own ghost when this is it ----
-std::string tag_of_player() { char nm[64] = {}; jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm); return nm[0] ? jgr::clean_name(nm) : std::string(); }
+// ENHANCEMENT (Make my ghost): the tag the player's ghost goes under. JSP_GHOST_NAME_P1 when it is set (the recorder's own cleaning), else the fixed
+// jgt::kDefaultTag, so a player who never named themselves has a ghost that is theirs: nothing is read from the PC, no OS user name.
+std::string tag_of_player() { char nm[64] = {}; jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm); return jgt::own_tag(nm[0] ? jgr::clean_name(nm) : std::string()); }
+// The id of a ghost the player made is noted in ghost_progress.txt ("# own ghost <id>", jgt::own_id_add): with the default tag the alias alone
+// does not say whose a ghost is. A player who set a name: alias alone, as before.
+bool own_id_listed(const std::string& id) { read_progress(); return jgt::is_own_ghost(jgt::kDefaultTag, jgt::kDefaultTag, false, id, jgt::own_ids_of(g_prog)); }
+// true: the id is listed and saved (or was listed already); false: it is listed for this run only, or refused
+bool note_own_id(const std::string& id)
+{
+    read_progress();
+    if (!jgt::own_id_ok(id) || !jgt::own_id_add(&g_prog, id)) { say("Make my ghost: the ghost id could not be noted"); return false; }
+    return save_progress();
+}
 bool own_now()
 {
     ensure_list();
     const Item* it = picked();
     if (!it || !it->ok || it->e.house) return false;
     const std::string tag = tag_of_player();
-    return !tag.empty() && it->e.alias == tag;
+    if (tag.empty() || it->e.alias != tag) return false;
+    if (tag != jgt::kDefaultTag) return true;
+    ensure_profile();   // g_prof_id: the picked ghost's id (its idnt id, else its body SHA)
+    return g_pghost_ok && g_prof_path == it->e.path && own_id_listed(g_prof_id);
 }
 const jga::Result& advice_now()
 {
@@ -953,6 +983,8 @@ struct HostImpl final : jgw::Host {
     std::vector<jgp::RecInfo> recordings() override;
     int can_rebuild() override;
     bool rebuild_done(Rebuilt* out) override;
+    MakeNeed make_need() override;                                                         // Make my ghost (below)
+    int make_ghost(jgb::Progress** pr) override;
 };
 HostImpl g_host;
 jgw::Model& model() { static jgw::Model m(&g_host); return m; }
@@ -977,6 +1009,8 @@ jgp::Profile g_rb_prof; std::string g_rb_prof_id;   // the player's edits and th
 uint32_t g_rb_online = 0;               // the online (_net) matches handed to the builder
 std::string g_rb_stop;                  // why it was cancelled by us ("" none)
 jgw::Host::Rebuilt g_rb_out; bool g_rb_out_ready = false;
+int g_rb_ch = -1;                       // the fighter a first build is for (the player's)
+bool g_rb_first = false;                // the job is a first build (Make my ghost): no old ghost, and the file is put in place without replacing any
 // the recordings on this PC (*.csv in run\ghost_rec; a file still being written, .csv.part, is not one)
 std::vector<std::string> rec_files()
 {
@@ -1051,6 +1085,7 @@ int cc_rebuild(jgb::Progress** pr)
     jgp::Profile p = g_prof; p.name.clear();   // the builder takes a profile name as the alias: kept off so the alias above stays
     jgp::Selection sel; sel.character = ch;
     g_rb_online = 0; for (const jgp::RecInfo& r : mine) if (r.online) g_rb_online++;
+    g_rb_first = false;
     g_rb_old = g_pghost; g_rb_path = g_prof_path; g_rb_prof = g_prof; g_rb_prof_id = g_prof_id; g_rb_stop.clear();
     const std::string out = g_rb_path + ".new";
     std::remove(out.c_str());
@@ -1077,6 +1112,7 @@ bool move_over(const std::string& from, const std::string& to)
     return std::rename(from.c_str(), to.c_str()) == 0;
 #endif
 }
+void cc_make_finish(const jgb::BuildResult& r, bool cancelled);   // Make my ghost's end (below)
 // the builder ended: the new ghost in (the old one kept as <ghost>.old), read again, the edits kept, the driver re-armed; or the old one
 // left exactly as it was. Pad-read thread only (jsp_gt_tick, or the Model asking through rebuild_done on the same thread).
 void cc_rebuild_finish()
@@ -1088,6 +1124,7 @@ void cc_rebuild_finish()
     jgw::Host::Rebuilt out; out.online = std::min<uint32_t>(g_rb_online, r.matches); out.before = g_rb_old.matches;
     const std::string nw = g_rb_path + ".new", bak = g_rb_path + ".old";
     const bool cancelled = g_rb_job->progress().cancel.load();   // a cancel that came after the build finished still keeps the old ghost
+    if (g_rb_first) { cc_make_finish(r, cancelled); return; }
     if (!r.ok || cancelled) {
         std::remove(nw.c_str());
         out.cancelled = cancelled;
@@ -1112,6 +1149,7 @@ void cc_rebuild_finish()
                 std::string t;
                 if (!read_text(tune_path(), &t, 256u << 10)) { g_prof = g_rb_prof; save_profile(); compile_tune(level_now()); }
             }
+            note_own_id(g_prof_id);   // a rebuild keeps the id of a format 2 ghost; a format 1 ghost gets a new one: either way it is noted
             out.ok = true; out.matches = r.matches; out.coverage = r.coverage; out.cpu_fill = r.cpu_fill;
             out.changed = jgw::ghost_change(g_rb_old, g_pghost);
             g_adv_dirty = true; g_like_gen++; g_gen++;
@@ -1121,6 +1159,242 @@ void cc_rebuild_finish()
             say("Rebuild my ghost: done: %s; the old one is kept as .old", b);
         }
     }
+    g_rb_out = out; g_rb_out_ready = true;
+}
+// ---- MAKE MY GHOST: the player's first ghost (the Ghost page's row when no ghost of their own is there for this fighter). The build is the
+// rebuild's (g_rb_job, jgb::Job on its own thread, the Model's progress / cancel / result cards, cc_rebuild_tick); what differs is that there
+// is no old ghost to read, keep or restore, and the file is new: built to <name>.jghost.new (the builder writes .part and renames), then put in
+// place WITHOUT replacing anything. A failed or cancelled build leaves neither file. ----
+bool path_exists(const std::string& p)
+{
+#ifdef _WIN32
+    return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    FILE* f = std::fopen(p.c_str(), "rb"); if (f) std::fclose(f); return f != nullptr;
+#endif
+}
+// the temp file is the ghost's name: an existing file stays (no MOVEFILE_REPLACE_EXISTING, nothing replaced)
+bool move_new(const std::string& from, const std::string& to)
+{
+#ifdef _WIN32
+    return MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return !path_exists(to) && std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+// The headers (first 64 bytes: alias, fighter, flags; no body, no SHA-256) of EVERY ghost in the ghost folders, bounded at 4096 files. The
+// picker's scan stops at 64 files, so "has the player a ghost of this fighter" must not come from it. Only while the pause menu is up (never
+// at fight start, in 2 Players or online: make_has_own checks the gate first); the answer is cached in g_mk.
+// The folder's ghost headers, and the ids of the default-tag ones, read a little at a time. A pass lists every *.jghost (64 bytes each,
+// bounded at 4096 files); the files that call themselves MyGhost get their id and the loader's verdict from their whole file, a few
+// milliseconds per frame, and the answer is kept per (path, size, time) for the session, so no file is read twice and a later pass goes on
+// where this one stopped. Until every candidate is read, make_has_own does not say "none" (the Make row is not offered).
+struct IdCache { uint32_t size = 0; uint64_t time = 0; std::string id; bool body_ok = true; };
+std::map<std::string, IdCache> g_idc;
+struct Todo { size_t at; std::string path; uint32_t size; uint64_t time; };
+struct MakeCount { bool ok = false; int pc = -9, usable = 0, online = 0; std::vector<int> own_chars; std::vector<jgt::HeaderInfo> hdr; std::vector<Todo> todo; bool pending = false; unsigned long long step_at = 0; } g_mk;
+void mk_pass(const std::string& tag)
+{
+    g_mk.hdr.clear(); g_mk.todo.clear();
+#ifdef _WIN32
+    int seen = 0;
+    for (const std::string& d : ghost_dirs()) {
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((d + "\\*.jghost").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || ++seen > 4096) continue;
+            const std::string name = fd.cFileName, path = d + "\\" + name;
+            if (!jgt::is_ghost_name(name) || fd.nFileSizeHigh || fd.nFileSizeLow > jgh::kMaxFile) continue;
+            uint8_t b[64]; size_t n = 0;
+            if (FILE* f = std::fopen(path.c_str(), "rb")) { n = std::fread(b, 1, sizeof b, f); std::fclose(f); }
+            jgt::HeaderInfo hi = jgt::header_info(b, n);
+            if (hi.ok && !hi.house && hi.alias == tag && tag == jgt::kDefaultTag) {   // whose it is depends on its id (in its body)
+                const uint64_t tm = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                const auto c = g_idc.find(path);
+                if (c != g_idc.end() && c->second.size == fd.nFileSizeLow && c->second.time == tm) { hi.id = c->second.id; hi.body_ok = c->second.body_ok; }
+                else { hi.unread = true; g_mk.todo.push_back({ g_mk.hdr.size(), path, fd.nFileSizeLow, tm }); }
+            }
+            g_mk.hdr.push_back(hi);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#endif
+    g_mk.pending = !g_mk.todo.empty();
+}
+void mk_own_chars(const std::string& tag) { read_progress(); g_mk.own_chars = jgt::own_chars_of_headers(g_mk.hdr, tag, jgt::own_ids_of(g_prog)); }
+// read candidates for about 4 ms, at most once per 16 ms (one frame's share): the pad thread is never held for long
+void mk_step(const std::string& tag)
+{
+    if (!g_mk.pending) return;
+#ifdef _WIN32
+    const unsigned long long now = GetTickCount64();
+    if (g_mk.step_at && now - g_mk.step_at < 16) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!g_mk.todo.empty() && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(4)) {
+        const Todo t = g_mk.todo.back(); g_mk.todo.pop_back();
+        IdCache c; c.size = t.size; c.time = t.time; c.body_ok = false;
+        std::vector<uint8_t> all(t.size);   // the size is bounded above (kMaxFile)
+        if (FILE* f = std::fopen(t.path.c_str(), "rb")) { all.resize(std::fread(all.data(), 1, all.size(), f)); std::fclose(f); } else all.clear();
+        if (!all.empty()) {
+            jgh::Ghost gh; std::string why;
+            c.body_ok = jgh::load(all.data(), all.size(), &gh, &why);   // a damaged file (good header, bad body) is not a ghost to own
+            c.id = jgp::profile_id(all.data(), all.size());
+        }
+        g_idc[t.path] = c;
+        if (t.at < g_mk.hdr.size()) { g_mk.hdr[t.at].unread = false; g_mk.hdr[t.at].id = c.id; g_mk.hdr[t.at].body_ok = c.body_ok; }
+    }
+    g_mk.step_at = GetTickCount64();
+#endif
+    g_mk.pending = !g_mk.todo.empty();
+    mk_own_chars(tag);
+}
+const MakeCount& make_count()
+{
+    const int pc = player_char();
+    if (!g_mk.ok || g_mk.pc != pc) {
+        g_mk = MakeCount(); g_mk.ok = true; g_mk.pc = pc;
+        const std::string tag = tag_of_player();
+        mk_pass(tag); mk_own_chars(tag);
+        const jgw::RecCount c = jgw::count_own(cc_recordings(), pc, tag);
+        g_mk.usable = c.usable; g_mk.online = c.online;
+    }
+    else if (g_mk.pending) mk_step(tag_of_player());
+    return g_mk;
+}
+// the picker's list has the player's own ghost for the opponent's fighter (the list holds at most 64 files; the ids come from the same cache)
+bool picker_has_own()
+{
+    ensure_list(); read_progress();
+    const std::string tag = tag_of_player(); const std::vector<std::string> ids = jgt::own_ids_of(g_prog);
+    for (const Item& i : g_list) {
+        if (!i.ok) continue;
+        const auto c = g_idc.find(i.e.path);
+        if (jgt::is_own_ghost(tag, i.e.alias, i.e.house, c != g_idc.end() ? c->second.id : std::string(), ids)) return true;
+    }
+    return false;
+}
+bool char_ok(int ch) { return ch >= 0 && ch <= 999; }
+// the player has a ghost of their own for the fighter they are using (an unreadable fighter: yes, so the row stays away)
+bool make_has_own()
+{
+    const int pc = player_char();
+    if (!char_ok(pc)) return jgt::make_has_own_rule(false, false, false, false, std::vector<int>(), pc);
+    std::string w;
+    if (!jsp_tr_active() || !usable(&w)) return jgt::make_has_own_rule(true, false, g_mk.ok && g_mk.pc == pc, g_mk.pending, g_mk.own_chars, pc);   // 2 Players, online: the cache only
+    if (!g_mk.ok && !g_menu_up) return true;   // the folder is read with the pause menu up, never at fight start: until then the row is not offered
+    const MakeCount& c = make_count();
+    return jgt::make_has_own_rule(true, true, true, c.pending, c.own_chars, pc);
+}
+// the list for the opponent's fighter has a ghost of the player's own (picked or not)
+bool list_has_own()
+{
+    const int op = opp_char();
+    return char_ok(op) && jgt::fighter_has_own(make_count().own_chars, op);   // from the headers and the noted ids, the same answer as the row's
+}
+// the name of a fighter the player has a ghost of, other than the opponent (the player's own fighter first); "" none
+std::string own_elsewhere()
+{
+    const MakeCount& c = make_count();
+    const int pick = jgt::own_elsewhere_char(c.own_chars, c.pc, opp_char());
+    const char* n = pick >= 0 ? jnames::fighter_name(pick) : nullptr;
+    return n ? n : std::string();
+}
+std::string fighter_word(int ch) { const char* n = ch >= 0 ? jnames::fighter_name(ch) : nullptr; return n ? n : ""; }
+jgt::MakeIn make_in()
+{
+    jgt::MakeIn in; std::string w;
+    in.offline_1p = jsp_tr_active() && usable(&w);
+    in.match_on = (g_flow.live() && !post_match()) || g_flow.drill();
+    in.has_own = make_has_own();
+    in.recording_on = (read_consent(), g_consent.on());
+    in.fighter = fighter_word(player_char());
+    if (in.offline_1p && !in.has_own && !in.match_on) { const MakeCount& c = make_count(); in.usable = c.usable; in.online = c.online; }
+    return in;
+}
+jgt::MakePlan make_plan_now() { return jgt::make_plan(make_in()); }
+jgw::Host::MakeNeed cc_make_need()
+{
+    jgw::Host::MakeNeed n; const jgt::MakeIn in = make_in();
+    n.fighter = in.fighter; n.recording_on = in.recording_on;
+    if (!in.offline_1p || in.has_own) return n;                          // state 0: not offered
+    if (!char_ok(player_char())) return n;
+    n.state = in.match_on ? 2 : 1;
+    if (!in.match_on) { const MakeCount& c = make_count(); n.usable = c.usable; n.online = c.online; }
+    return n;
+}
+int cc_make(jgb::Progress** pr)
+{
+    if (pr) *pr = nullptr;
+    if (g_rb_job && (!g_rb_handled || g_rb_job->running())) return jgw::kRbBusy;
+    const jgw::Host::MakeNeed need = cc_make_need();
+    if (need.state != 1 || !g_menu_up) return jgw::kRbNotNow;   // only from the pause menu, offline 1 Player, never during a ghost match
+    const int ch = player_char(); const std::string tag = tag_of_player();   // the player's own fighter, not the opponent
+    const std::vector<jgp::RecInfo> mine = jgw::own_recs(cc_recordings(), ch, tag);
+    if ((int)mine.size() < jgt::kRebuildMin) return jgw::kRbTooFew;
+    const std::vector<std::string> dirs = ghost_dirs();
+    if (dirs.empty()) return jgw::kRbFailed;
+    const std::string dir = dirs[0];   // <exe folder>\ghosts, the first place the ghost list looks
+#ifdef _WIN32
+    CreateDirectoryA(dir.c_str(), nullptr);   // an existing folder is fine
+#endif
+    const std::string name = jgt::make_file_name(tag, ch, [&](const std::string& f) { return path_exists(dir + "\\" + f); });
+    if (name.empty()) return jgw::kRbFailed;
+    jgb::Options o;
+    o.alias = tag;                 // the header alias is the tag: that is how own_now knows it as the player's own
+    o.level = 4; o.format = 2; o.in_game = true;   // a new random ghost id, version 1, no parent; never "sharing agreed" or "credit by alias"
+    jgp::Profile p; jgp::Selection sel; sel.character = ch;   // a default profile: no name (the alias above stays), no icon edits
+    g_rb_online = 0; for (const jgp::RecInfo& r : mine) if (r.online) g_rb_online++;
+    g_rb_first = true; g_rb_ch = ch; g_rb_old = jgh::Ghost(); g_rb_path = dir + "\\" + name; g_rb_stop.clear();
+    const std::string tmp = g_rb_path + ".new";
+    std::remove(tmp.c_str()); std::remove((tmp + ".part").c_str());
+    g_rb_job = std::make_unique<jgb::Job>();
+    if (!g_rb_job->start(mine, sel, p, ch, tmp, o)) { g_rb_job.reset(); g_rb_first = false; return jgw::kRbFailed; }
+    g_rb_handled = false; g_rb_out_ready = false;
+    char b[64]; std::snprintf(b, sizeof b, "%zu (%u online)", mine.size(), g_rb_online);
+    say("Make my ghost: started from the player's own side of %s recordings", b);
+    *pr = &g_rb_job->progress();
+    return jgw::kRbStarted;
+}
+void cc_make_finish(const jgb::BuildResult& r, bool cancelled)
+{
+    jgw::Host::Rebuilt out; out.first = true; out.online = std::min<uint32_t>(g_rb_online, r.matches);
+    const std::string tmp = g_rb_path + ".new";
+    bool placed = false, noted = false, note_failed = false; int read = jgt::kReadOk;
+    if (!cancelled && r.ok) {
+        // the id first, from the temp file: a noted id without a file is harmless, a file whose id was never noted would be taken for someone else's
+        { std::vector<uint8_t> t; if (FILE* f = std::fopen(tmp.c_str(), "rb")) { t.resize(jgh::kMaxFile + 1); t.resize(std::fread(t.data(), 1, t.size(), f)); std::fclose(f); }
+          if (!t.empty() && t.size() <= jgh::kMaxFile) { const std::string id = jgp::profile_id(t.data(), t.size()); if (!id.empty()) { noted = true; note_failed = !note_own_id(id); } } }
+        placed = move_new(tmp, g_rb_path);
+        if (placed) {   // read back: only this file's own bytes, never the list (which stops at 64 files)
+            std::vector<uint8_t> b; bool opened = false;
+            if (FILE* f = std::fopen(g_rb_path.c_str(), "rb")) { opened = true; b.resize(jgh::kMaxFile + 1); b.resize(std::fread(b.data(), 1, b.size(), f)); std::fclose(f); }
+            jgt::Entry en; std::string why;
+            read = !opened ? jgt::kReadNoOpen : (b.size() <= jgh::kMaxFile && jgt::entry_of(g_rb_path, b.data(), b.size(), g_rb_ch, &en, &why)) ? jgt::kReadOk : jgt::kReadRefused;
+            if (read == jgt::kReadOk && !noted) { noted = true; note_failed = !note_own_id(jgp::profile_id(b.data(), b.size())); }   // the temp file could not be read first
+        }
+    }
+    const jgt::MakeEnd e = jgt::make_end(r.ok, cancelled, r.why, placed, read);
+    std::remove(tmp.c_str()); std::remove((tmp + ".part").c_str());   // the temp file never stays (after a good move it is gone already)
+    if (!e.keep) {
+        if (placed) { std::remove(g_rb_path.c_str()); g_list_char = -2; g_prof_path.clear(); ensure_list(); }   // our own new file that does not load: no half result stays
+        out.cancelled = e.cancelled; out.why = e.cancelled ? g_rb_stop : e.why;
+        say("Make my ghost: %s; nothing was saved", e.cancelled ? "stopped" : "not made");
+        if (!e.cancelled) say("Make my ghost: %s", e.why.c_str());
+    } else {
+        out.ok = true; out.matches = r.matches; out.coverage = r.coverage; out.cpu_fill = r.cpu_fill; out.changed = -1; out.before = 0;
+        out.note = e.note;
+        if (note_failed || !noted) out.note = jgt::join_notes(out.note, "It is saved, but ghost_progress.txt could not be written, so the game may not know it is yours.");
+        if (g_rb_ch == opp_char()) {   // the opponent's fighter: picked at once; the list stops at 64 files, so a ghost beyond them is not there to pick
+            reload_picked(g_rb_path);
+            if (g_prof_path != g_rb_path) out.note = jgt::join_notes(out.note, "It is saved, but the list shows only 64 ghost files: move some out of the ghosts folder.");
+        } else g_list_char = -2;
+        if (g_rb_ch != opp_char()) out.other_side = fighter_word(g_rb_ch);   // the new ghost is not the opponent's fighter: Quick Select puts it there
+        g_adv_dirty = true; g_like_gen++;
+        char b[96]; std::snprintf(b, sizeof b, "%u matches (%u online)", r.matches, out.online);
+        say(g_rb_ch == opp_char() ? "Make my ghost: done: %s; the ghost is picked" : "Make my ghost: done: %s; it is for another fighter than the opponent's", b);
+    }
+    g_mk.ok = false; g_gen++;
     g_rb_out = out; g_rb_out_ready = true;
 }
 // every pad read: a rebuild only runs while the pause menu is up in offline Training; then its end is dealt with and the Model told
@@ -1139,6 +1413,8 @@ void cc_rebuild_tick()
 int HostImpl::rebuild(jgb::Progress** pr) { return cc_rebuild(pr); }
 std::vector<jgp::RecInfo> HostImpl::recordings() { return cc_recordings(); }
 int HostImpl::can_rebuild() { return cc_can_rebuild(); }
+jgw::Host::MakeNeed HostImpl::make_need() { return cc_make_need(); }
+int HostImpl::make_ghost(jgb::Progress** pr) { return cc_make(pr); }
 bool HostImpl::rebuild_done(Rebuilt* o)
 {
     cc_rebuild_finish();
@@ -1479,9 +1755,31 @@ extern "C" int jsp_ghost_menu_keys(int row)
     return jgt::row_keys(cc_panel(), id);
 }
 #endif
-extern "C" int jsp_ghost_menu_gen(void) { return g_gen; }
+// the model is built again when the rows change, whatever moved them (the player's fighter, a new ghost, the opponent)
+extern "C" int jsp_ghost_menu_gen(void)
+{
+#if JSP_GT_CC
+    static std::vector<int> seen;
+    if (jsp_tr_active()) { const std::vector<int> r = rows_now(); if (r != seen) { seen = r; g_gen++; } }
+#endif
+    return g_gen;
+}
 extern "C" int jsp_ghost_menu_match(void) { return g_flow.live() ? 1 : 0; }
-extern "C" int jsp_ghost_menu_rows(void) { read_consent(); return jsp_tr_active() ? (int)rows_now().size() : 0; }
+// the rows of this build of the model and of the one before it: the menu asks where a row went (jsp_ghost_menu_remap) so its cursor stays on it
+static std::vector<int> g_rows_prev, g_rows_cur;
+extern "C" int jsp_ghost_menu_rows(void)
+{
+    read_consent();
+    g_rows_prev = g_rows_cur; g_rows_cur = jsp_tr_active() ? rows_now() : std::vector<int>();
+    return (int)g_rows_cur.size();
+}
+// the index in the current rows of the row that was old_row in the rows before, -1: it is gone
+extern "C" int jsp_ghost_menu_remap(int old_row)
+{
+    if (old_row < 0 || old_row >= (int)g_rows_prev.size()) return -1;
+    for (size_t i = 0; i < g_rows_cur.size(); i++) if (g_rows_cur[i] == g_rows_prev[(size_t)old_row]) return (int)i;
+    return -1;
+}
 extern "C" int jsp_ghost_menu_cats(void) { return jgt::cats_for(g_flow.live()); }
 extern "C" const char* jsp_ghost_menu_cat_name(int c) { return jgt::cat_name(c); }
 extern "C" int jsp_ghost_menu_cat(int row) { return jgt::cat_of(id_of(row), g_flow.live()); }
@@ -1511,6 +1809,7 @@ extern "C" int jsp_ghost_menu_kind(int row)
 #if JSP_GT_CC
     if (id == jgt::G_STYLE) return picked() && picked()->ok ? jgt::kValue : jgt::kLocked;
     if (id == jgt::G_MYGHOST) return picked() && picked()->ok ? jgt::kAction : jgt::kLocked;
+    if (id == jgt::G_MAKE) return make_plan_now().kind;
     if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) {
         const jgt::Panel p = cc_panel(); const int i = id - jgt::G_ADV1;
         if (post_match() && jgt::advice_row(p, i) && p.advice[(size_t)i].act == jga::kActDrill && p.advice[(size_t)i].ghost_word.empty()) return jgt::kLocked;
@@ -1535,6 +1834,13 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     if (id == jgt::G_GOTO) { g_val = jgt::goto_help(panel_report()); return g_val.c_str(); }
     if (post_match() && (id == jgt::G_DRILL || id == jgt::G_START || id == jgt::G_BACK)) return "After the Results: pick the game's Rematch first, then Practice this from the pause menu.";
 #if JSP_GT_CC
+    if (id == jgt::G_MAKE) { g_val = make_plan_now().help; return g_val.c_str(); }
+    if ((id == jgt::G_START || id == jgt::G_STYLE || id == jgt::G_MYGHOST) && usable(&w) && !picked_ok()) {   // locked: say what can be done now
+        jgt::LockedIn li; li.list_has_own = list_has_own(); li.own_in_picker = li.list_has_own && picker_has_own(); li.own_elsewhere = own_elsewhere();
+        li.picked_bad = picked() && !picked()->ok; li.make_shown = !make_has_own(); li.listed = (int)g_list.size();
+        { const MakeCount& c = make_count(); li.usable = c.usable; } li.recording_on = (read_consent(), g_consent.on()); li.fighter = fighter_word(player_char());
+        g_val = jgt::locked_help(li); return g_val.c_str();
+    }
     if (id == jgt::G_DRILL && g_flow.drill() && g_drill_cc) { g_val = jgt::tip("Drill: " + jgd::words(g_drill_spec) + " Practice rules. Start Ghost Match fights for real."); return g_val.c_str(); }
     if ((id == jgt::G_STYLE || id == jgt::G_MYGHOST || (id >= jgt::G_ADV1 && id <= jgt::G_ADV3)) && !g_cc_note.empty()) { g_val = jgt::tip(g_cc_note); return g_val.c_str(); }
     if (id == jgt::G_STYLE) {
@@ -1550,7 +1856,7 @@ extern "C" const char* jsp_ghost_menu_help(int row)
 #endif
     if (id == jgt::G_DRILL) { g_val = jgt::drill_help(panel_report(), g_flow.drill()); return g_val.c_str(); }
     if (id == jgt::G_BACK && g_flow.drill()) return "Ends the drill: practice with your own settings, no ghost.";
-    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
+    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = jgt::unusable_help(w == "Offline only"); return g_val.c_str(); }
     if (id == jgt::G_RECORD) {
         read_consent();
         if (!g_consent.on()) return g_consent.help();
@@ -1564,7 +1870,7 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     if (id == jgt::G_GHOST) {
         ensure_list();
         const Item* it = picked();
-        if (!it) return "No ghost for this fighter yet. Put .jghost files in the ghosts folder beside the game.";
+        if (!it) { g_val = jgt::no_ghost_row_help(!make_has_own() && make_count().usable >= jgt::kRebuildMin); return g_val.c_str(); }
         if (!it->ok) { g_val = it->e.alias + ": " + it->why + ". This file cannot be used."; return g_val.c_str(); }
         char b[200]; std::snprintf(b, sizeof b, "Style: %s. From %u matches%s. Plays 1 on 1, real KOs, timer on.", jgt::tags_text(it->e.tags).c_str(),
                                    it->e.matches, it->e.house ? " (a house ghost)" : "");
@@ -1601,6 +1907,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
 #if JSP_GT_CC
     case jgt::G_STYLE: g_val = jgt::style_value(cc_panel()); if (g_tune_pending && g_flow.live()) g_val += "?"; break;
     case jgt::G_MYGHOST: g_val = "Open"; break;
+    case jgt::G_MAKE: g_val = make_plan_now().value; break;
     case jgt::G_ADV1: case jgt::G_ADV2: case jgt::G_ADV3: g_val = jgt::adv_value(cc_panel(), id - jgt::G_ADV1); break;
 #endif
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
@@ -1621,10 +1928,15 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
 {
     const int id = id_of(row);
     g_go = 0;
-    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); g_gen++; return; }
+    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); g_gen++;
+#if JSP_GT_CC
+        g_mk.ok = false;
+#endif
+        return; }
     if (id == jgt::G_DELETE) {   // GT1: Cross asks, a second Cross deletes every recording on this PC
         if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1;
 #if JSP_GT_CC
+            g_mk.ok = false;   // Make my ghost's count of matches starts again
             clear_stats();   // owner 13.R.2: the per-match counts go too
 #endif
         }
@@ -1647,6 +1959,7 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         return;
     }
     if (id == jgt::G_MYGHOST) { if (dir == 2 && picked() && picked()->ok) { model().open(); g_gen++; } return; }
+    if (id == jgt::G_MAKE) { if (dir == 2 && make_plan_now().can_start) { model().make_ask(); g_gen++; } return; }   // a short row only says what is missing (its help)
     if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) {   // Cross does it, Square the ghost part, Triangle its Why? card (lane 5's Model)
         const jgw::Key k = dir == 2 ? jgw::kCross : dir == 3 ? jgw::kSquare : dir == 4 ? jgw::kTriangle : jgw::kCircle;
         if (k == jgw::kCircle) return;
@@ -1718,6 +2031,7 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
     g_nudge.reset();   // g7: the menu takes the pad while its windows are on, so the pad hook may not see the request end
 #if JSP_GT_CC
     g_menu_up = true;
+    g_mk.ok = false;   // Make my ghost: the recordings are counted again for each pause (fights add some)
     if (g_cc_req && game_row == jgt::kGameRestart) {   // our restart for the edits: No keeps them waiting for the next match
         g_cc_req = false; if (g_time_was >= 0) set_time(g_time_was, nullptr); g_time_was = -1;
         say("the game's Restart was declined: your edits play from the next match"); return;
