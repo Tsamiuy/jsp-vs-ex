@@ -824,13 +824,22 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
      * next full-screen pass. In the span a piece goes with the top cluster by how far left its centre is (full at -0.6,
      * none at 0): the big "K.O.!!" that flies in from the screen's centre keeps its size there and arrives at the slot's. */
     static bool ko_slots = false;
+    /* J-Adventure's battle guide window and objective bar (2026-12-19): the window is
+     * drawn last in the frame: body (left edge, middle -0.750,-0.828..0.750,0.822, right edge), title bar, two pictures,
+     * lines, text. Its title bar (top, off the centre, 0.8 wide) looked like a gauge bar to the K.O. slot rule and its other
+     * pieces fell into the corner blocks, so the window came apart at a smaller HUD size. The middle quad starts a span to
+     * the end of the frame in which nothing is scaled. The yellow objective bar (-0.551,-0.503..0.551,-0.389, twice, then
+     * its text) sits on the bottom line: its centre is y -0.446, the line -0.45, and a text batch with a descender ("Defeat
+     * your opponent!") has its centre below it and went to the bottom-left corner. Draws inside the bar's area after the
+     * bar keep their size. */
+    static bool guide_win = false, obj_bar = false;
     static float s_bbox[4] = { 0, 0, 0, 0 };   /* UI_SCALE_DBG: the first banner piece of the frame */
     if (box[2] - box[0] > 1.8f && box[3] - box[1] > 1.8f) {   /* full-screen pass */
         ko_slots = false;
         /* only the scene copy (exactly -1..1) starts a frame; other big quads
          * (fades, the vs5 overlay at +-1.05) come later in the same frame */
         if (box[0] > -1.001f && box[1] > -1.001f && box[2] < 1.001f && box[3] < 1.001f) {
-            split = false; tags = true;
+            split = false; tags = true; guide_win = false; obj_bar = false;
             if (banner_cur != banner_prev) {
                 static int bdbg = -1; if (bdbg < 0) bdbg = std::getenv("UI_SCALE_DBG") ? 1 : 0;
                 if (bdbg) std::fprintf(stderr, "[UIDBG] burst banner %s t=%llu (%+.3f..%+.3f, %+.3f..%+.3f)\n", banner_cur ? "on" : "off",
@@ -845,6 +854,11 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
     if (box[0] <= -0.99f && box[2] >= -0.01f && box[2] <= 0.01f && box[1] <= -0.99f && box[3] > -0.4f && box[3] < -0.3f) split = true;   /* bottom box, drawn first */
     if (box[0] <= -0.99f && box[2] >= 0.99f && box[3] - box[1] < 0.1f && box[1] > 0.6f && box[3] < 0.7f) split = true;   /* separator strip */
     if (split) return 1.0f;
+    { const float w = box[2] - box[0], h = box[3] - box[1], mx = (box[0] + box[2]) * 0.5f, my = (box[1] + box[3]) * 0.5f;
+      if (std::fabs(mx) < 0.02f && std::fabs(my) < 0.02f && w > 1.4f && w < 1.6f && h > 1.55f && h < 1.75f) guide_win = true;
+      if (guide_win) return 1.0f;
+      if (std::fabs(mx) < 0.02f && my > -0.5f && my < -0.4f && w > 1.0f && w < 1.2f && h > 0.09f && h < 0.14f) obj_bar = true;
+      if (obj_bar && box[0] > -0.56f && box[2] < 0.56f && box[1] > -0.52f && box[3] < -0.37f) return 1.0f; }
     if (tags) {
         const float w = box[2] - box[0], h = box[3] - box[1];
         if (w < 0.7f && ((h > 0.03f && h < 0.05f) || (h > 0.078f && h < 0.098f) || (h > 0.19f && h < 0.22f))) return 1.0f;
