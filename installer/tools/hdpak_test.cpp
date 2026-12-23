@@ -183,7 +183,21 @@ static void packs(const std::string& sc, const std::string& py, const std::strin
     // pack 2: US + EU, one volume
     CHECK(run(common + " --out \"" + out2 + "\" --region \"BLUS31519=" + disc + "\" --region \"BLES02136=" + disc_eu + "\"") == 0);
     CHECK(GetFileAttributesA((out + "\\jsphd-1.2.3.pak.001").c_str()) != INVALID_FILE_ATTRIBUTES);
-    CHECK(GetFileAttributesA((out + "\\jsphd-1.2.3.sha256").c_str()) != INVALID_FILE_ATTRIBUTES);
+    {   // one checksum file only: SHA256SUMS in sha256sum format, one sorted line per volume, no .sha256 files
+        const std::vector<uint8_t> raw = read_file(out + "\\SHA256SUMS"); const std::string sums(raw.begin(), raw.end());
+        std::vector<std::string> lines; size_t from = 0;
+        for (size_t nl; (nl = sums.find('\n', from)) != std::string::npos; from = nl + 1) lines.push_back(sums.substr(from, nl - from));
+        CHECK(!raw.empty() && !lines.empty() && from == sums.size() && sums.find('\r') == std::string::npos);
+        for (size_t i = 0; i < lines.size(); i++) {
+            char nm[32]; std::snprintf(nm, sizeof nm, "jsphd-1.2.3.pak.%03u", (unsigned)i);
+            const std::string& l = lines[i];
+            CHECK(l.size() == 64 + 2 + strlen(nm) && l.compare(64, 2, "  ") == 0 && l.compare(66, std::string::npos, nm) == 0);
+            for (int k = 0; k < 64; k++) CHECK((l[k] >= '0' && l[k] <= '9') || (l[k] >= 'a' && l[k] <= 'f'));
+            CHECK(GetFileAttributesA((out + "\\" + nm + ".sha256").c_str()) == INVALID_FILE_ATTRIBUTES);
+        }
+        CHECK(GetFileAttributesA((out + "\\jsphd-1.2.3.pak." + (char)('0' + lines.size() / 100 % 10) + (char)('0' + lines.size() / 10 % 10) + (char)('0' + lines.size() % 10)).c_str()) == INVALID_FILE_ATTRIBUTES);
+        CHECK(GetFileAttributesA((out + "\\jsphd-1.2.3.sha256").c_str()) == INVALID_FILE_ATTRIBUTES);
+    }
     {   // the builder refuses a DDS without a class row, and a non-key name
         const std::string bad = sc + "\\dds_bad"; copy_dir_files(ddsdir, bad);
         CHECK(write_file(bad + "\\2222222222222222_16x16_86.dds", dds(32, 32, 71, 64, 3)));

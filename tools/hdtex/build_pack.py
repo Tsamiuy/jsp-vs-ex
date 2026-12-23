@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """build_pack.py: build the disc-locked HD texture pack (HD textures P3) from a folder of replacement DDS files.
 
-Offline, on the owner's machine. Nothing it writes is ever committed: the volumes and the .sha256 go to --out (a private folder),
+Offline, on the owner's machine. Nothing it writes is ever committed: the volumes and the one SHA256SUMS file go to --out (a private folder),
 and the release step uploads them as release assets.
 
     python tools/hdtex/build_pack.py --dds DIR --classes classes.csv --region BLUS31519=<disc root> --out DIR [--version 1.0.0]
@@ -331,18 +331,16 @@ def main(argv=None):
         if os.path.getsize(p + ".part") != s:
             raise SystemExit(f"internal error: {p} size")
         os.replace(p + ".part", p)
-    # the download check: one <volume>.sha256 per volume (each its own release asset) and <name>.sha256 listing them all
+    # the download check: ONE file, SHA256SUMS (sha256sum format: lower-case hash, two spaces, name, LF; sorted by name), like a game release
     sums = []
     for p in paths:
         h = hashlib.sha256()
         with open(p, "rb") as g:
             for chunk in iter(lambda: g.read(1 << 22), b""):
                 h.update(chunk)
-        sums.append(f"{h.hexdigest()}  {os.path.basename(p)}\n")
-        with open(p + ".sha256", "w", newline="\n") as f:
-            f.write(sums[-1])
-    with open(os.path.join(a.out, f"{name}.sha256"), "w", newline="\n") as f:
-        f.writelines(sums)
+        sums.append((os.path.basename(p), h.hexdigest()))
+    with open(os.path.join(a.out, "SHA256SUMS"), "w", newline="\n") as f:
+        f.writelines(f"{d}  {n}\n" for n, d in sorted(sums))
     by_cls = {}
     for e in entries:
         by_cls[e["cls_name"]] = by_cls.get(e["cls_name"], 0) + 1
