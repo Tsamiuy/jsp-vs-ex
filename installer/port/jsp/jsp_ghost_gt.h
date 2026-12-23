@@ -359,9 +359,14 @@ private:
 };
 
 // ---- GT1: the player tag the recorder writes (recorder v2: JSP_GHOST_NAME_P1, a play_settings.txt line); shown on the Record row once on
+// ENHANCEMENT (Make my ghost): with no JSP_GHOST_NAME_P1 the player's ghost is still theirs: it is called kDefaultTag. A fixed, neutral name,
+// never the OS user name or anything read from the PC; the recordings keep an empty tag then (they are this PC's own pad, own_rec).
+inline constexpr const char* kDefaultTag = "MyGhost";
+// the tag the player's ghost goes under: the cleaned JSP_GHOST_NAME_P1 (jgr::clean_name: A-Z a-z 0-9 _ - , at most 31), else kDefaultTag
+inline std::string own_tag(const std::string& cleaned) { return cleaned.empty() ? std::string(kDefaultTag) : cleaned.substr(0, 31); }
 inline std::string record_name_help(const std::string& tag)
 {
-    if (tag.empty()) return "On. Saved as Player 1. Name yourself: JSP_GHOST_NAME_P1=<name> in play_settings.txt.";
+    if (tag.empty() || tag == kDefaultTag) return std::string("On. Your ghost will be called ") + kDefaultTag + ". Left: off.";
     return "On. Your fights are saved as " + tag.substr(0, 31) + ". Left: off.";
 }
 
@@ -425,7 +430,7 @@ private:
 // Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
 enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS,
              G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL,
-             G_STYLE, G_MYGHOST, G_ADV1, G_ADV2, G_ADV3, kRowIds };   // creative control (lane 5): Style: <preset>, My Ghost..., Advice 1-3   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
+             G_STYLE, G_MYGHOST, G_ADV1, G_ADV2, G_ADV3, G_MAKE, kRowIds };   // creative control (lane 5): Style: <preset>, My Ghost..., Advice 1-3   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
              // "Delete my recordings"; the after-match panel: G_LOST where you lost, G_GOTO their go-to punish, G_DRILL "Practice this"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // match: a ghost match is on; drill: a "Practice this" drill is on; report: a finished ghost match left its after-match panel
@@ -450,9 +455,12 @@ inline std::vector<int> rows_for(bool match) { return rows_for(match, false, fal
 // Level, and up to three Advice rows in the after-match panel (n_adv = the advice lines there are, 0..3; one row shows even with none: it
 // then says what is still needed). The four-argument rows_for above stays exactly as it was (GT1's screens), so nothing changes until the
 // glue (lane 4) asks for these.
-inline std::vector<int> rows_cc(bool match, bool drill, bool report, int n_adv)
+// make: the player has no ghost of their own for this fighter yet (make_row_shown): "Make my ghost" follows Record my fights (a practice
+// page or the after-match page only: never in a ghost match or a drill, where a ghost is playing)
+inline std::vector<int> rows_cc(bool match, bool drill, bool report, int n_adv, bool make = false)
 {
     std::vector<int> v = rows_for(match, drill, report);
+    if (make && !match && !drill) for (size_t i = 0; i < v.size(); i++) if (v[i] == G_RECORD) { v.insert(v.begin() + (long)i + 1, G_MAKE); break; }
     for (size_t i = 0; i < v.size(); i++) if (v[i] == G_LEVEL) { v.insert(v.begin() + (long)i + 1, { G_STYLE, G_MYGHOST }); break; }
     if (report && !drill) {
         const int n = n_adv < 1 ? 1 : n_adv > 3 ? 3 : n_adv;
@@ -467,7 +475,7 @@ inline int cat_of(int id, bool match = true)
     if (id == G_STYLE || id == G_MYGHOST) return 0;
     if (id >= G_ADV1 && id <= G_ADV3) return match ? 2 : 0;
     if (id == G_VS) return match ? 2 : 0;
-    if (id == G_DELETE) return 0;
+    if (id == G_DELETE || id == G_MAKE) return 0;
     if (id == G_LOST || id == G_GOTO || id == G_DRILL) return match ? 2 : 0;
     return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0;
 }
@@ -495,6 +503,7 @@ inline const char* row_label(int id)
     case G_DRILL: return "Practice this";
     case G_STYLE: return "Style";
     case G_MYGHOST: return "My Ghost...";
+    case G_MAKE: return "Make my ghost";
     case G_ADV1: return "Advice 1";
     case G_ADV2: return "Advice 2";
     case G_ADV3: return "Advice 3";
@@ -516,6 +525,7 @@ inline const char* row_help(int id)
     case G_DRILL: return "Cross: practice that spot against the ghost. Practice rules: no KO, health refills, no timer.";
     case G_STYLE: return "Left / Right: a style preset for this ghost. Square: use the suggestions.";
     case G_MYGHOST: return "Your ghost's style, with suggestions from your own matches. Cross: open.";
+    case G_MAKE: return "Builds your own ghost from your recorded fights. Cross: make it.";
     case G_ADV1: case G_ADV2: case G_ADV3: return "From your own matches. Cross: do it. Triangle: Why?";
     default: return "This match so far. Testers: please report these numbers.";
     }
@@ -1083,6 +1093,243 @@ inline std::string rebuild_fail_words(const std::string& why)
 {
     if (why.empty()) return "Your ghost could not be rebuilt.";
     return tip("Not rebuilt: " + why + (why.back() == '.' ? "" : "."));
+}
+
+
+// ---- MAKE MY GHOST (the first ghost of a player who has none): the Ghost page's row, its words and its rules. The build itself is the
+// rebuild's (jgb::Job, the Model's confirm / progress / result cards); this is what decides when the row is there and what it says. ----
+// the player already has a ghost of their own for this fighter: a readable, non-house ghost under their tag (own_now's rule). A ghost of
+// someone else's, a house ghost and a file that cannot be read do not count: the row stays for them.
+inline bool has_own_ghost(const std::vector<Entry>& listed, const std::string& tag)
+{
+    if (tag.empty()) return false;
+    for (const Entry& e : listed) if (!e.house && e.alias == tag) return true;
+    return false;
+}
+// ---- who owns a ghost called "MyGhost" ----
+// Every unnamed player's ghost has the default alias, so the alias alone cannot say whose it is (a downloaded MyGhost has it too). Each ghost
+// file has its own random id (the idnt id of a format 2 file, else the first 16 bytes of its body SHA-256). When Make my ghost or a rebuild
+// finishes, that id is noted in ghost_progress.txt, one "# own ghost <32 hex>" line each (local to this PC; nothing is put in the shared file,
+// so no id links a player's ghosts; the file's other lines and the old game's reader keep them: Progress keeps every line it does not know).
+inline constexpr size_t kMaxOwnIds = 256;
+inline constexpr const char* kOwnIdPrefix = "# own ghost ";
+inline bool own_id_ok(const std::string& s)
+{
+    if (s.size() != 32) return false;
+    for (char c : s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+inline std::vector<std::string> own_ids_of(const Progress& p)
+{
+    std::vector<std::string> v;
+    const size_t pl = std::strlen(kOwnIdPrefix);
+    for (std::string l : p.other) {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (l.compare(0, pl, kOwnIdPrefix) == 0 && own_id_ok(l.substr(pl)) && std::find(v.begin(), v.end(), l.substr(pl)) == v.end()) v.push_back(l.substr(pl));
+    }
+    return v;
+}
+// notes an id (true: it is listed now); at most kMaxOwnIds, the oldest dropped; a damaged id is refused
+inline bool own_id_add(Progress* p, const std::string& id)
+{
+    if (!own_id_ok(id)) return false;
+    std::vector<std::string> have = own_ids_of(*p);
+    if (std::find(have.begin(), have.end(), id) != have.end()) return true;
+    p->other.push_back(kOwnIdPrefix + id);
+    const size_t pl = std::strlen(kOwnIdPrefix);
+    while (own_ids_of(*p).size() > kMaxOwnIds)
+        for (size_t i = 0; i < p->other.size(); i++)
+            if (p->other[i].compare(0, pl, kOwnIdPrefix) == 0 && own_id_ok(p->other[i].substr(pl, 32))) { p->other.erase(p->other.begin() + (long)i); break; }
+    return true;
+}
+// the player's own ghost: not a house ghost, alias == their tag, and with the default tag also an id they noted. A player who set a name keeps
+// the rule from before (alias alone), so their existing ghosts still count. A missing or damaged ghost_progress.txt only makes MyGhost files
+// count as someone else's (they still play and are never replaced or deleted).
+inline bool is_own_ghost(const std::string& tag, const std::string& alias, bool house, const std::string& id, const std::vector<std::string>& ids)
+{
+    if (house || tag.empty() || alias != tag) return false;
+    if (tag != kDefaultTag) return true;
+    return !id.empty() && std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+// What the first 64 bytes of a .jghost say (no body, no SHA-256): alias, fighter, house flag, and that this game can read the header (the same
+// header rules as jgh::load; the body is not checked). "Does the player own a ghost of this fighter" is decided from these for EVERY ghost in
+// the folder, however many there are, while the picker list (scan) stops at 64 files.
+struct HeaderInfo {
+    bool ok = false, house = false; std::string alias; int character = -1;
+    // filled by the glue only for a ghost whose alias is the default tag (its id is in the body): unread = not read yet (the scan goes on over
+    // several pad reads); id = the ghost's own id (32 hex); body_ok = jgh::load accepted the whole file (a damaged one is not a ghost to own)
+    bool unread = false, body_ok = true; std::string id;
+};
+inline HeaderInfo header_info(const uint8_t* d, size_t n)
+{
+    HeaderInfo h;
+    if (!d || n < 64 || std::memcmp(d, "JGHOST\r\n", 8)) return h;
+    const unsigned ver = jgh::rd16(d + 8), ch = jgh::rd16(d + 22), lv = d[28], fl = d[29];
+    if (ver < (unsigned)jgh::kVersion || ver > (unsigned)jgh::kVersionMax || jgh::rd16(d + 10) != (unsigned)jgh::kHeader) return h;
+    if (jgh::rd32(d + 12) != jgh::kGameplayId || jgh::rd32(d + 16) != jgh::kSchemaId || ch > 999 || lv < 1 || lv > 4 || (fl & ~7u)) return h;
+    size_t k = 0; while (k < 32 && d[32 + k]) k++;
+    h.alias.assign((const char*)d + 32, k);
+    if (!jgh::alias_ok(h.alias)) return h;
+    h.ok = true; h.character = (int)ch; h.house = (fl & 1) != 0;
+    return h;
+}
+// the fighters the player has a ghost of, from every ghost's header (readable header, not a house ghost, under their tag)
+inline std::vector<int> own_chars_of_headers(const std::vector<HeaderInfo>& all, const std::string& tag, const std::vector<std::string>& ids)
+{
+    std::vector<int> v;
+    if (tag.empty()) return v;
+    for (const HeaderInfo& h : all) if (h.ok && !h.unread && h.body_ok && is_own_ghost(tag, h.alias, h.house, h.id, ids) && std::find(v.begin(), v.end(), h.character) == v.end()) v.push_back(h.character);
+    return v;
+}
+// two notes for the result card, one line each ("" is no note)
+inline std::string join_notes(const std::string& a, const std::string& b) { return a.empty() ? b : b.empty() ? a : a + "\n" + b; }
+// the fighters the player has a ghost of (readable, not a house ghost, under their tag), from every ghost on this PC
+inline std::vector<int> own_ghost_chars(const std::vector<Entry>& all, const std::string& tag)
+{
+    std::vector<int> v;
+    if (tag.empty()) return v;
+    for (const Entry& e : all) if (!e.house && e.alias == tag && std::find(v.begin(), v.end(), e.character) == v.end()) v.push_back(e.character);
+    return v;
+}
+inline bool fighter_has_own(const std::vector<int>& chars, int pc) { return std::find(chars.begin(), chars.end(), pc) != chars.end(); }
+// a fighter the player has a ghost of other than the opponent's (the player's own fighter first): the one to put on the other side; -1 none
+inline int own_elsewhere_char(const std::vector<int>& chars, int pc, int opp)
+{
+    if (pc != opp && fighter_has_own(chars, pc)) return pc;
+    for (int x : chars) if (x != opp) return x;
+    return -1;
+}
+// some candidate's id is not read yet: "no own ghost" cannot be said, so the Make row is not offered
+inline bool own_scan_pending(const std::vector<HeaderInfo>& all) { for (const HeaderInfo& h : all) if (h.ok && h.unread) return true; return false; }
+// Does the player have a ghost of their fighter? true also means "do not offer Make my ghost". A found ghost always counts. Without one:
+// while the gate is shut (2 Players, online) nothing is read and the answer is no (the row, if any, is locked with its reason); with the gate
+// open, a folder not read yet or not read to the end is not "none".
+inline bool make_has_own_rule(bool char_known, bool gate_open, bool have_cache, bool pending, const std::vector<int>& chars, int pc)
+{
+    if (!char_known) return true;
+    if (have_cache && fighter_has_own(chars, pc)) return true;
+    if (!gate_open) return false;
+    return !have_cache || pending;
+}
+struct MakeIn {
+    bool offline_1p = true;      // offline, 1 Player Training (the page's own gate)
+    bool match_on = false;       // a ghost match is being played
+    bool has_own = false;        // has_own_ghost
+    int usable = 0, online = 0;  // the player's own recorded matches as this fighter (45 s or longer, own pad)
+    bool recording_on = false;   // Record my fights
+    std::string fighter;         // the name of the fighter the PLAYER is using now ("" unknown): the row is about that fighter, whoever the opponent is
+};
+struct MakePlan { bool shown = false; int kind = kInfo; bool can_start = false; std::string label, value, help; };
+inline bool make_row_shown(const MakeIn& in) { return !in.has_own; }
+// the row's value names the fighter when it fits: "Goku: 3 of 5", "Goku: 7 matches" (the name cut at 14 letters)
+inline std::string make_value(const std::string& fighter, const std::string& rest, const std::string& tail)
+{
+    return fighter.empty() ? rest + tail : fighter.substr(0, 14) + ": " + rest;
+}
+// "Fight 2 more matches as Goku to make your ghost." / "Turn on Record my fights, then fight 5 matches as Goku."
+inline std::string make_need_words(int usable, const std::string& fighter, bool recording_on)
+{
+    const int have = std::max(0, usable), more = std::max(0, kRebuildMin - have);
+    if (more == 0) return "You have enough matches. Try Make my ghost again.";   // the count moved since the row was read
+    const std::string as = fighter.empty() ? std::string(" as this fighter") : " as " + fighter;
+    std::string s;
+    if (!recording_on) s = std::string("Turn on Record my fights, then fight ") + (have ? std::to_string(more) + " more " : std::to_string(more) + " ") + (more == 1 ? "match" : "matches") + as + ".";
+    else s = "Record my fights is on. Fight " + std::to_string(more) + " more " + (more == 1 ? "match" : "matches") + as + " to make your ghost.";
+    return tip(s);
+}
+inline std::string make_fail_words(const std::string& why)
+{
+    if (why.empty()) return "Your ghost could not be made.";
+    return tip("Not made: " + why + (why.back() == '.' ? "" : "."));
+}
+// the row: hidden when the player has a ghost of their own; locked outside offline 1 Player Training and in a ghost match (and says so); a
+// read-only progress line under 5 matches; an action from 5
+inline MakePlan make_plan(const MakeIn& in)
+{
+    MakePlan p; p.label = "Make my ghost";
+    if (!make_row_shown(in)) return p;
+    p.shown = true;
+    if (!in.offline_1p) { p.kind = kLocked; p.value = "Not now"; p.help = "Make your ghost offline, in 1 Player Training."; return p; }
+    if (in.match_on) { p.kind = kLocked; p.value = "After this match"; p.help = "Make your ghost between matches: a ghost is playing this one."; return p; }
+    if (in.usable < kRebuildMin) {
+        p.kind = kInfo; p.value = make_value(in.fighter, std::to_string(std::max(0, in.usable)) + " of " + std::to_string(kRebuildMin), " matches");
+        p.help = make_need_words(in.usable, in.fighter, in.recording_on); return p;
+    }
+    p.kind = kAction; p.can_start = true; p.value = make_value(in.fighter, count_word(in.usable, "match", "matches"), "");
+    std::string s = "Cross: make your ghost from your " + count_word(in.usable, "match", "matches");
+    if (!in.fighter.empty()) s += " as " + in.fighter;
+    p.help = tip(s + ". It stays on this PC.");
+    return p;
+}
+// the file name of the new ghost: <tag>_<fighter id>.jghost, then _2, _3 ... when that name is taken (any file there, even one that is not
+// a ghost). "" when 99 names are taken. An existing file is never the answer: the build never replaces one.
+template <class Exists>
+inline std::string make_file_name(const std::string& tag, int character, Exists exists)
+{
+    std::string a = tag; for (char& c : a) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) c = '_';
+    if (a.empty()) a = kDefaultTag;
+    if (a.size() > 31) a.resize(31);
+    for (int n = 1; n <= 99; n++) {
+        const std::string f = a + "_" + std::to_string(std::max(0, character)) + (n > 1 ? "_" + std::to_string(n) : std::string()) + ".jghost";
+        if (!exists(f)) return f;
+    }
+    return "";
+}
+// how a finished build ends. built: the builder said ok; cancelled: the player (or a closed menu) stopped it, whatever the builder said;
+// placed: the finished temp file is now the ghost's name; read: what reading the placed file back said (kReadOk: its bytes were read and the
+// loader accepted them; kReadRefused: its bytes were read and refused; kReadNoOpen: it could not be opened to check). The new file is deleted
+// only when its own bytes were read and refused: one that cannot be opened is kept and the player is told. A temp file is never kept (the glue
+// removes it on every other end).
+enum { kReadOk = 0, kReadRefused = 1, kReadNoOpen = 2 };
+struct MakeEnd { bool keep = false, cancelled = false; std::string why, note; };
+inline MakeEnd make_end(bool built, bool cancelled, const std::string& builder_why, bool placed, int read)
+{
+    MakeEnd e;
+    if (cancelled) { e.cancelled = true; e.why = "stopped"; return e; }
+    if (!built) { e.why = builder_why.empty() ? "the builder stopped" : builder_why; return e; }
+    if (!placed) { e.why = "the new ghost file could not be saved"; return e; }
+    if (read == kReadRefused) { e.why = "the new ghost file could not be read"; return e; }
+    e.keep = true;
+    if (read == kReadNoOpen) e.note = "The new file is saved but could not be opened to check it.";
+    return e;
+}
+
+// What a locked Start / Style / My Ghost row tells the player to do. Every line names something that can be done at that moment: the Make my
+// ghost row is named only when it is in the list (make_shown), the Ghost row only when there is something else to pick.
+struct LockedIn {
+    bool list_has_own = false;     // the player has a ghost of the opponent's fighter (found in the ghosts folder)
+    bool own_in_picker = false;    // ... and it is in the picker's list (which holds at most 64 files)
+    std::string own_elsewhere;     // a fighter the player has a ghost of, other than the opponent's ("" none)
+    bool picked_bad = false;       // the picked ghost file cannot be read
+    bool make_shown = false;       // the Make my ghost row is in the list now
+    int listed = 0;                // ghosts in the list
+    int usable = 0;                // the player's own recorded matches as their fighter
+    bool recording_on = false;     // Record my fights
+    std::string fighter;           // the player's fighter's name ("" unknown)
+};
+inline std::string locked_help(const LockedIn& in)
+{
+    if (in.list_has_own && in.own_in_picker) return "Pick your ghost with the Ghost row first.";
+    if (in.list_has_own) return tip("Your ghost is not in the list, which shows 64 files only: move some out of the ghosts folder.");
+    if (!in.own_elsewhere.empty()) return tip("You have a ghost of " + in.own_elsewhere + ": put " + in.own_elsewhere + " on the other side with Quick Select.");
+    const bool can_make = in.make_shown && in.usable >= kRebuildMin;   // under 5 matches the row only counts: say how many more instead
+    if (in.picked_bad) {
+        const std::string todo = can_make ? "use Make my ghost." : "add a .jghost file.";
+        return tip(std::string("This ghost file cannot be read. ") + (in.listed > 1 ? "Pick another, or " : "Replace it, or ") + todo);
+    }
+    if (in.make_shown && !can_make) return make_need_words(in.usable, in.fighter, in.recording_on);
+    if (in.make_shown) return "No ghost for this fighter. Use the Make my ghost row, or add a .jghost file.";
+    return "No ghost for this fighter. Add a .jghost file to the ghosts folder beside the game.";
+}
+// the Ghost row's help with nothing listed
+inline std::string no_ghost_row_help(bool can_make)
+{
+    return can_make ? "No ghost for this fighter yet. Use Make my ghost, or add a .jghost to the ghosts folder."
+                    : "No ghost for this fighter yet. Add a .jghost file to the ghosts folder beside the game.";
+}
+inline std::string unusable_help(bool online_blocks)
+{
+    return online_blocks ? "Offline only: an online or rollback session is on. Leave it to use ghosts." : "1 Player Training only: switch Training back to 1 Player to use ghosts.";
 }
 
 }  // namespace jgt

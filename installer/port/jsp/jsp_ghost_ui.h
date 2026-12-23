@@ -43,6 +43,9 @@
 
 namespace jgw {
 
+// Host::rebuild's and Host::make_ghost's answers
+enum RebuildStart : int { kRbStarted = 0, kRbBusy = -1, kRbNotNow = -2, kRbTooFew = -3, kRbNoGhost = -4, kRbFailed = -5 };
+
 // ---- the glue's side (lane 4 implements it in feat_ghost_training.cpp) ---------------------------------------------------------------
 struct Host {
     virtual const jgh::Ghost* ghost() = 0; virtual bool own_ghost() = 0; virtual bool in_match() = 0;
@@ -78,11 +81,19 @@ struct Host {
     // the finished rebuild (after Progress step 3 or -1, or a cancel): the glue has swapped the new ghost in (or kept the old one) and fills
     // this once; false = not finished yet. Plain numbers only (never a win / loss count).
     struct Rebuilt { bool ok = false, cancelled = false; std::string why; uint32_t matches = 0, online = 0, before = 0;
-                     double changed = -1, coverage = 0, cpu_fill = 0; };
+                     double changed = -1, coverage = 0, cpu_fill = 0;
+                     bool first = false;
+                     std::string other_side,   // see above
+                                 note; };       // first: something the player should know about the saved file ("" none)   // first, and the opponent is another fighter: that fighter's name (it must go on the other side to fight the new ghost)   // first: it was the player's first ghost (Make my ghost), not a rebuild: the cards say so
     virtual bool rebuild_done(Rebuilt*) { return false; }
+    // ---- Make my ghost (the Ghost page's row for a player with no ghost of their own yet) ----
+    // state: 0 not offered (the player has a ghost of their own for this fighter), 1 usable, 2 locked (a ghost match is on). usable / online: the
+    // player's own recorded matches as this fighter (jgw::count_own); fighter: its name ("" unknown); recording_on: Record my fights.
+    struct MakeNeed { int state = 0, usable = 0, online = 0; std::string fighter; bool recording_on = false; };
+    virtual MakeNeed make_need() { return MakeNeed(); }
+    // starts the first build (the same Job, Progress and Rebuilt as rebuild()); kRb* answers (kRbNotNow when the Host has no builder)
+    virtual int make_ghost(jgb::Progress** pr) { if (pr) *pr = nullptr; return kRbNotNow; }
 };
-// Host::rebuild's answers
-enum RebuildStart : int { kRbStarted = 0, kRbBusy = -1, kRbNotNow = -2, kRbTooFew = -3, kRbNoGhost = -4, kRbFailed = -5 };
 
 // ---- the player's own matches (design 2.1): only the side the player played on their own pad, or under their own tag, teaches their
 // ghost. An _opp recording (the online peer's side, "# side opponent") never does; nor a slot tagged with another player's name; nor
@@ -218,7 +229,7 @@ public:
     void open();                                   // My Ghost...: the guided setup first when it is due, else the Simple page
     void close();                                  // Circle out, Start, or a drill started (a match asks to restart once)
     bool is_open() const { return open_; }
-    bool active() const { return open_ || card_on_; }   // the menu routes the pad here (a Why? card can come from the after-match panel)
+    bool active() const { return open_ || card_on_ || rb_ == kRbRunning; }   // the menu routes the pad here (a Why? card can come from the after-match panel; a first build, Make my ghost, runs with the Workshop shut: its progress card has the pad too)
     void press(Key k);                             // whole-screen input: Up / Down / L1 / R1 / Circle move, everything else key(sel_row)
     int sel_cat() const { return cat_; }
     int sel_row() const { return sel_; }           // a row index (rows()), -1 none
@@ -281,6 +292,7 @@ public:
     // comes once the Host has finished (the new ghost swapped in, or the old one kept)
     void poll();
     double rebuild_fill() const { return rb_fill_; }   // the progress bar, 0..1 (also card().pa)
+    void make_ask();                                   // the Ghost page's Make my ghost row, Cross: the confirm card (or a toast saying what is missing)
     bool restart_due() const { return dirty_; }
     // the steps a profile would give, and its Still you (pure: lane 2's likeness on lane 3's compile)
     double still_if(const jgp::Profile& p) const;
@@ -325,6 +337,7 @@ private:
     int rb_state() const { return h_ ? h_->can_rebuild() : 0; }
     std::string fighter() const { const jgh::Ghost* g = h_ ? h_->ghost() : nullptr; const char* n = g ? jnames::fighter_name(int(g->character)) : nullptr; return n ? n : ""; }
     void rebuild_ask();
+    bool make_ = false;                              // the confirm / run in progress is a first build (Make my ghost), not a rebuild
     void rebuild_start();
     void rebuild_card();
     void rebuild_result(const Host::Rebuilt& r);
@@ -950,6 +963,7 @@ inline const RecCount& Model::rec_count() const
 }
 inline void Model::rebuild_ask()
 {
+    make_ = false;
     const int st = rb_state();
     if (!st || !h_->own_ghost()) return;
     if (st == 2) { say("Rebuild between matches: your ghost is playing this one"); return; }
@@ -965,14 +979,37 @@ inline void Model::rebuild_ask()
     k.act1 = "Rebuild";
     card_ = k; card_adv_ = nullptr; card_on_ = true; rb_ = kRbConfirm; gen_++;
 }
+// Make my ghost, Cross on its row: the same confirm, progress and result cards as a rebuild, with first-ghost words
+inline void Model::make_ask()
+{
+    if (!h_) return;
+    const Host::MakeNeed n = h_->make_need();
+    if (n.state == 0) return;
+    if (n.state == 2) { say("Make your ghost between matches: a ghost is playing this one"); return; }
+    if (n.usable < jgt::kRebuildMin) { say(jgt::make_need_words(n.usable, n.fighter, n.recording_on)); return; }
+    Card k; k.kind = 2; k.title = "Make your ghost?";
+    k.lines.push_back(jgt::tip("It learns from your " + jgt::count_word(n.usable, "match", "matches") + (n.fighter.empty() ? std::string() : " as " + n.fighter) +
+                               (n.online ? ", " + std::to_string(n.online) + " of them online." : std::string(".")), 120));
+    k.lines.push_back("Only your own side of each match. Nothing leaves this PC.");
+    k.lines.push_back("It is saved in the ghosts folder. Nothing is changed or replaced.");
+    k.act1 = "Make";
+    make_ = true; card_ = k; card_adv_ = nullptr; card_on_ = true; rb_ = kRbConfirm; gen_++;
+}
 inline void Model::rebuild_start()
 {
     card_on_ = false; rb_ = kRbNone;
     jgb::Progress* p = nullptr;
-    const int r = h_->rebuild(&p);
+    const int r = make_ ? h_->make_ghost(&p) : h_->rebuild(&p);
     if (r == kRbStarted && p) {
         pr_ = p; rb_ = kRbRunning; rb_stop_ = false; rb_fill_ = 0; rb_seen_[0] = rb_seen_[1] = rb_seen_[2] = -9;
         rebuild_card(); return;
+    }
+    if (make_) {
+        make_ = false;
+        const Host::MakeNeed n = h_->make_need();
+        say(r == kRbBusy ? std::string("A ghost is already being made") : r == kRbNotNow ? std::string("Make your ghost between matches, in 1 Player Training")
+            : r == kRbTooFew ? jgt::make_need_words(n.usable, n.fighter, n.recording_on) : std::string("Your ghost could not be made now. Nothing was saved"));
+        gen_++; return;
     }
     rc_ok_ = false;
     const RecCount c = rec_count();
@@ -986,10 +1023,11 @@ inline void Model::rebuild_card()
 {
     const int st = pr_ ? pr_->step.load() : 0, dn = pr_ ? pr_->done.load() : 0, tt = pr_ ? pr_->total.load() : 0;
     rb_fill_ = jgt::rebuild_fill(st, dn, tt);
-    Card k; k.kind = 3; k.title = "Rebuilding your ghost";
+    Card k; k.kind = 3; k.title = make_ ? "Making your ghost" : "Rebuilding your ghost";
     const std::string w = jgt::rebuild_step_words(st, dn, tt, rb_stop_);
     k.lines.push_back(w);
-    k.lines.push_back(rb_stop_ ? "Your old ghost stays as it was." : "Your old ghost stays until this is done. Circle: cancel.");
+    if (make_) k.lines.push_back(rb_stop_ ? "Nothing is saved." : "Nothing is saved until this is done. Circle: cancel.");
+    else k.lines.push_back(rb_stop_ ? "Your old ghost stays as it was." : "Your old ghost stays until this is done. Circle: cancel.");
     k.label_a = w; k.big_a = jgt::pct_word(rb_fill_); k.pa = rb_fill_; k.bars = true;
     if (st == 0 && tt > 0) k.size_a = std::to_string(std::clamp(dn, 0, tt)) + " of " + std::to_string(tt);
     card_ = k; card_adv_ = nullptr; gen_++;
@@ -1008,6 +1046,32 @@ inline void Model::rebuild_result(const Host::Rebuilt& r)
 {
     pr_ = nullptr; rb_stop_ = false; rb_ = kRbResult; rc_ok_ = false;
     Card k; k.kind = 4; k.act1 = "OK";
+    if (make_ || r.first) {   // the player's first ghost: no old ghost to keep, compare or restore
+        make_ = false;
+        if (r.ok) {
+            k.title = "Your ghost is made";
+            k.lines.push_back(jgt::rebuild_used_words(r.matches, r.online));
+            const std::string cover = jgt::rebuild_cover_words(r.coverage, r.cpu_fill);
+            if (!cover.empty()) k.lines.push_back(cover);
+            for (size_t a0 = 0; a0 < r.note.size();) {   // the notes, one line each (jgt::join_notes)
+                size_t b0 = r.note.find('\n', a0); if (b0 == std::string::npos) b0 = r.note.size();
+                if (b0 > a0) k.lines.push_back(r.note.substr(a0, b0 - a0));
+                a0 = b0 + 1;
+            }
+            if (!r.other_side.empty()) k.lines.push_back("To fight it: put " + r.other_side + " on the other side with Quick Select, then Start Ghost Match.");
+            else k.lines.push_back("Pick Start Ghost Match to fight it, or My Ghost to shape it.");
+            k.pa = 1; rb_fill_ = 1;
+            refresh();   // the ghost is there now: the Workshop's rows, the advice
+            say("Your ghost is made from " + jgt::count_word(int(r.matches), "match", "matches"));
+        } else if (r.cancelled) {
+            k.title = "Making stopped"; k.lines.push_back("Nothing was saved."); rb_fill_ = 0;
+        } else {
+            k.title = "Ghost not made"; k.lines.push_back(jgt::make_fail_words(r.why)); k.lines.push_back("Nothing was saved."); rb_fill_ = 0;
+        }
+        for (std::string& l : k.lines) l = jgt::tip(jgt::no_record(l), 120);
+        card_ = k; card_adv_ = nullptr; card_on_ = true; gen_++;
+        return;
+    }
     if (r.ok) {
         k.title = "Your ghost is rebuilt";
         k.lines.push_back(jgt::rebuild_used_words(r.matches, r.online));

@@ -363,6 +363,25 @@ too. Not tested: a real second controller, 4K, the EU and JP discs, a rollback m
 - Ghost Training (`feat_ghost_training.cpp`, offline only): a Ghost category with Start Ghost Match, Record my fights (off
   until the player agrees; writes `JSP_GHOST_RECORD=1`) and My Ghost's Workshop. The ghost is a CPU built from recorded
   fights (`jsp_ghost*.h`, `installer/tools/ghost_build.py`).
+- Make my ghost (2026-12-23; host tests written, not compiled and not run in the game): a player with no ghost of their own for
+  the fighter they are using (Player 1's) has a Make my ghost row under Record my fights (`G_MAKE`; practice and after-match pages, never
+  in a ghost match or a drill). It counts the player's own recorded matches as that fighter, whoever the opponent was (Player 1's pad, 45 s or longer: the rules
+  `jgw::own_rec` already uses for a rebuild) and its value names the fighter ("Goku: 3 of 5"). Under 5 it is a read-only "3 of 5 matches" line whose help says what to do (turn on
+  Record my fights, fight N more); from 5, Cross opens the rebuild's confirm card, then its progress card (Circle cancels) and a
+  result card. The same `jgb::Job` builds it under the player's tag: `JSP_GHOST_NAME_P1` when set, else the fixed name `MyGhost`
+  (never the Windows user name; the recordings keep an empty tag, which counts as the player's own), to
+  `<ghosts folder>\<tag>_<fighter id>.jghost.new`, then moves it to `<tag>_<fighter id>.jghost` (`_2`, `_3` when that is taken)
+  without replacing a file, reads it back and picks it, so Start Ghost Match and My Ghost unlock when the opponent is the same fighter. When it is another fighter the result card says to put
+  the new ghost's fighter on the other side with Quick Select, and Start's locked help says it too ("You have a ghost of Goku: put Goku
+  on the other side with Quick Select"); the row does not swap fighters itself (Quick Select runs only through its own category and the
+  game's Re-select flow). A failed or cancelled build
+  removes the temp file. The ghost goes in the first folder the list reads (`<exe folder>\ghosts`, made when missing). The
+  player's steps, with no file edit: tick Remastered menus (settings window Display tab, or Port Settings Display page; applies
+  at the next start); in 1 Player Training open the pause menu, Ghost page, Record my fights (agree); fight 5 matches of 45 s or
+  more as the fighter to make a ghost of (any opponent); pause, Make my ghost, Cross, Cross; then, if the opponent is another
+  fighter, put the fighter you made the ghost of on the other side with Quick Select (it allows the same character twice) and
+  Start Ghost Match. A ghost called `MyGhost` counts as the player's own only if its id is noted in `ghost_progress.txt` (a local `# own ghost <id>` line added when Make my ghost or a rebuild finishes, never put in the shared file), so a downloaded `MyGhost` does not; a player who set a name keeps the old rule (the alias alone). Ids are read a few milliseconds at a time and kept for the session; until all are read the row stays away, and a damaged file does not count. Limits: setting `JSP_GHOST_NAME_P1` later makes
+  `MyGhost` no longer count as yours (a new ghost is offered under the new name); the other rows of the page still follow the opponent's fighter, who is the one the ghost plays; the ghost picker lists at most 64 .jghost files (a known limit, unchanged), so a new ghost beyond them is saved but not listed, and the result card says so; whether the player has a ghost of a fighter is read from every ghost's header instead; nothing new is written to `play_settings.txt`.
 - Tested: 1x and 4x, English, French and Spanish; 1 Player and 2 Players with Player 2 pausing; a rollback run of the
   Training route wrote no `[tswap]`, `[trainmenu]` or `[trainopt]` line. Not tested: a real second controller, the EU and
   JP discs.
