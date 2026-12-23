@@ -43,8 +43,10 @@
 //      names the game builds for the ids 19, 20, 21 (loose_name_ok); a "file" source is checked by sha256, an "alias" names an
 //      uncompressed row of a CPK; an .acb needs its .awb of the same stem in the same mod (the ACB carries the AWB's hash). The later mod wins
 //      a path (a "[mods] conflict" line); a group (or a pair) that loses a member is dropped whole. A loose file is gameplay: the path and the
-//      sha256 of the bytes served are in the digest. jsp_mods.cpp serves them through a toolkit path hook (patch 6504, ps3emu/fs_path_ops.h)
-//      and the virtual-file provider (6502); the game-folder copy of the same path, if any, loses to the mod's.
+//      sha256 of the bytes served are in the digest (except the tips load_mod_set aliases on its own for an added fighter from its card_as,
+//      else logo_as, donor: those follow from the roster line and the player's archive and are not in it). jsp_mods.cpp serves them
+//      through a toolkit path hook (patch 6504, ps3emu/fs_path_ops.h) and the virtual-file provider (6502); the game-folder copy of the
+//      same path, if any, loses to the mod's.
 // ASSUMPTION: CRI does not check an entry's FileSize against the header's EnabledPackedSize/EnabledDataSize (2x the sum of the FileSize
 // values on the US disc; the header row is left as it is, so a smaller replacement leaves them unchanged). The first in-game run of a
 // smaller replacement tests it. The same holds for a grown archive (allow_append): the header's ContentSize, EnabledDataSize and
@@ -464,6 +466,51 @@ inline bool loose_name_ok(const std::string& path)
         return t == l + "_m.pak" || t == l + "_v.pak";
     }
     return false;
+}
+// True when the lower-case loose key `key` is a loading-screen tip of fighter `id` (the shared image or a language's title/message pack).
+// Based on a patch from a community patch series shared with the project.
+// Contributed under the project's MIT licence with the author's agreement.
+inline bool tip_path_is_for(const std::string& key, int id)
+{
+    static const char kBase[] = "progress/game/loading_game/tips/";
+    if (id < 0 || id > 999 || key.compare(0, sizeof kBase - 1, kBase) != 0) return false;
+    const std::string fn = key.substr(key.rfind('/') + 1);
+    char tag[16];
+    std::snprintf(tag, sizeof tag, "_chara_%03d_000_", id);
+    return fn.compare(0, 18, "loading_game_tips_") == 0 && fn.find(tag) != std::string::npos;
+}
+// ENHANCEMENT (roster): if `entry` is a loading-screen tip for `donor` in partition_op_progress_ps3.cpk, write the corresponding path
+// for added fighter `slot` into `out` and return true. Matches both the shared image and per-language title/message packs.
+inline bool tip_donor_to_slot(const std::string& entry, int donor, int slot, std::string& out)
+{
+    if (donor < 0 || donor > 999 || slot < 0 || slot > 999) return false;
+    const std::string le = lower(entry);
+    static const char kBase[] = "progress/game/loading_game/tips/";
+    if (le.compare(0, sizeof kBase - 1, kBase) != 0) return false;
+    const size_t slash = le.rfind('/');
+    const std::string fn = le.substr(slash + 1);
+    size_t id_pos = std::string::npos;
+    if (slash == sizeof kBase - 2) {
+        static const char pre[] = "loading_game_tips_chara_";
+        if (fn.compare(0, sizeof pre - 1, pre) == 0) id_pos = slash + 1 + (sizeof pre - 1);
+    } else {
+        const size_t prev_slash = le.rfind('/', slash - 1);
+        if (prev_slash != sizeof kBase - 2) return false;
+        for (const char* kind : { "loading_game_tips_title_chara_", "loading_game_tips_mes_chara_" }) {
+            const size_t n = std::strlen(kind);
+            if (fn.compare(0, n, kind) == 0) { id_pos = slash + 1 + n; break; }
+        }
+    }
+    if (id_pos == std::string::npos || entry.size() < id_pos + 14) return false;
+    char d3[4], s3[4];
+    std::snprintf(d3, sizeof d3, "%03d", donor);
+    std::snprintf(s3, sizeof s3, "%03d", slot);
+    if (le.compare(id_pos, 3, d3) != 0 || le.compare(id_pos + 3, 5, "_000_") != 0) return false;
+    const size_t tail = le.size();
+    if (le.compare(tail - 6, 6, "_m.pak") != 0 && le.compare(tail - 6, 6, "_v.pak") != 0) return false;
+    out = entry;
+    out.replace(id_pos, 3, s3);
+    return true;
 }
 // The path relative to data/PS3 a guest path names, or "" when it is none: a path with ".../data/PS3/<rest>" after the device (/dev_bdvd/PS3_GAME/USRDIR,
 // /dev_hdd0/game/<folder>/USRDIR, /app_home/...), or a bare relative path that starts in one of the archive folders (the form CRI is seen to use on a miss
@@ -1557,6 +1604,54 @@ inline ModSet load_mod_set(Io& io, const std::string& list_text, const Options& 
                            f.card_as >= 0 ? fmt(", card as %d", f.card_as).c_str() : "");
             }
             log.push_back(fmt("[mods] %s: roster adds %llu fighter(s): %s", st.id.c_str(), (unsigned long long)st.m.roster.size(), ids.c_str()));
+        }
+    }
+
+    // ENHANCEMENT (roster): auto-alias missing loading-screen tips for added fighters from their donor in partition_op_progress_ps3.cpk.
+    // The disc has no tip files for added slots (19..21), and when the game picks an added fighter for the loading screen it spins forever
+    // on a white screen waiting for the missing pack (ASSUMPTION: a contributor's report, not yet seen in a maintainer run). Any tip already served by a mod (loose) or present in the archive is left untouched.
+    // The aliases are not in the digest: they follow from the roster line (in it) and the player's own archive, and only fill a loading screen.
+    // A fighter with no donor (neither card_as nor logo_as) and no tip of its own cannot be filled: that is logged, the hang stays.
+    if (!set.roster.empty()) {
+        const std::string prog_name = "partition_op_progress_ps3.cpk";
+        auto ai = archives.find(prog_name);
+        if (ai == archives.end()) ai = archives.emplace(prog_name, load_archive(io, prog_name)).first;
+        const Archive& pa = ai->second;
+        if (pa.ok) {
+            std::set<std::string> pa_lower;
+            for (const auto& kv : pa.index) pa_lower.insert(lower(kv.first));
+            for (const RosterFighter& f : set.roster) {
+                const int donor = f.card_as >= 0 ? f.card_as : f.logo_as;
+                if (donor < 0) continue;
+                int added = 0;
+                for (const auto& kv : pa.index) {
+                    std::string slot_path;
+                    if (!tip_donor_to_slot(kv.first, donor, f.id, slot_path)) continue;
+                    const std::string key = lower(slot_path);
+                    if (pa_lower.count(key) || set.loose.count(key)) continue;
+                    const TocRow& d = pa.rows[kv.second];
+                    if (d.size != d.extract || d.size == 0 || pa.toc_offset + d.offset + d.size > pa.file_size) continue;
+                    LooseServed ls;
+                    ls.path = slot_path;
+                    ls.mod_id = "roster-tips";
+                    ls.archive = prog_name;
+                    ls.src = pa.toc_offset + d.offset;
+                    ls.len = d.size;
+                    hash_source(io, true, prog_name, ls.src, ls.len, ls.content);
+                    set.loose.emplace(key, std::move(ls));
+                    ++added;
+                }
+                if (added > 0)
+                    log.push_back(fmt("[mods] roster fighter %d: auto-aliased %d missing loading-screen tip file(s) from donor %d", f.id, added, donor));
+            }
+        }
+        for (const RosterFighter& f : set.roster) {
+            if (f.card_as >= 0 || f.logo_as >= 0) continue;
+            bool own = false;
+            for (const auto& kv : set.loose) if (tip_path_is_for(kv.first, f.id)) { own = true; break; }
+            if (!own)
+                log.push_back(fmt("[mods] roster fighter %d: no loading-screen tips (no card_as or logo_as donor and no loose tip file): a loading screen "
+                                  "that picks this fighter can hang on a white screen", f.id));
         }
     }
 
