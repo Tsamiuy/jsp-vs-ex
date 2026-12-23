@@ -2,7 +2,7 @@
 
 Find what you see, then follow the fix. Setup refusals with a code (`D1` to `S1`) are in [INSTALL.md](INSTALL.md#what-setup-refuses).
 
-Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Controller does not work](#controller-does-not-work) · [Black bars or a stretched picture](#black-bars-or-a-stretched-picture) · [Resolution went down by itself](#resolution-went-down-by-itself) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
+Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [First fight is black or waits after a new install](#first-fight-is-black-or-waits-after-a-new-install) · [Controller does not work](#controller-does-not-work) · [Black bars or a stretched picture](#black-bars-or-a-stretched-picture) · [Resolution went down by itself](#resolution-went-down-by-itself) · [Windows or antivirus warns](#windows-or-antivirus-warns) · [Where the logs are](#where-the-logs-are) · [Support bundle](#support-bundle) · [Report a bug](#report-a-bug)
 
 ## Setup stops
 
@@ -18,6 +18,13 @@ Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Contr
 - **Fix:** click **Build again** in the Start menu. If that does not help, make a support bundle.
 - **Only the opening movie is black:** setup did not copy the movie decoder files from your RPCS3, or they are from another version. Builds after 0.8.0 skip the movie after a few seconds; in older builds press a button to skip it.
 - **Log:** `game\run\launcher_log.txt`, `play_stdout.txt` and `play_stderr.txt` in the install folder.
+
+## First fight is black or waits after a new install
+
+- **You see:** on the very first fight after an install, the end of the loading fade lasts a few seconds longer (about 4 seconds on the PC it was tried on). With the wait turned off, or with the wait cut short, that fight is black for 8 to 13 seconds with only parts of the HUD, while it already runs.
+- **Cause:** a new install has no shader cache (`shader_cache.bin`, `pipelines.bin`) yet. The game waits until the shaders of the scene are built, and draws it complete. It waits at most 30 seconds, and longer on a PC with few cores. Later starts do not wait, and rollback or online sessions never wait.
+- **Fix:** nothing is needed; wait for the fight to start. To get the old behaviour back (a black first fight, no wait), add the line `BUILD_HOLD=0` to `play_settings.txt`.
+- **Log:** the `[HOLD]` lines in `game\run\play_stderr.txt` (`frame held ... ms` says how long the wait was).
 
 ## Controller does not work
 

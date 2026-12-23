@@ -910,7 +910,7 @@ int aa_mode(uint32_t rt_off)
     return st == 0x13 || st == 0x14 || fight_hud_up() ? (m | sh) : 0;
 }
 
-/* ATMOS_HAZE / ATMOS_RAYS / ATMOS_DUST / ATMOS_SKY / ATMOS_LOG (toolkit 8061/8062, off by default): the atmosphere
+/* ATMOS_HAZE / ATMOS_RAYS / ATMOS_DUST / ATMOS_SKY / ATMOS_LOG (toolkit 8061, off by default): the atmosphere
  * passes run after the scene is copied into the HUD's target, in fights only (the same test as aa_mode), so menus
  * and the HUD are left alone. Read-only: it reads the scene step, it writes nothing. */
 int atmos_mode(uint32_t rt_off)
