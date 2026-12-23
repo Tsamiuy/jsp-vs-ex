@@ -814,8 +814,19 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
      * on screen), where no fight HUD part sits; looked at after the name tags, which have the same width but
      * are taller and also come off screen (vb7 log). Seen in this frame or the one before. */
     static bool banner_prev = false, banner_cur = false;
+    /* The K.O. slots (2026-12-19, issues 360 / 261): at a K.O. the win gauge shows the knocked-out fighter's round portrait
+     * under its left end (ring box -0.926,0.370..-0.636,0.762 shrinking to -0.870,0.513..-0.703,0.740; face -0.960,0.356..
+     * -0.632,1.154 to -0.891,0.505..-0.701,0.967), burns it and lands a "K.O.!!" text there (-0.864,0.564..-0.464,0.775); a
+     * second K.O. while the first still shows uses a second row 0.333 lower. The ring's and the second row's centres are below
+     * the top line (0.65), so at a smaller HUD size they kept their place and size while the face and the bars moved: the
+     * portrait came apart. The game draws these pieces right after the gauge's bars and before its next full-screen pass, so
+     * that span tells them: ko_slots is set by a bar piece (a top piece off the centre, 0.3 wide or more) and ends at the
+     * next full-screen pass. In the span a piece goes with the top cluster by how far left its centre is (full at -0.6,
+     * none at 0): the big "K.O.!!" that flies in from the screen's centre keeps its size there and arrives at the slot's. */
+    static bool ko_slots = false;
     static float s_bbox[4] = { 0, 0, 0, 0 };   /* UI_SCALE_DBG: the first banner piece of the frame */
     if (box[2] - box[0] > 1.8f && box[3] - box[1] > 1.8f) {   /* full-screen pass */
+        ko_slots = false;
         /* only the scene copy (exactly -1..1) starts a frame; other big quads
          * (fades, the vs5 overlay at +-1.05) come later in the same frame */
         if (box[0] > -1.001f && box[1] > -1.001f && box[2] < 1.001f && box[3] < 1.001f) {
@@ -844,7 +855,14 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
           bcx > 0.15f && bcx < 0.35f && bw > 0.3f && bw < 0.45f)
       { if (!banner_cur) { s_bbox[0] = box[0]; s_bbox[1] = box[1]; s_bbox[2] = box[2]; s_bbox[3] = box[3]; } banner_cur = true; } }
     const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f;
-    if (cy > 0.65f) { *ax = 0.0f; *ay = 1.0f; return s; }                  /* top: y < 126 px (bars, emblem, its pointer) */
+    if (cy > 0.65f) {                                                      /* top: y < 126 px (bars, emblem, its pointer) */
+        if ((cx < -0.25f || cx > 0.25f) && box[2] - box[0] >= 0.3f) ko_slots = true;
+        *ax = 0.0f; *ay = 1.0f; return s;
+    }
+    if (ko_slots && cy > -0.2f && cx < 0.0f) {                              /* the K.O. slots under the left bar */
+        const float t = cx <= -0.6f ? 1.0f : cx / -0.6f;
+        *ax = 0.0f; *ay = 1.0f; return 1.0f - (1.0f - s) * t;
+    }
     /* 3v3: a third fighter's face icon in the player block sits just above the partner icon, centre y -0.44 / -0.39 (boxes
      * -0.714,-0.501..-0.629,-0.387 and -0.724,-0.502..-0.628,-0.269 measured at 50 %), above the bottom line below, so it
      * kept its full size at a smaller HUD size. Small pieces left of x -0.6 down to y -0.3 go with the bottom-left block. */
