@@ -557,8 +557,9 @@ struct Progress {
         Progress p; size_t a = 0;
         while (a < text.size()) {
             size_t b = text.find('\n', a); if (b == std::string::npos) b = text.size();
-            const std::string l = text.substr(a, b - a); a = b + 1;
-            if (l.empty() || l == "\r") continue;
+            std::string l = text.substr(a, b - a); a = b + 1;
+            while (!l.empty() && l.back() == '\r') l.pop_back();   // text() writes the line end again: a kept \r made every kept line one longer per save
+            if (l.empty()) continue;
             Row r;
             if (l[0] != '#' && p.rows.size() < kMaxProgress && split_row(l, &r)) p.rows.push_back(r); else p.other.push_back(l);
         }
