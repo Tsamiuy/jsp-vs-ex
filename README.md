@@ -149,7 +149,7 @@ See [Features: Input](docs/FEATURES.md#input-modes), [PlayStation pads](docs/FEA
 
 ## Known issues
 
-Heavy fights can drop to about 20 frames per second. The Training freeze after Return to character select and two online freezes are open. The default build needs a CPU with AVX2. The full list, with the build each affects and a workaround where there is one, is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Status is tracked in [issue #9](https://github.com/Tsamiuy/jsp-vs-ex/issues/9).
+Most PCs run fights at 30 frames per second; very old ones may be lower, even at the lowest graphics settings. Two online freezes are open. The default build needs a CPU with AVX2. The full list, with the build each affects and a workaround where there is one, is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Status is tracked in [issue #9](https://github.com/Tsamiuy/jsp-vs-ex/issues/9).
 
 <p align="center"><img src="assets/divider-glow.png" width="900" alt=""></p>
 
