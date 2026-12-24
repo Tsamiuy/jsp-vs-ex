@@ -14,7 +14,7 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 #### Added
 
-- **Discord status.** `jsp_discord.cpp` shows the screen, the two teams of a fight, mode, KOs, stage and the size of the online room over the local Discord app's pipe; off unless `JSP_DISCORD_APP_ID` is set, `JSP_DISCORD_LOG=1` writes each change to the log without Discord, `JSP_DISCORD=0` turns it off. Taken from the drafts #248 and #249, without Join, Invite and the other player's name. Tested: host test of the texts; on a Windows PC with the log switch. Not tested: with Discord, online. (#PR)
+- **Discord status.** `jsp_discord.cpp` shows the screen, the two teams of a fight, mode, KOs, stage and the size of the online room over the local Discord app's pipe; off unless `JSP_DISCORD_APP_ID` is set, `JSP_DISCORD_LOG=1` writes each change to the log without Discord, `JSP_DISCORD=0` turns it off. Taken from the drafts #248 and #249, without Join, Invite and the other player's name. Tested: host test of the texts; on a Windows PC with the log switch. Not tested: with Discord, online. (#406)
 
 ## [0.9.0] - 2026-12-24
 
