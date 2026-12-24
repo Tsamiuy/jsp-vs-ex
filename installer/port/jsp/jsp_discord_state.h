@@ -152,7 +152,7 @@ inline Activity build(const JspPresenceRaw& r, const Online& o, const Track& t, 
     const Phase ph = phase(r, o, t);
     if (r.fight) {
         const std::string m = matchup(r);
-        a.details = m.empty() ? "In battle" : m;
+        a.details = r.paused ? "Paused" : m.empty() ? "In battle" : m;
         a.state = (ph == Phase::Fight || o.session) ? "Online match" : offline_mode(r);
         if (r.ko[0] >= 0 && r.ko[1] >= 0 && r.ko[0] <= 20 && r.ko[1] <= 20)
             a.state += " - " + std::to_string(r.ko[0]) + "-" + std::to_string(r.ko[1]) + " KOs";

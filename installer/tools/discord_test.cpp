@@ -47,6 +47,10 @@ int main()
     CHECK(build(f, off, t).state == "Training - 2-1 KOs");
     f.training = 0; f.stage = -1; f.ko[0] = f.ko[1] = -1;
     CHECK(build(f, off, t).state == "Free Battle");
+    f.paused = 1;
+    a = build(f, off, t, 1000);
+    CHECK(a.details == "Paused" && a.state == "Free Battle" && a.start == 1000);
+    f.paused = 0;
     unit(f, 200, 0, 3); unit(f, 201, 1, 3);
     CHECK(build(f, off, t).details == "Luffy, Naruto (+Neuro) vs Goku, Ichigo (+Kumagawa)");
     JspPresenceRaw u; u.fight = 1;

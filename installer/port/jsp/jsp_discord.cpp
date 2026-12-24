@@ -123,7 +123,7 @@ void run(std::string app_id, bool log)
         jdp::note(track, r, o);
         uint64_t fight_s = jdp::fight_start(clock, r.fight != 0, jdp::lineup_sig(r), now, (uint64_t)time(nullptr));
         if (r.fight) last_fight = r;
-        else if (last_fight.fight && jdp::hold_fight(clock, r, now)) { r = last_fight; fight_s = clock.start_s; }
+        else if (last_fight.fight && jdp::hold_fight(clock, r, now)) { const int paused = r.paused; r = last_fight; r.paused = paused; fight_s = clock.start_s; }
         const jdp::Activity act = jdp::build(r, o, track, fight_s);
         const std::string j = activity_json(act, start_s);
         if (log && j != logged) {
