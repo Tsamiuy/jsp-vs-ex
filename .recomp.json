@@ -8,8 +8,8 @@
     "serial": "BLUS31519"
   },
   "project": "jsp-vs-ex",
-  "status": "in-progress",
-  "x-version": "0.8.0",
+  "status": "released",
+  "x-version": "0.9.0",
   "targets": ["Windows"],
   "toolchain": ["ps3recomp"],
   "approach": "Static recompilation of the PPU code and the SPU jobs with ps3recomp, HLE system libraries, Direct3D 12 RSX backend",
