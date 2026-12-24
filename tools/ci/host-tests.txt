@@ -83,6 +83,7 @@ posix   | installer/tools/net_session_driver_test.py
 posix   | installer/tools/stepper_test.sh
 posix   | installer/tools/snapshot_ring_test.sh
 posix   | installer/tools/thread_audit_test.sh
+posix   | installer/tools/discord_test.sh
 posix   | installer/tools/host_abort_test.sh
 posix   | installer/tools/net_debug_gate_test.sh
 posix   | installer/tools/net_team_rule_test.sh
@@ -134,6 +135,7 @@ exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_
 exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
 exclude | installer/tools/port_menu_test.cpp | compiled and run by port_menu_test.sh
 exclude | installer/tools/net_online_test.cpp | compiled and run by net_online_test.sh
+exclude | installer/tools/discord_test.cpp | compiled and run by discord_test.sh
 exclude | installer/tools/net_repsn_test.cpp | compiled and run by net_repsn_test.sh
 exclude | installer/tools/net_repsn_client_test.cpp | compiled and run by net_repsn_test.sh
 exclude | installer/tools/version_line_test.cpp | compiled and run by version_line_test.sh

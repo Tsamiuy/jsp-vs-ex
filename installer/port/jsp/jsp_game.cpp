@@ -59,6 +59,7 @@
 #include "ps3emu/error_codes.h"
 #include "ppu_recomp.h"     /* ppu_context, vm_base */
 #include "jsp_region.h"
+#include "jsp_discord.h"     /* the Discord status: what is on screen */
 #include "jsp_lod_lifetime.h"
 #include "jsp_overlay_api.h"   /* the port overlay (toolkit patch 2517): the Training readout */
 #include "jsp_train_readout.h"
@@ -4581,9 +4582,79 @@ static void tex_patch_all(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt)
     mp_tex_upload(off, w, h, fmt);
 }
 
+/* ENHANCEMENT (Discord status, jsp_discord.cpp): what is on screen, taken on the game's own thread (game_pad_filter) twice a
+ * second and handed to the status thread under a lock. Read only; nothing here runs unless the status is on. */
+volatile bool g_presence_on = false;
+std::mutex& g_presence_mu = *new std::mutex;   /* never destroyed (exit() under the status thread) */
+JspPresenceRaw g_presence;
+
+bool presence_readable(uint32_t ea, uint32_t n)
+{
+    MEMORY_BASIC_INFORMATION mi;
+    return VirtualQuery(vm_base + ea, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+           (uint8_t*)mi.BaseAddress + mi.RegionSize >= vm_base + ea + n;
+}
+
+void presence_tick()
+{
+    static int stage = -1;
+    static bool main_seen = false;
+    static unsigned long long next = 0;
+    if (on_stagesel()) { const uint32_t v = vm_read32(g_seen_stage.obj + 0x6C); stage = v < 12u ? (int)v : -1; }
+    const bool main_list = main_list_open();
+    if (main_list) { stage = -1; main_seen = true; }   /* other modes choose their stage without stage select */
+    const unsigned long long now = GetTickCount64();
+    if (now < next) return;
+    next = now + 500;
+    JspPresenceRaw r;
+    const bool hud = fight_hud_up();
+    r.fight = hud ? 1 : 0;
+    r.main_list = main_list ? 1 : 0;
+    r.menu = !hud && in_menu_scene() ? 1 : 0;
+    r.title = !hud && !main_seen && vm_read32(0x0094DEC4u) == 3u ? 1 : 0;
+    r.charsel = on_charsel() ? 1 : 0;
+    r.stagesel = on_stagesel() ? 1 : 0;
+    r.training = g_training_mode ? 1 : 0;
+    r.stage = stage;
+    { const uint32_t row = vm_read32(0x00956550u); r.menu_row = row <= 8u ? (int)row : -1; }
+    if (hud) {
+        const uint32_t w0 = vm_read32(0x008D3888u - 0x7A90u);
+        const uint32_t world = (w0 >= 0x00010000u && w0 < 0x01000000u && !(w0 & 3u)) ? vm_read32(w0) : 0u;
+        if (world >= 0x10000000u && world < 0x60000000u && !(world & 3u) && presence_readable(world, 0x60u + 6u * 0x94u)) {
+            bool seen[6] = {};
+            for (uint32_t t = 0; t < 2; t++)
+                for (uint32_t k = 0; k < 4 && r.units < 6; k++) {
+                    const int32_t u = (int32_t)vm_read32(world + 0x34u + t * 0x18u + k * 4u);
+                    if (u < 0 || u > 5 || seen[u]) continue;
+                    const uint32_t rec = world + 0x60u + 0x94u * (uint32_t)u;
+                    const uint32_t team = vm_read32(rec + 0x0Cu), role = vm_read32(rec + 0x08u);
+                    if (team != t || role < 1u || role > 3u) continue;   /* the list and the unit disagree: not trusted */
+                    seen[u] = true;
+                    r.u_chr[r.units] = (int)(vm_read32(rec) >> 16);
+                    r.u_team[r.units] = (int)team;
+                    r.u_role[r.units] = (int)role;
+                    r.units++;
+                }
+        }
+        /* the KO score, only when the KO counters were already found (a KO count other than 3, a rollback match) */
+        int ko[2] = { -1, -1 };
+        for (int s = 0; s < 2; s++) {
+            const uint32_t a = g_ko_counter[s];
+            if (a < 0x10000000u || a >= 0x20000000u || (a & 3u) || !presence_readable(a, 0x2Cu) || vm_read32(a) != 0x00876558u) break;
+            const int32_t cnt = (int32_t)vm_read32(a + 0x24u), lim = (int32_t)vm_read32(a + 0x28u);
+            if (cnt < 0 || cnt > 20 || lim < 1 || lim > 20 || cnt > lim) break;
+            ko[s] = cnt;
+        }
+        if (ko[0] >= 0 && ko[1] >= 0) { r.ko[0] = ko[0]; r.ko[1] = ko[1]; }
+    }
+    std::lock_guard<std::mutex> lk(g_presence_mu);
+    g_presence = r;
+}
+
 void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (port == 0) { shadow_range_tick(); fps_counter_apply(); }
+    if (port == 0 && g_presence_on) presence_tick();
     if (port == 0 && g_ghost_rec_on && on_stagesel()) { g_ghost_stage = (int)vm_read32(g_seen_stage.obj + 0x6C); g_ghost_time = (int)vm_read32(g_seen_stage.obj + 0x78); }   /* the ghost recorder's header (read only) */
     if (!(jsp_ps_active && jsp_ps_active())) {   /* the feature files (not while the Port Settings screen is up) */
         if (train_menu_pad && train_menu_pad(port, b, lx, ly)) return;   /* the Training pause menu is up (feat_training_menu.cpp) */
@@ -4898,6 +4969,12 @@ extern "C" int jsp_fight_hud_up(void) { return fight_hud_up() ? 1 : 0; }
 extern "C" SeenScreen* jsp_seen_charsel(void) { return &g_seen_charsel; }
 extern "C" SeenScreen* jsp_seen_main_screen(void) { return &g_seen_main; }
 extern "C" int jsp_on_charsel(void) { return on_charsel() ? 1 : 0; }
+extern "C" void jsp_game_presence_on(void) { g_presence_on = true; }
+extern "C" void jsp_game_presence(JspPresenceRaw* out)
+{
+    std::lock_guard<std::mutex> lk(g_presence_mu);
+    *out = g_presence;
+}
 extern "C" int jsp_on_stagesel(void) { return on_stagesel() ? 1 : 0; }
 extern "C" int jsp_training_active(void) { return training_active() ? 1 : 0; }
 extern "C" int jsp_training_fight_scene(void) { return training_fight_scene() ? 1 : 0; }
