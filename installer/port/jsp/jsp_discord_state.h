@@ -65,7 +65,7 @@ inline Phase phase(const JspPresenceRaw& r, const Online& o, const Track& t)
     return Phase::Offline;
 }
 
-// One team of the fight: leader, then partner, joined with " & "; with_support adds " (+Support)". "" when no fighter has a known name.
+// One team of the fight: leader, then partner, joined with ", " (some names hold a "&"); with_support adds " (+Support)". "" when no fighter has a known name.
 inline std::string team_text(const JspPresenceRaw& r, int team, bool with_support)
 {
     std::string t, sup;
@@ -75,7 +75,7 @@ inline std::string team_text(const JspPresenceRaw& r, int team, bool with_suppor
             if (r.u_team[i] != team || r.u_role[i] != role) continue;
             const char* nm = jnames::fighter_name(r.u_chr[i]);
             if (!nm) continue;
-            if (!t.empty()) t += " & ";
+            if (!t.empty()) t += ", ";
             t += nm;
         }
     for (int i = 0; i < n && with_support; i++)
@@ -87,7 +87,7 @@ inline std::string team_text(const JspPresenceRaw& r, int team, bool with_suppor
     if (!t.empty() && !sup.empty()) t += " (+" + sup + ")";
     return t;
 }
-// "Luffy & Naruto vs Goku & Ichigo", red first, with the Supports when that fits; "" when a team is unknown.
+// "Luffy, Naruto vs Goku, Ichigo", red first, with the Supports when that fits; "" when a team is unknown.
 inline std::string matchup(const JspPresenceRaw& r)
 {
     for (bool sup : {true, false}) {
@@ -122,9 +122,11 @@ inline uint64_t fight_start(FightClock& c, bool fight, uint32_t sig, uint64_t no
     if (sig) c.sig = sig;
     return c.start_s;
 }
-// Keep showing the fight while the HUD is gone for a moment and no other screen is up, so the profile does not flip back and forth.
-inline bool hold_fight(const FightClock& c, const JspPresenceRaw& r, uint64_t now_ms, uint64_t hold = 6000)
+// Keep showing the fight while the HUD is gone for a moment and no other screen is up, so the profile does not flip back and forth, and
+// for as long as the pause menu is up (the pause does not count towards a new fight).
+inline bool hold_fight(FightClock& c, const JspPresenceRaw& r, uint64_t now_ms, uint64_t hold = 6000)
 {
+    if (!r.fight && c.in && r.paused) { c.last_ms = now_ms; return true; }
     return !r.fight && c.in && !r.charsel && !r.stagesel && !r.title && !r.main_list && now_ms - c.last_ms < hold;
 }
 

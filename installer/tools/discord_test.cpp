@@ -39,7 +39,7 @@ int main()
     f.fight = 1; f.menu_row = 3; f.stage = 0;
     unit(f, 0, 0, 1); unit(f, 4, 0, 2); unit(f, 7, 1, 1); unit(f, 15, 1, 2);
     Activity a = build(f, off, t, 1000);
-    CHECK(a.details == "Luffy & Naruto vs Goku & Ichigo");
+    CHECK(a.details == "Luffy, Naruto vs Goku, Ichigo");
     CHECK(a.state == "Free Battle - Planet Namek" && a.start == 1000 && a.party_id.empty());
     f.ko[0] = 2; f.ko[1] = 1;
     CHECK(build(f, off, t).state == "Free Battle - 2-1 KOs - Planet Namek");
@@ -48,7 +48,7 @@ int main()
     f.training = 0; f.stage = -1; f.ko[0] = f.ko[1] = -1;
     CHECK(build(f, off, t).state == "Free Battle");
     unit(f, 200, 0, 3); unit(f, 201, 1, 3);
-    CHECK(build(f, off, t).details == "Luffy & Naruto (+Neuro) vs Goku & Ichigo (+Kumagawa)");
+    CHECK(build(f, off, t).details == "Luffy, Naruto (+Neuro) vs Goku, Ichigo (+Kumagawa)");
     JspPresenceRaw u; u.fight = 1;
     CHECK(build(u, off, t).details == "In battle");
     CHECK(stage_name(11) && std::string(stage_name(11)) == "Yoshiwara Paradise" && !stage_name(12) && !stage_name(-1));
@@ -91,6 +91,9 @@ int main()
     CHECK(fight_start(c, true, 2, 8000, 107) == 107);      // a new line-up
     CHECK(fight_start(c, false, 0, 30000, 129) == 0);
     CHECK(fight_start(c, true, 2, 31000, 130) == 130);     // the same line-up after a long gap
+    JspPresenceRaw p; p.paused = 1;
+    for (uint64_t ms = 33000; ms <= 61000; ms += 2000) CHECK(fight_start(c, false, 0, ms, ms / 1000) == 0 && hold_fight(c, p, ms));
+    CHECK(fight_start(c, true, 2, 62000, 161) == 130);     // a long pause is the same fight
 
     std::printf(g_fail ? "discord_test: FAILED\n" : "discord_test: ok\n");
     return g_fail;

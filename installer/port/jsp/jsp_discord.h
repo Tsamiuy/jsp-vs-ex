@@ -6,12 +6,13 @@
 
 // What is on screen. jsp_game.cpp takes it on the game's own thread, read only; the status thread copies it.
 struct JspPresenceRaw {
-    int title = 0;          // the title screen at startup (scene 3 before the main menu was ever up)
+    int title = 0;          // startup, before the main menu was ever up: logos, tips and the title screen
     int main_list = 0;      // the main menu's list is up
     int menu = 0;           // any menu scene (no fight HUD, scene below the loading steps)
     int charsel = 0;        // character select is up
     int stagesel = 0;       // stage select is up
     int fight = 0;          // the fight HUD was drawn in the last half second
+    int paused = 0;         // the game's pause menu is up (the HUD is gone then)
     int training = 0;       // the Training menu row was taken (g_training_mode)
     int stage = -1;         // stage select's value (+0x6C) when it was last up, forgotten at the main menu; -1 = not seen
     // The fight's own battle units, read only while the fight HUD is up: world W = *(*(TOC-0x7A90)), per team a list of 4 unit indices at

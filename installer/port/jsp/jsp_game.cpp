@@ -4611,7 +4611,8 @@ void presence_tick()
     r.fight = hud ? 1 : 0;
     r.main_list = main_list ? 1 : 0;
     r.menu = !hud && in_menu_scene() ? 1 : 0;
-    r.title = !hud && !main_seen && vm_read32(0x0094DEC4u) == 3u ? 1 : 0;
+    r.title = !hud && !main_seen && in_menu_scene() ? 1 : 0;   /* the waiting title is not the same scene as its first seconds */
+    r.paused = pause_up() ? 1 : 0;
     r.charsel = on_charsel() ? 1 : 0;
     r.stagesel = on_stagesel() ? 1 : 0;
     r.training = g_training_mode ? 1 : 0;
