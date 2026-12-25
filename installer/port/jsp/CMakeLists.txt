@@ -239,6 +239,7 @@ add_executable(${PROJECT_NAME}
     jsp_session_startup.cpp # ENHANCEMENT: actual startup state; no session/ACK activation
     jsp_lod_lifetime.cpp # verified emitted entries + actual loader-buffer identity
     jsp_roster.cpp # ENHANCEMENT: roster section of mod.json (added fighters on the character select), only with a roster mod
+    jsp_discord.cpp    # ENHANCEMENT: the status on the player's Discord profile, off unless JSP_DISCORD_APP_ID is set
     jsp_hdtex.cpp      # ENHANCEMENT: the disc-locked HD texture pack (off by default, HD_TEXTURES=1 on; toolkit 7996 g_hdtex_provider)
     jsp_mods_cpksize.cpp  # ENHANCEMENT (grown archives): updates the US 1.00 image's CPK archive size table
     jsp_mods.cpp       # ENHANCEMENT: the mods folder (mods.txt, JSP_MODS_LIST/JSP_MODS_DIR, JSP_MODS=0 off): virtual CPK archives through toolkit patch 6502

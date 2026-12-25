@@ -87,6 +87,7 @@ void     ppu_sysprx_register(void);           /* boot-critical CRT (sys_initiali
 void     ppu_fs_register(void);               /* cellFs over the real game directory */
 void     lv2_init_syscalls(void);             /* the lv2 syscall table */
 void     cellGame_init_from_paramsfo(const char* sfo_path);   /* libs/system/cellGame.c */
+extern "C" void jsp_discord_start(void);                         /* jsp_discord.cpp */
 extern "C" void jsp_mp_init(const char* title_id);                /* feat_menu_pages.cpp: the disc's title id gates the two-page Main Menu */
 extern "C" void jsp_hdtex_init(const char* disc_root, const char* title_id);   /* jsp_hdtex.cpp: the disc-locked HD texture pack (toolkit 7996) */
 const char* cellGame_get_title_id(void);                     /* libs/system/cellGame.c: PARAM.SFO's TITLE_ID */
@@ -875,6 +876,7 @@ int main(int argc, char** argv)
      * virtual-file hook; with no list or JSP_MODS=0 it registers nothing. Before the PPU table and jsp_rollback_after_table: the rollback
      * build word folds in the mod set, and a gameplay set switches the game's own online off before the guest can start it. */
     jsp_mods_init(ppu_vfs_root, argv[1], cellGame_get_title_id());
+    jsp_discord_start();   /* ENHANCEMENT (Discord status, jsp_discord.cpp): off unless JSP_DISCORD_APP_ID or JSP_DISCORD_LOG=1 is set */
     jsp_mp_init(cellGame_get_title_id());   /* ENHANCEMENT (feat_menu_pages.cpp): the disc decides whether the two-page Main Menu runs, before the menu is set up */
     jsp_hdtex_init(ppu_vfs_root, cellGame_get_title_id());   /* ENHANCEMENT (HD textures P3, jsp_hdtex.cpp): off by default, HD_TEXTURES=1 on; checks the pack against the disc on its own thread */
 
