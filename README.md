@@ -126,10 +126,10 @@ Nothing goes online unless you turn online play on in the Online settings (Port 
 | Keyboard, mouse or controller, with a launcher to rebind keys | [Features: Input](docs/FEATURES.md#input-modes) |
 | A two-page Main Menu (Battle Modes, J-Customize, J-Point Shop, Gallery, Options), on by default | [Features: Main Menu](docs/FEATURES.md#main-menu-pages) |
 | 3v3 Free Battle (three fighters per team, six in the fight), on by default | [Features: 3v3](docs/FEATURES.md#free-battle-3v3) |
-| Training Mode in Free Battle, with a menu in the game's own art for CPU behaviour, position resets, Quick Select and more | [Features: Training](docs/FEATURES.md#training-mode) |
-| Ghost Training (offline): fight a ghost that plays like a recorded player, built from fights you choose to record | [Features: Ghost Training](docs/FEATURES.md#ghost-training) |
-| The game's own Online Battle over a self-hosted re-psn server (experimental, opt-in, newer tree) | [docs/ONLINE.md](docs/ONLINE.md) (quick start) |
-| Coming soon: online matches with rollback netcode, spectating and lobbies | [Roadmap, section 4](docs/ROADMAP.md) |
+| Training Mode in Free Battle, with a standing dummy and no KO; the Remastered menus box (off by default) adds a restyled menu with CPU behaviour, position resets, Quick Select and more | [Features: Training](docs/FEATURES.md#training-mode) |
+| Ghost Training (offline): fight a ghost that plays like a recorded player, built from fights you choose to record (needs the Remastered menus box) | [Features: Ghost Training](docs/FEATURES.md#ghost-training) |
+| The game's own Online Battle over an open-net server, formerly re-psn (experimental, opt-in; a public server is the default, or host your own) | [docs/ONLINE.md](docs/ONLINE.md) (quick start) |
+| In progress: online matches with rollback netcode (an experimental version is in, off by default). Planned: spectating and lobbies | [Roadmap, section 4](docs/ROADMAP.md) |
 | Coming soon: more match options (1v1, and 3v3 in other modes) | [Roadmap, section 3](docs/ROADMAP.md) |
 
 <p align="center"><img src="assets/divider-glow.png" width="900" alt=""></p>

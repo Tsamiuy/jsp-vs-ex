@@ -17,7 +17,7 @@ The ✅ items were first checked on the earlier port on the ps3recomp v0.15 tool
 | ✅ | **Long sessions:** the fight freeze (capped log counters overflowed after minutes in a fight) is fixed; a 30-minute scripted run and a 20-minute normal session had no freeze ([details](FEATURES.md#long-sessions)) |
 | 🔧 | A fight that stayed a flat brown screen on one launch was seen once and not reproduced |
 | ✅ | The glow layer around effects was compared with RPCS3 screenshots and matches, so no fix was needed (by eye, not a pixel comparison) ([details](FEATURES.md#effects-glow)) |
-| ✅ | Tagged pre-releases: 0.1.0 to 0.4.0 ([releases](https://github.com/Tsamiuy/jsp-vs-ex/releases)) |
+| ✅ | Tagged releases: 0.1.0 to 0.9.0, normal releases (not pre-releases) since 0.8.0 ([releases](https://github.com/Tsamiuy/jsp-vs-ex/releases)) |
 
 ## 2. Display and controls  🔧
 
@@ -69,7 +69,7 @@ each frame. How it works and the plan, with what we use and fall back to: [ROLLB
 pick.
 Every gameplay option in a match is the same for all players; ranked uses one fixed rule set.
 
-- 🔧 **The game's own Online Battle over a [re-psn](https://github.com/undecuple/re-psn) server** (a fork of psnr) (experimental, opt-in; how
+- 🔧 **The game's own Online Battle over an [open-net](https://github.com/undecuple/open-net) server** (formerly re-psn, a fork of psnr; a public server is the default) (experimental, opt-in; how
   to try it: `installer/README.md`, "Online Battle"): in a test of two copies on one PC, both reached a Friendly Match
   room and played into the fight. Play testers report online matches on their Windows PCs since 0.1.0 (no logs yet); the EU build, two real PCs with different settings or versions, and the Impossible mode online are not tried
 - 🔧 **Online matches with rollback netcode** (experimental, opt-in; how to try it: [ROLLBACK.md, section 5](ROLLBACK.md#5-try-it-experimental-direct-ip-rollback)):

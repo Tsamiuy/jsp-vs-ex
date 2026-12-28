@@ -16,7 +16,7 @@ Contents: [Setup stops](#setup-stops) · [Black screen](#black-screen) · [Contr
 - **You see:** the game starts and the window stays black.
 - **Cause:** not known in general; the first run may have failed, or the graphics driver lacks Direct3D 12.
 - **Fix:** click **Build again** in the Start menu. If that does not help, make a support bundle.
-- **Only the opening movie is black:** setup did not copy the movie decoder files from your RPCS3, or they are from another version. Builds after 0.8.0 skip the movie after a few seconds; in older builds press a button to skip it.
+- **Only the opening movie is black:** setup did not copy the movie decoder files from your RPCS3, or they are from another version. Since 0.9.0 the game skips the movie after a few seconds; in older versions press a button to skip it.
 - **Log:** `game\run\launcher_log.txt`, `play_stdout.txt` and `play_stderr.txt` in the install folder.
 
 ## Controller does not work
