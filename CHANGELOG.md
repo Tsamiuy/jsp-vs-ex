@@ -4,6 +4,10 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ## [Unreleased]
 
+### Technical changes
+
+- **Docs:** the README, the roadmap, the feature list, `KNOWN_ISSUES.md` and the troubleshooting page now name the release each item shipped in (up to 0.9.0), call the online server open-net (formerly re-psn) with a public server as the default, and say that the restyled Training menu is off by default and that an experimental rollback version is in; the table in `docs/notes/STATUS.md` is marked as history. Docs only.
+
 ## [0.9.0] - 2026-12-24
 
 ### For players

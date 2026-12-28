@@ -1,6 +1,8 @@
-# Status (top refreshed 2026-10-30; dated log below, newest at the end)
+# Status (history: the table is from 2026-10-30; dated log below, newest at the end)
 
-## Right now (2026-10-30)
+## State on 2026-10-30 (v0.15 port)
+
+For the current state see [FEATURES.md](../FEATURES.md), [ROADMAP.md](../ROADMAP.md) and [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md).
 
 From the entries at the end of this file and FINDINGS.md; nothing re-tested for this refresh.
 
