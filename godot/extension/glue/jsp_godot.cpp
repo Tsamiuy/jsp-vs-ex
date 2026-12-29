@@ -46,6 +46,7 @@
 #include <psapi.h>
 #include "bone_pose.h"
 #include "godot_input.h"
+#include "frame_times.h"
 #include "rd_live_api.h"
 extern "C" int ps3_savedata_busy(void); /* cellSaveData.c */
 
@@ -486,6 +487,7 @@ public:
                 (unsigned long)GetCurrentProcessId());
         const char* mode = getenv("GODOT_RD");
         const bool wants_rd = mode && *mode == '1';
+        ft_begin(); /* JSP_FRAME_TIMES */
         if (!rsx_godot_register() && wants_rd) {
             const String dll = String(env.get("GODOT_RD_SHADERC", ""));
             m_start_error =
@@ -887,6 +889,7 @@ public:
             rd->capture_timestamp("jsp_copy");
             rd->texture_copy(m_rid[s], m_own, Vector3(), Vector3(), m_size, 0, 0, 0, 0);
             rd->capture_timestamp("jsp_copied");
+            ft_row(FT_GODOT, (uint32_t)v, 0.0, 0.0);
         }
         if (m_new) {
             m_used[2] = m_used[1];
@@ -930,6 +933,7 @@ public:
             m_tex.unref();
         }
         if (g_godot_rd) rsx_godot_close();
+        ft_end();
         if (rd && m_own.is_valid()) rd->free_rid(m_own);
         m_own = RID();
         for (int i = 0; i < GBR_SLOTS; i++) {

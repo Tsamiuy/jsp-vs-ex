@@ -8,6 +8,8 @@
  *    does not take kernel32's for them. */
 #include <windows.h>
 #include <stdio.h>
+#define FRAME_TIMES_IMPL
+#include "frame_times.h"
 
 volatile LONG g_jsp_host_ended = 0;
 volatile LONG g_jsp_host_exit_code = 0;
