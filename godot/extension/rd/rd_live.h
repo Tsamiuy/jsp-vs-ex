@@ -12,6 +12,7 @@
  * play. The game may be at most LIVE_AHEAD presents ahead of Godot. */
 #pragma once
 #include "rd_live_api.h"
+#include "../glue/frame_times.h"
 #include <new>
 #include <utility>
 extern "C" void rsx_draw_engine_cache_stats(u32 out[4]);
@@ -50,6 +51,7 @@ struct Batch {
     std::vector<Chunk> c;
     size_t bytes = 0;
     bool present = false;
+    u32 no = 0; /* with present: the picture's number */
     Arena ar[A_N];
     u32 base[2] = {}, gen[2] = {};
 };
@@ -194,6 +196,7 @@ static void publish(bool present)
 {
     if (L.cur.c.empty() && !present) return;
     L.cur.present = present;
+    L.cur.no = (u32)L.n_present + 1; /* the number lv_present gives this picture */
     AcquireSRWLockExclusive(&L.lock);
     L.bytes += L.cur.bytes;
     L.pub.push_back(std::move(L.cur));
@@ -1252,11 +1255,13 @@ static void lv_present(void*, u32 s)
         waited = true;
         SleepConditionVariableSRW(&L.ran, &L.lock, 200, 0);
     }
+    const double w = waited ? now_ms() - t : 0.0;
     if (waited) {
         L.n_wait++;
-        L.wait_ms += now_ms() - t;
+        L.wait_ms += w;
     }
     ReleaseSRWLockExclusive(&L.lock);
+    ft_row(FT_GAME, (uint32_t)L.n_present, 0.0, w);
 }
 
 static bool drain();
@@ -1424,6 +1429,7 @@ static bool drain()
 {
     const double t = now_ms();
     bool any = false;
+    u32 last = 0; /* the newest picture drawn in this pass */
     AcquireSRWLockShared(&L.lock);
     int todo = (int)L.frames;
     ReleaseSRWLockShared(&L.lock);
@@ -1440,6 +1446,7 @@ static bool drain()
         any = true;
         end_list();
         upload(b);
+        if (b.present) last = b.no;
         for (Chunk& c : b.c)
             for (u32 o = 0; o < c.used;) {
                 CmdHdr* q = (CmdHdr*)(c.p + o);
@@ -1474,6 +1481,12 @@ static bool drain()
         L.run_ms += ms;
         L.n_run++;
         if (ms > L.run_max) L.run_max = ms;
+        static double part; /* a picture's work can come in several passes */
+        part += ms;
+        if (last) {
+            ft_row(FT_GODOT, last, part, 0.0);
+            part = 0.0;
+        }
     }
     return any;
 }

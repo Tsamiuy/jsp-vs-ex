@@ -122,6 +122,7 @@ posix   | installer/tools/ghost_profile_test.sh
 all     | installer/tools/ghost_stats_test.py
 posix   | installer/tools/ghost_tune_test.sh
 posix   | installer/tools/ghost_ui_test.sh
+posix   | godot/tests/frame_times_test.py {scratch}
 all     | installer/tools/refresh_match_test.py
 windows | installer/tools/hdpak_test.sh {scratch} {launcher}
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
@@ -180,5 +181,6 @@ exclude | installer/tools/ghost_drill_test.cpp | compiled and run by ghost_drill
 exclude | installer/tools/ghost_profile_test.cpp | compiled and run by ghost_profile_test.sh
 exclude | installer/tools/ghost_tune_test.cpp | compiled and run by ghost_tune_test.sh
 exclude | installer/tools/ghost_ui_test.cpp | compiled and run by ghost_ui_test.sh
+exclude | godot/tests/frame_times_test.c | compiled and run by frame_times_test.py
 exclude | godot/extension/rd/rd_selftest.h | part of the Godot extension (its drawing self-test needs Godot and a graphics card)
 exclude | installer/tools/hdpak_test.cpp | compiled and run by hdpak_test.sh

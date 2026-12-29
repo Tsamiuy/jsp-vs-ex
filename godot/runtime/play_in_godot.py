@@ -118,6 +118,8 @@ def options():
             'focus. --background means focus')
     ap.add_argument('--limit', help='look for a new picture and draw at most so many times a second, for windows '
             'nobody plays in; default: no limit')
+    ap.add_argument('--times', action='store_true',
+            help='write one row for each picture to times-<way>.csv in the play folder (for frame_times.py)')
     ap.add_argument('--env', action='append', default=[], metavar='KEY=VALUE',
             help='one more switch for the port; may be given several times')
     a = ap.parse_args()
@@ -431,6 +433,8 @@ def main():
         env['JSP_LIVE_LINK'] = os.environ.get('JSP_LIVE_LINK', 'jsplive_%d' % os.getpid())
         if a.ready_shaders:
             ready_shaders(a, to)
+    if a.times:
+        env['JSP_FRAME_TIMES'] = slashes(os.path.join(a.play, 'times-%s.csv' % a.way))
     for kv in a.env:
         k, _, v = kv.partition('=')
         env[k] = v

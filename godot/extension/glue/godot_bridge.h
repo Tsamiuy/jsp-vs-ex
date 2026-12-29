@@ -5,6 +5,7 @@
  * shared textures, which Godot (D3D12 driver) opens and shows. On with GODOT_BRIDGE=1. A slot is never written while
  * Godot may still read it (hold mask), and never read before the copy is done (shared fence). The copy is timed on the
  * GPU with timestamps. */
+#include "frame_times.h"
 #define GBR_SLOTS 6
 
 typedef struct {
@@ -182,6 +183,7 @@ static void gbr_after_execute(void)
     s_gbr.n_copied++;
     ReleaseSRWLockExclusive(&s_gbr.lock);
     s_gbr.cur = -1;
+    ft_row(FT_GAME, (uint32_t)v, 0.0, 0.0);
     __atomic_store_n(&s_gbr.ready, 1, __ATOMIC_RELEASE);
 }
 

@@ -58,6 +58,10 @@ Steps
      <new folder>.work/log.txt, fix the reported files and run the command again. After a hard stop, restore
      override.cfg.before-shaders to override.cfg in the live folder if that backup exists.
 
+  6. Optional, to measure how evenly it runs: add --times to any of the starts, play the same part each time, close the window, then
+         python frame_times.py <play folder>/times-bridge.csv <play folder>/times-draw.csv
+     Compare runs with a visible window only; a hidden or minimised one gives other times.
+
 What comes out (in the play folder)
   gamedata            the save copy
   project             the Godot project of "bridge" and "draw", with a copy of jsp.dll
@@ -65,6 +69,7 @@ What comes out (in the play folder)
   run-<way>           the folder the game runs in
   play_settings.txt   the port's settings, copied once; changes made in the game's settings screen stay here
   config.json         what the script told the game
+  times-<way>.csv     with --times: one row for each picture (extension/glue/frame_times.h says what the columns are)
   stdout.txt, stderr.txt, godot.txt, godot_out.txt   logs of the last start
 
 More choices: python play_in_godot.py --help lists every option, for example --windowed, --window-at and --own-hdd0.
