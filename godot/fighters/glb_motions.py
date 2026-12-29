@@ -1,6 +1,7 @@
 """Write J-Stars motions straight into a .glb made by the model reader (Blender keys them far too slowly: one fighter
 with 217 motions did not finish in 10 minutes). The .glb's bone rests equal the game's (checked per bone below).
-glTF node value: translation = rest + motion, rotation = rest * motion, scale = motion. Linear, seconds = frame / 30."""
+glTF node value: translation = rest + motion, rotation = rest * motion, scale = motion.
+Linear, seconds = frame / 30."""
 import json, math, struct
 import san
 

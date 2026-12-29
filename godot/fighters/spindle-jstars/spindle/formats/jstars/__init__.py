@@ -1,10 +1,12 @@
-"""J-Stars Victory VS+ (PS3) readers. A first try, written on the player's own files; see srd.py for the format.
+"""J-Stars Victory VS+ (PS3) readers; see srd.py for the format.
 
 jstars.model reads one model: NAME.srd with NAME.srdi and NAME.srdv beside it (the three files of a fighter's
 character_model_NNN_m / _i / _v packs, unpacked into one folder). It gives every mesh with its normals, UVs and
 skin, the skeleton, and the materials with their colour textures, written as .dds files into the "textures" folder.
 
-Not read yet: normal, specular and reflection maps as such (they are recorded on the material only), the shader
+jstars.stage reads one battle stage: mapNN.srd, mapNN.srdv and mapNN_texture.srd / .srdv.
+
+Not read here: normal, specular and reflection maps as such (they are recorded on the material only), the shader
 parameters, the face parts, motions.
 """
 import os
@@ -118,7 +120,8 @@ def _scene(path, model, texmodel, options):
         if v["normals"]:
             spec["normals"] = [list(n) for n in v["normals"]]
         if v["uvs"]:
-            spec["uvs"] = [[[u, 1.0 - t] for u, t in layer] for layer in (v["uvs"], v["uvs2"]) if layer]  # the file stores v down
+            # the file stores v down
+            spec["uvs"] = [[[u, 1.0 - t] for u, t in layer] for layer in (v["uvs"], v["uvs2"]) if layer]
         if mesh["material"] in material_index:
             spec["face_materials"] = [material_index[mesh["material"]]] * len(spec["faces"])
         skinned = bool(bones and v["weights"] and v["joints"] and v["bone_names"])
@@ -149,9 +152,9 @@ def register_readers(registry):
                         options={"textures": Option("folder for the model's textures (.dds)", kind="folder")},
                         description="A fighter or other model: NAME.srd with NAME.srdi and NAME.srdv beside it."))
     registry.add(Reader(id="jstars.stage", title="jstars", label="J-Stars stage (mapNN.srd)", extensions=(".srd",),
-                        read=read_stage, inputs=stage_inputs,
-                        options={"textures": Option("folder for the stage's textures (.dds)", kind="folder")},
-                        description="A battle stage: mapNN.srd with mapNN.srdv and mapNN_texture.srd / .srdv beside it."))
+            read=read_stage, inputs=stage_inputs,
+            options={"textures": Option("folder for the stage's textures (.dds)", kind="folder")},
+            description="A battle stage: mapNN.srd with mapNN.srdv and mapNN_texture.srd / .srdv beside it."))
 
 
 def stage_inputs(path, options):

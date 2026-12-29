@@ -5,8 +5,8 @@ These scripts turn the twelve battle stages of your own copy of the game into fo
 is in this folder, and everything that comes out is made from your copy: keep it on your PC.
 
 What you need
-  - everything from the fighters part of this kit (its folder has to stay beside this one: the archive reader and the
-    converters are there), and its step 1 done: prepare.py, which writes the settings and builds the two shader tools
+  - everything from the fighters part of this kit (its folder has to stay beside this one, or set
+    JSTARS_KIT_FIGHTERS to it: the archive reader and the converters are there), and its step 1 done: prepare.py, which writes the settings and builds the two shader tools
   - the installed game data with partition_op_map_ps3.cpk and partition_op_battle_ps3.cpk (the folder given to prepare.py as --game)
   - your game disc, or its folder (the one that holds PS3_GAME). A disc image has to be mounted. It is read once, for the
     brightness, fog and glow of the stages; that file is not part of the installed data
@@ -21,13 +21,15 @@ Steps
          stage_look.py      light values of all stages            -> stage_look.json
          unpack_stage.py    the stage's files from the archive    -> data/stages/mapNN, data/stages/stageNN
          stage_to_godot.py  shapes, textures, shaders, effects    -> live/stageNN        (in the --out folder given to prepare.py)
-     The last line of each stage tells how many meshes, materials and textures it has. "with game shaders" should be the same
-     number as the materials.
+     The line "mapNN: ..." near the end of each stage tells how many meshes, materials and textures it has. "with game
+     shaders" should be the same number as the materials. Materials that only got a simple stand-in are counted too;
+     report.txt names them ("no fu programs", "shader failed").
   2. Look at one:
          python show_stage.py --godot <Godot .exe> 01
      A window opens, takes two or three pictures of the stage without fighters and closes. They are saved as
      live/stage01_fight.png, _behind.png and, on some stages, _sun.png. Add "--hold 60" to keep the window open for a minute.
-     Godot prints errors about a missing folder fighters/none here; they mean nothing.
+     Godot prints errors about a missing folder fighters/none here; they mean nothing. The viewer's other settings are listed
+     at the top of live/stage_view.gd.
   3. For a live match, go on with the fighters part (step 2) and the runtime part of this kit. The stages are already in the
      right place.
 
@@ -35,7 +37,7 @@ What comes out in live/stageNN
   scene.json       places, materials, lights and distances
   geometry.bin     all shapes
   textures/        .dds pictures
-  shaders/         .gdshader files made from the game's own shader programs
+  shaders/         .gdshader files made from the game's own shader programs; names.txt tells which materials use which file
   effects/         fire, smoke and lights of the stage (only on stages that have them)
   report.txt       what was left out, and why
 

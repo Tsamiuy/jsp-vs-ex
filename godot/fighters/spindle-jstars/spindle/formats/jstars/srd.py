@@ -14,8 +14,8 @@ depth-first order with a depth word, a local 4x3 matrix and the inverse of the w
 import struct
 
 IN_SRDI, IN_SRDV, PLACE = 0x20000000, 0x40000000, 0x1FFFFFFF
-FORMATS = {0x0F: "DXT1", 0x11: "DXT5", 0x13: "DXT5"}  # 0x13: the normal maps, DXT5-sized (channel use not checked)
-SLOT_ROLES = {"COLORMAP0": "base_color"}  # the other slots are recorded as "other"
+FORMATS = {0x0F: "DXT1", 0x11: "DXT5", 0x13: "DXT5"}   # 0x13: the normal maps, DXT5-sized (channel use not checked)
+SLOT_ROLES = {"COLORMAP0": "base_color"}   # the other slots are recorded as "other"
 
 
 class SrdError(ValueError):
@@ -107,7 +107,7 @@ class Model:
         attrs = {}
         for p in range(attr_at, streams_at - 7, 8):
             _, offset, s, usage, layer, _, _ = struct.unpack(">HBBBBBB", d[p:p + 8])
-            attrs[usage, layer] = (s, offset)  # parts with wrinkles, eyes or hair have two sets of texture coordinates
+            attrs[usage, layer] = (s, offset)   # parts with wrinkles, eyes or hair have two sets of texture coordinates
         bone_names = []
         for p in range(bones_at, floats_at - 1, 2):
             at = struct.unpack(">H", d[p:p + 2])[0]
@@ -130,14 +130,14 @@ class Model:
         faces = strips_to_triangles(struct.unpack(f">{n}H", isrc[iat:iat + 2 * n]))
         if faces and max(max(f) for f in faces) >= count:
             raise SrdError(f"mesh {name}: an index points past the vertices")
-        return {"positions": read(1, ">3f", 12), "normals": read(2, ">3f", 12), "uvs": read(4, ">2f", 8), "uvs2": read(4, ">2f", 8, 1),
-                "weights": read(7, ">4f", 16), "joints": read(8, ">4I", 16), "bone_names": bone_names,
-                "faces": faces, "type": mesh_type}
+        return {"positions": read(1, ">3f", 12), "normals": read(2, ">3f", 12), "uvs": read(4, ">2f", 8),
+                "uvs2": read(4, ">2f", 8, 1), "weights": read(7, ">4f", 16), "joints": read(8, ">4I", 16),
+                "bone_names": bone_names, "faces": faces, "type": mesh_type}
 
     @staticmethod
     def _skl(d):
         records_at, count = struct.unpack(">HH", d[4:8])
-        bones, trail = [], []  # trail[depth] = the last bone seen at that depth
+        bones, trail = [], []   # trail[depth] = the last bone seen at that depth
         for i in range(count):
             r = d[records_at + i * 0x80:records_at + (i + 1) * 0x80]
             name_at, _, depth, flag, _ = struct.unpack(">HHHBB", r[:8])
@@ -172,7 +172,8 @@ class Model:
         return header + src[at:at + t["size"]]
 
 
-RAW_FORMATS = (0x01, 0x04)   # 0x01: A8R8G8B8 (stage skies); 0x04: 16-bit, read as A1R5G5B5 (stage plants). Rows read as linear.
+# 0x01: A8R8G8B8 (stage skies); 0x04: 16-bit, read as A1R5G5B5 (stage plants).
+RAW_FORMATS = (0x01, 0x04)
 
 
 def _argb1555(v):
@@ -181,10 +182,32 @@ def _argb1555(v):
     return bytes(((b << 3) | (b >> 2), (g << 3) | (g >> 2), (r << 3) | (r >> 2), a))
 
 
+def _in_rows(data, width, height, mips, size):
+    """Uncompressed pixels as the console keeps them, put into plain rows: a pixel's place takes the bits of x and y
+    in turns, and what is left of the longer side's bits follows."""
+    out, at = [], 0
+    for n in range(mips):
+        w, h = max(1, width >> n), max(1, height >> n)
+        across, down, bit = [0] * w, [0] * h, 0
+        for b in range(max(w, h).bit_length() - 1):
+            for places, side in ((across, w), (down, h)):
+                if side >> (b + 1):
+                    for i in range(side):
+                        places[i] |= (i >> b & 1) << bit
+                    bit += 1
+        for y in down:
+            for x in across:
+                p = at + (x | y) * size
+                out.append(data[p:p + size])
+        at += w * h * size
+    return b"".join(out)
+
+
 def _model_dds_raw(self, t):
     """An uncompressed texture as a 32-bit BGRA .dds (all mips)."""
     src, at = self._buffer(t["place"], t["size"])
-    data = src[at:at + t["size"]]
+    mips = max(t["mips"], 1)
+    data = _in_rows(src[at:at + t["size"]], t["width"], t["height"], mips, 4 if t["format"] == 0x01 else 2)
     if t["format"] == 0x01:
         out = bytearray(len(data))
         out[0::4], out[1::4], out[2::4], out[3::4] = data[3::4], data[2::4], data[1::4], data[0::4]
@@ -192,7 +215,6 @@ def _model_dds_raw(self, t):
         out = bytearray()
         for i in range(0, len(data) - 1, 2):
             out += _argb1555(struct.unpack(">H", data[i:i + 2])[0])
-    mips = max(t["mips"], 1)
     flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | (0x20000 if mips > 1 else 0)
     caps = 0x1000 | (0x400000 | 0x8 if mips > 1 else 0)
     header = struct.pack("<4s7I44x", b"DDS ", 124, flags, t["height"], t["width"], t["width"] * 4, 0, mips)

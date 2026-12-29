@@ -17,5 +17,15 @@ shaderc =
 live =
 ready_shaders =
 
+# A folder with more files for the Godot project, for a port of your own that needs them; empty = none
+extra =
+
 # 1 = 720p, 2 = 1440p; empty = as set in the port, 2 at most
 scale =
+
+# always = controllers count also while another window has the focus, as in the port itself (the same as empty)
+# focus = only while the game's window has it
+pads =
+
+# at most so many looks for a new picture a second, for windows nobody plays in; empty = no limit
+limit =

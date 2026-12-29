@@ -1,8 +1,11 @@
-# The $TRE blocks of a J-Stars stage: nodes (name, depth, matrix), the meshes on them and their named attributes.
+# The $TRE blocks of a J-Stars stage or model: nodes (name, depth, matrix), the meshes on them and their named
+# attributes.
+# Used by stage_to_godot.py, stage_effects.py and parts.py.
 import struct
 
 
 def rsi_data(sub):
+    """The data of a block's $RSI part: names and attributes are in there."""
     return sub[16:16 + struct.unpack('>I', sub[4:8])[0]]
 
 
@@ -19,6 +22,7 @@ def name_hash(text):
 
 
 def attributes(sub):
+    """attribute name -> its bytes"""
     r = rsi_data(sub)
     out = {}
     for i in range(struct.unpack('>H', r[4:6])[0]):
@@ -43,8 +47,10 @@ def counted(raw):
 
 
 def break_links(raw, n):
-    """OpMapBreakObject: per node 0, or type, id, three words, count of next, count of previous, then the name hashes
-    of those pieces (what breaking this one sets off, and what sets this one off). Fits all 1132 models exactly."""
+    """OpMapBreakObject: per node 0, or kind, place of the piece's name in this block, a hash of unknown use, the
+    name hashes of the same piece in the middle and in the far model (1 = none), count of next, count of previous,
+    then the name hashes of those pieces (what breaking this one sets off, and what sets this one off).
+    Per node None or (kind, previous pieces, place of the name, hashes in the middle and far model)."""
     v, out, k = struct.unpack('>%dI' % (len(raw) // 4), raw[:len(raw) // 4 * 4]), [], 0
     for _ in range(n):
         if v[k] == 0:
@@ -52,92 +58,59 @@ def break_links(raw, n):
             k += 1
             continue
         nx, pv = v[k + 5], v[k + 6]
-        out.append((v[k], set(v[k + 7:k + 7 + nx]), set(v[k + 7 + nx:k + 7 + nx + pv])))
+        out.append((v[k], set(v[k + 7 + nx:k + 7 + nx + pv]), v[k + 1], v[k + 3:k + 5]))
         k += 7 + nx + pv
     return out
 
 
-def mark_broken(nodes, links):
-    """nodes[i]['broken'] = a piece that is only there after another one broke, with everything under it.
-    Kinds of pieces: 1 = the whole version, gone at the first hit; 2 = the remains; 3 = a part that can break itself.
-    A part of kind 3 is hidden at the start only if a piece of kind 1 brings it (the damaged version of a wall); parts set
-    off by other parts of kind 3 (the eaves and curtains of a house) stand there from the start."""
-    if len(links) != len(nodes):
-        return
-    root = nodes[0]['name'][1:]
-    by_hash = {}
-    for i, nd in enumerate(nodes):
-        short = nd['name'].split('|', 2)[-1]
-        for text in (short, root + '|' + short):
-            by_hash[name_hash(text)] = i
-    # copies of a model can name their pieces after a model that is not in the file. The hash runs letter by letter and can be
-    # turned back, so every pair (hash, piece) gives the hash of that model name: the one most pairs agree on is it
-    back, votes = pow(0x89, -1, 1 << 32), {}
-    lost = {h for ln in links if ln for h in ln[1] | ln[2] if h not in by_hash}
-    for i, nd in enumerate(nodes):
-        if links[i]:
-            for h in lost:
-                p = h
-                for c in reversed(nd['name'].split('|', 2)[-1].encode('latin1')):
-                    p = (p * back - c) & 0xFFFFFFFF
-                votes.setdefault(p, {})[h] = i
-    for found in sorted(votes.values(), key=len, reverse=True)[:1]:
-        if len(found) > 1:
-            by_hash.update(found)
-    # what is left: pieces of kind 1 are never set off by anything, so a cause nobody sets off is one, if the model has them
-    kinds = {ln[0] for ln in links if ln}
-    set_off = {h for ln in links if ln for h in ln[1]}
-    loose = any(ln and ln[0] == 3 and not ln[2] for ln in links)
+class Pieces:
+    """The breakable pieces of a whole stage. number of a piece = the hash of the name stored with it; the running
+    game knows it by the same number. That name is not always the node's own, and exporters add endings to mesh
+    names, so the number cannot be worked out from those. add() every file of the stage first, then tree() marks its
+    nodes."""
 
-    def first(h):
-        if h in set_off:   # also when the turned-back name found a wrong piece for it
-            return False
-        if h in by_hash and links[by_hash[h]]:
-            return links[by_hash[h]][0] == 1
-        return 1 in kinds and not loose and h not in set_off
+    def __init__(self):
+        self.kinds, self.causes, self.far = {}, {}, {}
 
-    for i, nd in enumerate(nodes):
-        ln, up = links[i], nd['parent']
-        hidden = bool(ln) and (ln[0] == 2 or ln[0] == 3 and any(first(h) for h in ln[2]))
-        nd['broken'] = hidden or (up is not None and nodes[up].get('broken', False))
+    def add(self, blocks):
+        for tag, d, sub in blocks:
+            raw = attributes(sub).get('OpMapBreakObject') if tag == '$TRE' else None
+            if raw:
+                r = rsi_data(sub)
+                for kind, previous, name_at, others in filter(None, break_links(raw, struct.unpack('>H', d[6:8])[0])):
+                    number = name_hash(cstr(r, name_at))
+                    self.kinds[number], self.causes[number] = kind, previous
+                    for h in others:
+                        if h != 1:
+                            self.far.setdefault(h, []).append(number)
 
+    def hidden(self, number):
+        """Is it only there after another one broke? Kinds: 1 = the whole version, gone at the first hit; 2 = the
+        remains; 3 = a part that can break itself. A part of kind 3 is hidden at the start only if a piece of kind 1
+        brings it (the damaged version of a wall); parts set off by other parts of kind 3 (the eaves and curtains of
+        a house) stand there from the start. The piece that brings it can be in another model."""
+        kind = self.kinds[number]
+        return kind == 2 or kind == 3 and any(self.kinds.get(h) == 1 for h in self.causes[number])
 
-def likeness(a, b):
-    """How far two piece names are apart, where the letter for near / middle / far (l, m, s) hardly counts."""
-    free = lambda c: c in 'lmsLMS_'
-    row = [0.0]
-    for c in b:
-        row.append(row[-1] + (0.1 if free(c) else 1.0))
-    for x in a:
-        old, row = row, [row[0] + (0.1 if free(x) else 1.0)]
-        for j, y in enumerate(b):
-            swap = 0.0 if x == y else 0.1 if x in 'lmsLMS' and y in 'lmsLMS' else 1.0
-            row.append(min(old[j] + swap, old[j + 1] + (0.1 if free(x) else 1.0), row[j] + (0.1 if free(y) else 1.0)))
-    return row[-1]
+    def mark(self, nodes, raw, sub):
+        """nodes[i]['pieces'] = numbers of the pieces the node goes with, nodes[i]['broken'] = hidden at the start.
+        Everything under a piece goes with it. Middle and far models have no break links of their own: near models
+        name their nodes, and those go when the near piece goes. The game looks the name up in the whole stage and
+        hides the node of the model, so every place that uses the model loses the part, and two near models can name
+        the same node."""
+        links = break_links(raw, len(nodes)) if raw else [None] * len(nodes)
+        r = rsi_data(sub)
+        for nd, ln in zip(nodes, links):
+            up = nodes[nd['parent']] if nd['parent'] is not None else {}
+            own = [name_hash(cstr(r, ln[2]))] if ln else self.far.get(name_hash(nd['name'])) or up.get('pieces')
+            if own:
+                nd['pieces'], nd['broken'] = own, any(map(self.hidden, own)) or up.get('broken', False)
 
 
-def broken_like(far, near):
-    """Middle and far models have no break links of their own, only the same pieces under almost the same names (a3_l, a3_m,
-    a3_s; pot_af, potM_af). Their broken pieces are hidden like those of the near model (the game draws none of them: saved
-    frame of stage 04). Returns the names of the pieces hidden."""
-    top = lambda nodes: [i for i, nd in enumerate(nodes) if nd['parent'] == 0]
-    known = [(near[i]['name'].split('|')[-1], bool(near[i].get('broken'))) for i in top(near)]
-    if any(nd.get('broken') for nd in far) or not any(b for _, b in known):
-        return []
-    hidden = set()
-    for i in top(far):
-        name = far[i]['name'].split('|')[-1]
-        near_by = min(known, key=lambda k: likeness(name, k[0]))
-        if near_by[1] and likeness(name, near_by[0]) < 2.0:
-            hidden.add(i)
-    for i, nd in enumerate(far):
-        if nd['parent'] in hidden:
-            hidden.add(i)
-        nd['broken'] = i in hidden
-    return [far[i]['name'].split('|')[-1] for i in sorted(hidden) if far[i]['parent'] == 0]
-
-
-def tree(d, sub):
+def tree(d, sub, pieces=None):
+    """The nodes of one $TRE block, parents first: name, parent (its place in the list), matrix (relative to the parent),
+    meshes [name], lightmap (hash of its file name, 0 = none), attr {attribute: words}. With pieces also what
+    Pieces.mark() adds."""
     entries, count = struct.unpack('>HH', d[4:8])
     mat_at = struct.unpack('>I', d[12:16])[0]
     at = attributes(sub)
@@ -145,23 +118,23 @@ def tree(d, sub):
     cols = {k: per_node(v, count) for k, v in at.items() if k != 'OpbbLighMapData' and v and len(v) % (4 * count) == 0}
     nodes, stack = [], []
     for i in range(count):
-        nm, ml, nmesh, depth, _, flags, mi = struct.unpack('>IIBBBBI', d[entries + 16 * i:entries + 16 * i + 16])
+        nm, ml, nmesh, depth, _, _, mi = struct.unpack('>IIBBBBI', d[entries + 16 * i:entries + 16 * i + 16])
         m = struct.unpack('>16f', d[mat_at + 64 * mi:mat_at + 64 * mi + 64])
         meshes = []
         for k in range(nmesh):
-            x, kind = struct.unpack('>II', d[ml + 8 * k:ml + 8 * k + 8])
-            meshes.append((cstr(d, x), kind))
+            meshes.append(cstr(d, struct.unpack('>I', d[ml + 8 * k:ml + 8 * k + 4])[0]))
         del stack[depth:]
         nodes.append({'name': cstr(d, nm), 'parent': stack[-1] if stack else None, 'matrix': m, 'meshes': meshes,
                       'lightmap': lm[i][0] if i < len(lm) and lm[i] else 0,
                       'attr': {k: v[i] for k, v in cols.items()}})
         stack.append(i)
-    # the number a placed-object model is called by (stored as "|model:OpLocatorObjectIndex")
-    for k, v in at.items():
-        if k.endswith(':OpLocatorObjectIndex') and nodes:
-            nodes[0]['object_index'] = struct.unpack('>I', v[:4])[0]
-    # the distances of one placed object are stored under its own name ("|group|object:LODModelInfo"): near up to, middle up to,
-    # 1 = gone beyond, that distance
+    # the number a placed-object model is called by: the one of its top node ("|model:OpLocatorObjectIndex"). Nodes
+    # below can hold one too, left over from the model they were copied from.
+    number = at.get(nodes[0]['name'] + ':OpLocatorObjectIndex') if nodes else None
+    if number:
+        nodes[0]['object_index'] = struct.unpack('>I', number[:4])[0]
+    # the distances of one placed object are stored under its own name ("|group|object:LODModelInfo"): near up to,
+    # middle up to, 1 = gone beyond, that distance
     by_name = {}
     for nd in nodes:
         by_name.setdefault(nd['name'], []).append(nd)
@@ -169,7 +142,6 @@ def tree(d, sub):
         if k.endswith(':LODModelInfo') and len(v) >= 16:
             for nd in by_name.get(k[:-len(':LODModelInfo')], []):
                 nd['attr']['LODModelInfo'] = struct.unpack('>4I', v[:16])
-    raw = at.get('OpMapBreakObject')
-    if raw and nodes:
-        mark_broken(nodes, break_links(raw, count))
+    if pieces and nodes:
+        pieces.mark(nodes, at.get('OpMapBreakObject'), sub)
     return nodes

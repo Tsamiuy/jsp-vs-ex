@@ -1,6 +1,6 @@
 """J-Stars Victory VS+ (PS3) motions: .san files (an SRD container with one $ANM block).
 
-Read from the player's own files (a fighter's battle_character_NNN_m pack, NNN_character_animation_san_m), 2026-12-21.
+Read from the player's own files (a fighter's battle_character_NNN_m pack, NNN_character_animation_san_m).
 All numbers big-endian. Offsets below are from the start of the $ANM block's data (file offset 0x20).
 
 $ANM data
@@ -8,14 +8,14 @@ $ANM data
   +0x04 f32   length in frames (stand 90, rush1_in 8)
   +0x08 u32   offset of the bone track table (0x30)
   +0x0C u32   offset of the scene-node track table (0 = none): same 0x28-byte records, named by scene path.
-              Fighters: |model|bind_equipment1 and the like (sword, scooter, helmet) with no keys at all, so what
-              shows or hides those parts is elsewhere (open). Stages: the pieces of breakables and scattered parts
+              Fighters: |model|bind_equipment1 and the like (sword, scooter, helmet) with no keys at all; what shows
+              or hides those parts is in the table at +0x18. Stages: the pieces of breakables and scattered parts
               (map00_goku.san: 21 pieces of |map00_scatter_goku_|, flying apart with translation and rotation keys)
   +0x10 u32   offset of the camera track table (0 = none): same records, |camera1 in intros, wins and skill
-              cut-ins (translation and rotation keys; field of view and target not found yet)
-  +0x18 u32   offset just past the tables (an empty string)
+              cut-ins (translation and rotation keys; the field of view is in the table at +0x18)
+  +0x18 u32   offset of the table that shows and hides parts and holds the camera's field of view (visibility.py)
   +0x1C u16   bone track count, +0x1E u16 scene-node track count
-  +0x20 u16   camera track count (0 or 1), +0x24 u16 / u16 not known (0..4 / 0x2a9...)
+  +0x20 u16   camera track count (0 or 1), +0x24 u16 record count of the table at +0x18, +0x26 u16 not known
 Track record (bones, nodes and cameras alike), 0x28 bytes each:
   +0x00 u32 name offset (bone name, matches the $SKL names)
   +0x04 u32 translation key count, +0x08 u32 rotation key count, +0x0C u32 scale key count
@@ -30,12 +30,13 @@ Track record (bones, nodes and cameras alike), 0x28 bytes each:
         The left-out one is sqrt(1 - the others squared), positive. The rotation is applied ON TOP of the bone's
         rest rotation (local = rest * motion), it does not replace it: of 17 animated bones with a turned rest, all
         17 hold values near "no rotation", none near the rest. That it works in the bone's
-        own frame is likely, not certain: Luffy's mirrored mouth bones fit to 0.1 degree, a few of Ace's do not
-       . Field order: keys change 3.7 times more smoothly than with the opposite order, and
+        own frame is likely, not certain: Luffy's mirrored mouth bones fit to 0.1 degree, a few of Ace's do
+        not. Field order: keys change 3.7 times more smoothly than with the opposite order, and
         only this order brings both arms down from the T-pose.
   +0x24 u32 scale values: 16 bytes a key, f32 x, y, z, 1.0 (rare: 4 keys in dash_out, 9 in wide1_in).
 A count of 0 means the channel is not animated: the bone keeps its rest value.
-Frame rate: 30 a second (a guess from the game's 30 fps; stand is 90 frames = 3 s).
+Frame rate: the files are read as 30 a second. The game itself plays body motions at 60 steps a second; the live scene
+takes the game's own time, so only a .glb played by itself is too slow.
 """
 import math
 import struct
@@ -66,8 +67,8 @@ def _quat(q):
 
 def read(data):
     """Parse one .san file. Returns {"name", "frames", "fps", "tracks": {bone: {"translation": [(frame, (x, y, z))],
-    "rotation": [(frame, (x, y, z, w))], "scale": [(frame, (x, y, z))]}}, "nodes": {path: track}, "cameras": {path: track}} (tracks of the same shape;
-    a node or camera with no keys has an empty track)."""
+    "rotation": [(frame, (x, y, z, w))], "scale": [(frame, (x, y, z))]}}, "nodes": {path: track}, "cameras": {path:
+    track}} (tracks of the same shape; a node or camera with no keys has an empty track)."""
     if data[:4] != b"$CFH" or data[0x10:0x14] != b"$ANM":
         raise SanError("not a .san motion ($CFH then $ANM expected)")
     A = ANM_DATA
@@ -109,7 +110,8 @@ def read(data):
             "nodes": table_tracks(nodes_at, node_count), "cameras": table_tracks(cams_at, cam_count)}
 
 
-# --- turning a motion into Spindle animation tracks (pose values in each bone's own rest frame) ---------------
+# --- the rest pose, for glb_motions.py ------------------------------------------------------------------------
+
 
 def _inverse_rigid(m):
     r = [[m[j][i] for j in range(3)] for i in range(3)]
@@ -147,15 +149,6 @@ def _qmul(a, b):
             aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
 
 
-def _qconj(q):
-    return (-q[0], -q[1], -q[2], q[3])
-
-
-def _qrot(q, v):
-    p = _qmul(_qmul(q, (v[0], v[1], v[2], 0.0)), _qconj(q))
-    return p[:3]
-
-
 def rest_locals(bones):
     """bones: Spindle skeleton bones ({"name", "parent", "matrix" = world rest, rows}). Returns per bone index its
     local rest rotation (x, y, z, w) and translation."""
@@ -165,71 +158,6 @@ def rest_locals(bones):
         local = m if b["parent"] is None else _mul(_inverse_rigid(bones[b["parent"]]["matrix"]), m)
         out.append((_mat_quat(local), (local[0][3], local[1][3], local[2][3])))
     return out
-
-
-def spindle_animation(motion, skeleton_index, bones, name=None, in_place=False):
-    """One Spindle animation ({"name", "skeleton", "fps", "tracks"}) for a skeleton built from the same fighter.
-    The root bone NULL carries the move's travel (root motion: rush1_hit goes from 1.03 to 2.4 m forward, counted
-    from the start of rush1_in); in_place=True leaves that out, so the fighter stays on the spot.
-    Bone names repeat in J-Stars skeletons; Spindle names the later ones NAME.index, so a track goes to the first."""
-    first = {}
-    for i, b in enumerate(bones):
-        first.setdefault(b["name"], i)
-    rests = rest_locals(bones)
-    tracks = []
-    for bone, ch in motion["tracks"].items():
-        i = first.get(bone)
-        if in_place and bone == "NULL":
-            ch = {k: v for k, v in ch.items() if k != "translation"}
-        if i is None or not ch:
-            continue
-        rq, rt = rests[i]
-        inv = _qconj(rq)
-        frames = sorted({f for key in ch.values() for f, _ in key})
-        track = {"bone": bones[i]["name"], "frames": frames}
-        if "rotation" in ch:
-            # the motion's rotation is already an offset on the rest: Blender's pose value. Spindle wants (w, x, y, z)
-            track["rotation"] = []
-            prev = None
-            for p in (_sample_q(ch["rotation"], f) for f in frames):
-                if prev is not None and sum(a * b for a, b in zip(p, prev)) < 0:
-                    p = tuple(-c for c in p)
-                prev = p
-                track["rotation"].append([p[3], p[0], p[1], p[2]])
-        if "translation" in ch:
-            # the motion's translation is an offset on the rest translation, in the parent's frame
-            track["location"] = [list(_qrot(inv, _sample_v(ch["translation"], f))) for f in frames]
-        if "scale" in ch:
-            track["scale"] = [list(_sample_v(ch["scale"], f)) for f in frames]
-        tracks.append(track)
-    return {"name": name or motion["name"] or "motion", "skeleton": skeleton_index, "fps": motion["fps"],
-            "tracks": tracks}
-
-
-def _span(keys, f):
-    if f <= keys[0][0]:
-        return 0, 0, 0.0
-    for k in range(1, len(keys)):
-        if f <= keys[k][0]:
-            a, b = keys[k - 1][0], keys[k][0]
-            return k - 1, k, (f - a) / (b - a) if b > a else 0.0
-    return len(keys) - 1, len(keys) - 1, 0.0
-
-
-def _sample_v(keys, f):
-    i, j, t = _span(keys, f)
-    a, b = keys[i][1], keys[j][1]
-    return tuple(a[c] + (b[c] - a[c]) * t for c in range(3))
-
-
-def _sample_q(keys, f):
-    i, j, t = _span(keys, f)
-    a, b = keys[i][1], keys[j][1]
-    if sum(x * y for x, y in zip(a, b)) < 0:
-        b = tuple(-c for c in b)
-    q = tuple(a[c] + (b[c] - a[c]) * t for c in range(4))
-    n = math.sqrt(sum(c * c for c in q)) or 1.0
-    return tuple(c / n for c in q)
 
 
 if __name__ == "__main__":

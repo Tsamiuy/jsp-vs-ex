@@ -11,8 +11,15 @@ What you need
   - the installed game data: the folder with partition_op_character_ps3.cpk and partition_op_battle_ps3.cpk
     (USRDIR/data/PS3 of the installed game)
   - Blender 5.2
-  - Spindle, unpacked: https://github.com/undecuple/spindle (version used: main branch, December 2026)
+  - Spindle, unpacked: https://github.com/undecuple/spindle
+    (version used: commit 5fffa52503d51df3f1b7c7eab9f641d661c7faf8)
   - for the match itself: the stages, the extension and the runtime parts of this kit, and Godot 4.7
+
+Folders on Windows
+  Keep the port, disc and installed data in short paths with plain English letters, digits and spaces.
+  The shader tools read wide file names, including long ones. For --out remember that the game itself reads
+  menu files from live/bin. Use a short plain path there too, with full file names under 260 characters.
+  Quote paths with spaces. Run prepare.py again to update the shader tools and the live scene scripts.
 
 Needed for a playable live match
   1. Prepare. Checks the folders, adds the J-Stars reader to a copy of Spindle, builds two small shader tools with the
@@ -33,8 +40,11 @@ Needed for a playable live match
          parts     which parts of a model show, and when                    -> fighters/NNN_name/parts.json
          names     motion numbers of the running game -> motion names       -> motion_names/, live/names/
          effects   hits, smoke, beams and so on with their pictures         -> effects/
-  3. Stages: convert them with the stages part of this kit and put the folders stage00 ... stage11 into <new folder>/live
-     (or make links there). On a stage that is missing, the game's own picture is shown.
+  3. Stages: convert them with the stages part of this kit (stages/STEPS.txt). It writes stage00 ... stage11 straight into
+     <new folder>/live. On a stage that is missing, the game's own picture is shown.
+     Then the rocks and craters that hard hits throw up, a few models for each stage:
+         python stage_rocks.py              (or only some stages: python stage_rocks.py 01 06)     -> live/rocks/
+     Incomplete rock motions are skipped. Run stage_rocks.py again for that stage if the log names a bad file.
   4. Play: follow the runtime part of this kit, way "live", and give it <new folder>/live as the live project folder.
      It adds its own files there (run_live, project.godot and the game's DLL). The live folder has to stay inside <new folder>,
      beside models, fighters and effects; if it is somewhere else, set JSTARS_FIGHTERS_DIR to <new folder>.
@@ -44,12 +54,25 @@ Extras, not needed to play
          python sounds.py shared 028        (no numbers = everything; "size" as the first word only counts)
     -> sounds/<number>/NAME.wav and cues.json (volume, distances, loops). Uses the FFmpeg files of the port.
   - Second forms (names ending in _1) are built together with their character; they are needed when a fighter changes form.
+    So are the models of 14 Ultimate Attack scenes (names ending in _ult).
+
+Finding a wrong picture (settings of the live scene; pass them on with "--env NAME=value" of play_in_godot.py)
+  - NO_FX=1 leaves out all converted effects.
+  - FX_TIME=8 prints how long the effects take (every 40 frames) and every single frame in which they take more than 8 ms.
+  - SKIP_PARTS="skill_005_02 L8 p13,hit_00 L2 p16" leaves out single parts: effect, layer number, place in the layer.
+  - With saved frames (BLOCKS, see the top of live/live_play.gd): FX_LIST=1 prints every effect picture on show with its place,
+    size and colour, FX_DUMP=<file> also writes the bare numbers. The kit has no recorder: the file is what
+    live_link_copy_all() returns (extension/glue/live_link.h), saved frame by frame, one block behind the other.
+  - FX_LAG=2 shows the effects one step earlier (default 1).
 
 Notes
   - Some characters have no model in the game files (019, 020, 021 and 208). They are reported and left out.
-  - models/models.jsonl has one line per model: motions, and motions that did not fit or could not be read.
+  - models/models.jsonl gets one line per model and build, new ones at the end (the last line of a model counts): motions, and
+    motions that did not fit or could not be read.
   - work/ in the output folder is only used while building and can be deleted afterwards.
   - Body motions run at 60 steps a second in the game and are stored with 30 in the .glb files. The live match takes the
     game's own time, so it is right there; when you play a .glb by itself, use twice the speed for body motions.
   - fpdec/ holds small front ends for the toolkit's shader decompilers. spindle-jstars/ is the reader that is added to Spindle and is
     under Spindle's licence (GPL-3.0, see the LICENSE file there).
+  - Several builds side by side: set JSTARS_KIT_SETTINGS to another settings file before a script is started (prepare.py always
+    writes settings.json beside the scripts, so copy that file away first).

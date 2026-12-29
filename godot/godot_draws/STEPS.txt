@@ -6,11 +6,13 @@ The port's own renderer is not used. This is also what "live" builds on: there a
 texts, portraits, menus) from the game, and Godot's own scene stands behind them.
 
 What you need besides jsp.dll
-  - Godot 4.7 for Windows with its Direct3D 12 driver (the normal build has it)
+  - Godot 4.7 for Windows with its Direct3D 12 driver (the normal download has it)
   - shaderc_shared.dll. It turns the game's shaders into the form Godot takes (SPIR-V). It is not part of this kit. Two places:
       * Blender: <Blender folder>\blender.shared\shaderc_shared.dll. The one of Blender 5.2 is the one this was tested with.
       * the Vulkan SDK from LunarG: Bin\shaderc_shared.dll in the folder where the SDK was installed. Not tested here.
-    It must be the 64-bit DLL. Leave it where it is: it may need other DLLs that stand beside it.
+    Use the 64-bit DLL. Leave it beside the other DLLs it needs.
+  - For the automatic shader list keep programs.txt and find_programs.py here, with fighters/jsarc.py in the
+    neighbouring fighters folder. No fighter conversion is needed for draw. Use --no-shader-list to skip extraction.
 
 Steps
   1. Build jsp.dll with the extension part of this kit. The drawing code (folder rd) is always built in; nothing to switch on.
@@ -18,20 +20,36 @@ Steps
   3. Start it with --way draw.
   4. Check that Godot really draws: stdout.txt in the play folder must hold
          GODOT_RD: the game is drawn by Godot's main RenderingDevice (engine on)
-     When it says "no shader compiler, the D3D12 backend draws", the path to the DLL is wrong; the line before gives the reason.
+     If the compiler or draw engine cannot start, the game stops. Read godot.txt and the shaderc lines in stdout.txt.
+     Check the DLL path, version and neighbouring DLLs. --way bridge works without shaderc.
 
-Settings behind it (the start script sets the first four)
+The launcher sets GODOT_RD, GODOT_RD_SHADERC, RSX_RD_CACHE and GODOT_BRIDGE for draw and live.
+It sets RSX_RD_LIST when extraction succeeds. Other settings go in with --env NAME=VALUE.
   GODOT_RD=1              Godot draws
   GODOT_RD_SHADERC=...    the shaderc DLL, full path
   RSX_RD_CACHE=...        folder for finished shaders. Without it every start translates them again.
-  GODOT_BRIDGE=0          off, it belongs to the other way
-  RES_SCALE=1 to 4        picture size, 1 = 1280x720. Tested in this way: 1 and 2.
-  RSX_RD_HUD=1            only the 2D parts are drawn during a match, on a see-through picture. For "live"; alone it leaves the
-                          background empty. From a script: set_hud_only(true) on the JspGame node, and picture_is_hud() tells
-                          whether the picture shown now is such a one.
+                          It also keeps a list of every shader met so far (programs_v1.bin). At the next start all of them are made
+                          while the game comes up, so a match finds them ready.
+  RSX_RD_LIST=...         programs.txt: the shaders the game is known to use, as plain numbers. At the first start they are all
+                          made before the game begins (a key or button skips it). The start script sets it and takes
+                          the programs out of the game; --no-shader-list leaves both out. By hand, ucode_v1.bin in the shader folder:
+                          python find_programs.py GAME_ARCHIVES EBOOT.elf SHADER_FOLDER programs.txt
+                          takes the shader programs out of the installed game, once. SHADER_FOLDER is what RSX_RD_CACHE
+                          names; the start script uses the folder "shaders" in the play folder.
+  RSX_RD_WARM=0           off: shaders are made when they are first needed
+  GODOT_BRIDGE=0          off, it belongs to the "bridge" way
+  RES_SCALE=1 to 4        picture size in whole steps, 1 = 1280x720. Tested in this way: 1 and 2. From the port's own
+                          settings the start script takes 2 at most; --scale is taken as it is.
+  SHADOW_SCALE=1 to 4     how much finer the shadow maps are, or auto (by RES_SCALE). Without it: 2.
+  FX_FULL=1               effect layers at the full picture size instead of the game's half; auto = on from RES_SCALE 2
+  SHARPEN=1 to 100        how strong the sharpening is when the port has it on. Without it: 50.
+  ANISO=2 to 16           the least anisotropic filtering for textures. Without it: what the game asks for.
+
+Not a setting but a call: set_hud_only(true) on the JspGame node draws only the 2D parts during a match, on a see-through
+picture. The "live" way uses it. picture_is_hud() tells whether the picture shown now is such a one.
 
 Needed in project.godot
-  rendering/renderer/rendering_method="mobile"
+  rendering/renderer/rendering_method="mobile" for draw, "forward_plus" for live
   rendering/rendering_device/driver.windows="d3d12"
   rendering/rendering_device/d3d12/max_sampler_descriptors=2048
   rendering/rendering_device/d3d12/max_resource_descriptors=200000
@@ -41,7 +59,24 @@ Needed in project.godot
   threading/worker_pool/max_threads=2
       optional; keeps Godot's helper threads off the cores the game needs
 
+Settings for tests. None is needed to play; most write into stdout.txt.
+  RSX_RD_ASYNC=0          shaders are made in place: the picture waits for them instead of leaving things out
+  RSX_RD_TRACE=1          one line per draw, all the time (very long)
+  RSX_RD_PROBE=<n>        with RSX_RD_TRACE: the depth values behind draw number n, as a small table
+  RSX_RD_PICK=<file>      which draws change one pixel. While the game runs, write "x y" (0 0 to 1279 719) into that file;
+                          it is taken and removed. "-1 0" traces the next few pictures instead.
+  RSX_RD_SHADERS=<folder> the text of every shader is written there. The folder must exist. It holds the game's shaders,
+                          translated: do not pass it on.
+  RSX_RD_NOBIAS=1         no mip bias and no anisotropic filtering
+  RSX_RD_DEPTH_KEEP=1     depth is always copied to the size a pass needs, also when the pass does not use it
+  RSX_RD_HUD_NOW=1        HUD-only pictures start at once, with parts missing until their shaders are ready
+
 Good to know
-  - Each new shader is built when it is first needed, so the first match on a stage can stutter. Later starts take them from the cache.
-  - Memory grows by some tens of MB with each new stage in one sitting.
+  - A shader that is not known yet is built when it is first needed, so in a first match things can be missing for a
+    moment. Later starts make all known shaders while the game comes up (see RSX_RD_CACHE), and with RSX_RD_LIST the
+    first start does too.
+  - What is in the shader folder was made from your copy of the game. Keep it on your PC. It can be deleted at any time;
+    the launcher makes ucode_v1.bin again on the next start with the list enabled.
+  - Memory grows with each stage seen for the first time and then stays level: about 3.2 GB after all twelve, the same after
+    six rounds through them.
   - Not compared with the normal port yet: the Results page, and typing into the game's text panel.

@@ -1,8 +1,12 @@
 # Turn the port toolkit's decompiled RSX programs (HLSL text from fpdec.exe / vpdec.exe) into Godot shading
-# language. Only the forms those two decompilers write are handled; anything else raises ConvError.
+# language. Handles the forms those two decompilers write inside main() and a few close relatives; anything else raises
+# ConvError.
 #
-#   fp_body(hlsl)  -> list of Godot statements for fragment(), the texture units used, the output registers
-#   vp_body(hlsl)  -> list of Godot statements for vertex(), the constant registers used, the outputs written
+#   fp_body(hlsl)  -> (Godot statements for fragment(), ctx)
+#   vp_body(hlsl)  -> (Godot statements for vertex(), ctx)
+#
+# ctx is a dict: the parser collects "units" (texture units read) and "consts" (vertex constant registers read), fp_body
+# and vp_body add "outputs" (which register holds which output).
 #
 # Type rules: every register is a vec4; a swizzle of n letters has width n; dot() and a 1-letter swizzle are
 # floats; HLSL's implicit scalar-to-vector widening is written out where GLSL needs it (comparisons, ternaries).
@@ -13,7 +17,8 @@ class ConvError(Exception):
     pass
 
 
-TOKEN = re.compile(r"\s*(?:(\d+\.\d*(?:[eE][-+]?\d+)?|\d+(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z_0-9]*)|(>=|<=|==|!=|&&|\|\||[-+*/(),.?:<>!\[\]]))")
+TOKEN = re.compile(
+        r"\s*(?:(\d+\.\d*(?:[eE][-+]?\d+)?|\d+(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z_0-9]*)|(>=|<=|==|!=|&&|\|\||[-+*/(),.?:<>!\[\]]))")
 
 
 def tokenize(s):
@@ -30,8 +35,10 @@ def tokenize(s):
 
 
 class Node:
+    """A converted piece of an expression and its width."""
+
     def __init__(self, text, width):
-        self.text, self.width = text, width  # width 1 = float, 2..4 = vecN, 0 = bool scalar, -4 = bvec4
+        self.text, self.width = text, width   # width 1 = float, 2..4 = vecN, 0 = bool scalar, -4 = bvec4
 
 
 def vec(w):
@@ -128,13 +135,9 @@ class Parser:
             if tok[1] == ".":
                 self.take()
                 name = self.take()[1]
-                if name == "Sample" or name == "SampleLevel":
-                    raise ConvError("Sample on a non-texture")
                 if not re.fullmatch(r"[xyzw]{1,4}", name):
                     raise ConvError("member " + name)
-                a = Node("%s.%s" % (a.text, name), len(name) if a.width != 1 else len(name))
-                if a.width == 1 and len(name) > 1:
-                    a = Node("%s(%s)" % (vec(len(name)), a.text.rsplit(".", 1)[0]), len(name))
+                a = Node("%s.%s" % (a.text, name), len(name))
             elif tok[1] == "[":
                 self.take()
                 idx = self.expr()
@@ -173,7 +176,7 @@ class Parser:
                 if t == "float":
                     return Node("float(%s)" % widen(a, 1), 1)
                 if a.width < 0:
-                    return Node(a.text, 4)          # comparison result is already a vec4 of 0/1
+                    return Node(a.text, 4)   # comparison result is already a vec4 of 0/1
                 return Node(widen(a, 4) if a.width != 4 else a.text, 4)
             self.take("(")
             a = self.expr()
@@ -216,12 +219,9 @@ class Parser:
         if name == "input":
             self.take(".")
             m = self.take()[1]
-            if re.fullmatch(r"tc\d", m):
-                ctx.setdefault("inputs", set()).add(m)
+            if re.fullmatch(r"tc\d|col[01]", m):
                 return Node(m, 4)
-            if m in ("col0", "col1"):
-                ctx.setdefault("inputs", set()).add(m)
-                return Node(m, 4)
+            # not carried over from the vertex program; the stage's fog is added by fog_step() (look_params.py)
             if m == "fog":
                 return Node("vec4(0.0)", 4)
             if m == "_rsx_front":
@@ -240,7 +240,8 @@ class Parser:
         if name in ("abs", "sqrt", "saturate", "exp2", "log2", "rsqrt", "frac", "floor", "ceil", "sign", "sin", "cos",
                     "normalize", "ddx", "ddy"):
             a = self.args()[0]
-            fn = {"saturate": "clamp", "rsqrt": "inversesqrt", "frac": "fract", "ddx": "dFdx", "ddy": "dFdy"}.get(name, name)
+            fn = {"rsqrt": "inversesqrt", "frac": "fract", "ddx": "dFdx",
+                    "ddy": "dFdy"}.get(name, name)
             if name == "saturate":
                 return Node("clamp(%s, 0.0, 1.0)" % a.text, a.width)
             return Node("%s(%s)" % (fn, a.text), a.width)
@@ -296,13 +297,14 @@ ASSIGN = re.compile(r"^\s*(float4\s+)?([A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?(?:\.[x
 
 
 def convert_statement(stmt, ctx):
+    """One assignment; the value is made as wide as the place it goes to."""
     stmt = stmt.strip()
     if not stmt:
         return None
     m = ASSIGN.match(stmt)
     if not m:
         raise ConvError("statement: " + stmt[:60])
-    decl, lhs, rhs = m.groups()
+    _, lhs, rhs = m.groups()   # a "float4" in front is dropped: the converters declare all registers first
     n = convert_expr(rhs, ctx)
     w = len(lhs.rsplit(".", 1)[1]) if "." in lhs else 4
     if n.width < 0:
@@ -328,7 +330,7 @@ def statements(body):
 
 
 def fp_body(hlsl):
-    """Fragment program -> (statements, ctx). ctx: units, inputs, outputs {target: register}."""
+    """Fragment program -> (statements, ctx). ctx: units, outputs {target: register}."""
     ctx = {}
     m = re.search(r"\n(?:PSOutput|float4) main\(PSInput input\)[^{]*\{\n(.*)\n\}", hlsl, re.S)
     if not m:
@@ -343,9 +345,7 @@ def fp_body(hlsl):
     body = body.split("PSOutput _out;")[0].split("float4 _o =")[0]
     lines = []
     for st in statements(body):
-        if st.startswith("float4 r[") or st.startswith("float4 h[") or st.startswith("float4 cc0") or st.startswith("for (") or st.startswith("float4 cc1"):
-            continue
-        if re.fullmatch(r"r\[_i\] = \(float4\)0|h\[_i\] = \(float4\)0", st):
+        if st.startswith(("float4 r[", "float4 h[", "float4 cc0", "float4 cc1")):   # declared by make_shader()
             continue
         lines.append(convert_statement(st, ctx))
     ctx["outputs"] = outs
@@ -353,15 +353,14 @@ def fp_body(hlsl):
 
 
 def vp_body(hlsl):
+    """Vertex program -> (statements, ctx). ctx: consts (numbers of the constant registers), outputs {name: register}."""
     ctx = {}
     m = re.search(r"VSOutput main\(VSInput input\) \{\n(.*)\n\s*VSOutput Out;", hlsl, re.S)
     if not m:
         raise ConvError("no vertex main")
     lines = []
     for st in statements(m.group(1)):
-        if re.match(r"(float4 v\[16\]|v\[\d+\]=input|float4 r\[32\]|int4 a0|float4 cc\[2\]|cc\[\d\] =|for \(|r\[_i\]=|o\[_j\]=)", st):
-            continue
-        if st.startswith("int4") or st.startswith("float4 r") or st.startswith("float4 o"):
+        if re.match(r"float4 v\[16\]|v\[\d+\]=input|float4 cc\[2\]|cc\[\d\] =|int4|float4 [ro]", st):   # as above
             continue
         lines.append(convert_statement(st, ctx))
     tail = hlsl[m.end():]
