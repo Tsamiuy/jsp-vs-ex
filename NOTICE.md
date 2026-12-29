@@ -32,6 +32,12 @@ sources at commit `45dac7e5` with two small local additions, each marked "jsp-vs
 licence texts travel with the sources into the installer package (`port\gekkonet\`) and are compiled into the game exe on the
 player's PC. Keep both licence texts with any copy of these files.
 
+## The J-Stars reader for Spindle (GPL-3.0)
+
+`godot/fighters/spindle-jstars/` is this project's J-Stars reader for [Spindle](https://github.com/undecuple/spindle). It is under Spindle's licence,
+GPL-3.0, not under this repository's MIT licence; the licence text is `godot/fighters/spindle-jstars/LICENSE`. The scripts in `godot/` that load it are
+MIT, but whoever passes on the reader together with them follows GPL-3.0 for that combination. The game, its installer and the packages do not contain it.
+
 ## rpcs3_locate
 
 `installer/tools/rpcs3_locate.py` and its test `installer/tools/test_rpcs3_locate.py` are a helper shared between several unofficial ports of PS3 games,
