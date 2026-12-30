@@ -31,6 +31,8 @@
  *       0x00886128 at +0x18 and +0x30) are the burst's 30 s and the 7 s the R3 prompt stays up; both are held at their
  *       start while they run (TRAIN_BURST_HOLD=0: not held), so the prompt stays up and a burst lasts until its
  *       Ultimate Attack. Logged with TRAIN_OPT_LOG=1. TRAIN_BURST=1 (test): On from the start.
+ *   Turbo Mode: Off / On
+ *       The mode of feat_turbo.cpp for this Training. TRAIN_TURBO=1 (test): On from the start.
  * While Select is held in a Training fight, the fighters get no buttons from that pad (Start still pauses).
  * The game itself does not read Select in a fight (it is not in the game's button word, jsp_game.cpp tb_raw).
  * No fighter intros in Training (Training Mode only): the intro scene is ended at its first update, so it never plays and
@@ -69,6 +71,9 @@
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));   // the toolkit's registry of guest functions (jsp_hook_chain.h)
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);   // the lift's tail-call slot: a guest function called from here may leave its last call in it
 
+extern "C" __attribute__((weak)) void turbo_stage(int on);   /* feat_turbo.cpp: Turbo Mode for the fight at hand, or not */
+extern "C" __attribute__((weak)) int turbo_active(void);
+extern "C" __attribute__((weak)) int turbo_there(void);
 extern "C" __attribute__((weak)) int jsp_gt_match(void);   // feat_ghost_training.cpp: 1 = this fight is a ghost match
 extern "C" int jsp_tr_active(void);     // jsp_game.cpp: plain Training (not Turn-based)
 extern "C" int jsp_tr_fight(void);      // a fight's health bars are up
@@ -111,12 +116,22 @@ bool battle_up()
     const uint32_t mp = vm_read32(T - 0x3F9Cu), M = ok(mp) ? vm_read32(mp) : 0u;
     uint32_t B = ok(M) ? vm_read32(M + 4) : 0u;
     if (!B && ok(M)) { const uint32_t m0 = vm_read32(M); B = ok(m0) ? vm_read32(m0 + 0x54) : 0u; }
+    /* The game has two loading screens before a battle: the tips card (class vt 0x00885450) and a timed one (0x008853C0), which also
+     * ends by itself (func_004A2BAC picks: the save's loading counter up to 35 = the tips card, above that even = tips, odd = timed).
+     * +0x10 = 1 while this loading's screen is shown, +0x20 = 1 its end is asked for, +0x24 = 1 the end came. The timed one may have
+     * run out before it was asked, then the asking lasts one update only: so +0x24 counts too, but only on a screen that was seen
+     * unanswered before (an old screen keeps its 1 until func_0041B680 clears it, just after +0x10 = 1). */
+    static uint32_t s_shown = 0;   /* the screen that was seen shown and not yet answered */
+    const uint32_t lp = vm_read32(T + 0x54CCu), L = ok(lp) ? vm_read32(lp) : 0u, O = ok(L) ? vm_read32(L + 0x94) : 0u;
+    const uint32_t vt = ok(O) ? vm_read32(O) : 0u;
+    const bool shown = (vt == 0x00885450u || vt == 0x008853C0u) && vm_read32(O + 0x10) != 0u;
+    const bool answered = shown && vm_read32(O + 0x24) == 1u;
+    if (!shown) s_shown = 0;
+    else if (!answered) s_shown = O;
     if (!ok(B) || s < 5u) g_up_level = 0xBu;
-    else if (s < g_up_level) {
-        const uint32_t lp = vm_read32(T + 0x54CCu), L = ok(lp) ? vm_read32(lp) : 0u, O = ok(L) ? vm_read32(L + 0x94) : 0u;
-        if (ok(O) && vm_read32(O) == 0x00885450u && vm_read32(O + 0x20) == 1u && vm_read32(O + 0x24) == 0u) {
-            g_up_level = s;
-            std::printf("[trainopt] the tips screen asks for its press at scene word %X: the battle counts as up from there\n", s); std::fflush(stdout); }
+    else if (s < g_up_level && shown && ((vm_read32(O + 0x20) == 1u && !answered) || (answered && s_shown == O))) {
+        g_up_level = s;
+        std::printf("[trainopt] the loading screen %08X asks for its press (answered: %d) at scene word %X: the battle counts as up from there\n", vt, answered ? 1 : 0, s); std::fflush(stdout);
     }
     return s >= g_up_level;
 }
@@ -124,7 +139,7 @@ bool layer_free() { return !(jsp_port_menu_overlay_held && jsp_port_menu_overlay
 /* our drawing goes: the layer is closed only when nobody else holds it (a holder's begin() has replaced our drawing already) */
 void layer_close() { if (layer_free()) jsp_overlay_close(); }
 
-enum { ROW_CPU, ROW_RESET_START, ROW_RESET_CLOSE, ROW_SUPPORT, ROW_BURST, ROW_COUNT };
+enum { ROW_CPU, ROW_RESET_START, ROW_RESET_CLOSE, ROW_SUPPORT, ROW_BURST, ROW_TURBO /* the last one: left out without feat_turbo.cpp */, ROW_COUNT };
 enum { CPU_STAND, CPU_GUARD, CPU_JUMP, CPU_ATTACK, CPU_FIGHT, CPU_COUNT };
 const char* const k_cpu[CPU_COUNT] = { "Stand", "Guard", "Jump", "Attack", "Fights back" };
 int g_cpu = envi("TRAIN_CPU", 0) % CPU_COUNT;
@@ -138,6 +153,7 @@ int g_stars = -1;
 int eff_mode() { return g_stars < 0 ? g_cpu : g_stars > 0 ? CPU_FIGHT : (g_cpu > CPU_ATTACK ? CPU_STAND : g_cpu); }
 bool g_nocool = envi("TRAIN_NOCOOL", 0) == 1;   /* Infinite Support: On (no Support cooldown; the row was "Support cooldown: Off") */
 bool g_burst = envi("TRAIN_BURST", 0) == 1;     /* Infinite Victory Burst: On */
+bool g_turbo = envi("TRAIN_TURBO", 0) == 1;     /* Turbo Mode: On (feat_turbo.cpp) */
 
 /* This fight's fighters: their places and where each stood when the fight began. Kept through the pause menu (the
  * health bars are gone there, and jsp_game.cpp forgets its own lists); forgotten when the scene word shows a menu or
@@ -442,18 +458,18 @@ void ask_call(const char* how)
 }
 
 /* feat_training_menu.cpp: the values behind its rows. what: 0 CPU Level (0-5 stars), 1 CPU Behavior (0 Stand, 1 Guard,
- * 2 Jump, 3 Attack), 2 Support cooldown off, 3 Infinite Victory Burst; set < 0 reads. train_opt_reset: 1 the start
+ * 2 Jump, 3 Attack), 2 Support cooldown off, 3 Infinite Victory Burst, 4 Turbo Mode; set < 0 reads. train_opt_reset: 1 the start
  * positions, 2 close together. */
 extern "C" int train_opt_value(int what, int set)
 {
     int* v = what == 0 ? &g_stars : what == 1 ? &g_cpu : nullptr;
-    bool* f = what == 2 ? &g_nocool : what == 3 ? &g_burst : nullptr;
+    bool* f = what == 2 ? &g_nocool : what == 3 ? &g_burst : what == 4 ? &g_turbo : nullptr;
     if (v) {
         if (set >= 0 && *v != set) { *v = set; std::printf("[trainopt] %s %d\n", what == 0 ? "CPU Level" : "CPU Behavior", set); std::fflush(stdout); }
         return what == 0 ? (*v < 0 ? 0 : *v) : (*v > CPU_ATTACK ? CPU_STAND : *v);
     }
     if (f) {
-        if (set >= 0 && *f != (set != 0)) { *f = set != 0; std::printf("[trainopt] %s %s\n", what == 2 ? "Infinite Support" : "Infinite Victory Burst", *f ? "On" : "Off"); std::fflush(stdout); }
+        if (set >= 0 && *f != (set != 0)) { *f = set != 0; std::printf("[trainopt] %s %s\n", what == 2 ? "Infinite Support" : what == 3 ? "Infinite Victory Burst" : "Turbo Mode", *f ? "On" : "Off"); std::fflush(stdout); }
         return *f ? 1 : 0;
     }
     return 0;
@@ -469,7 +485,7 @@ extern "C" void train_opt_reset(int kind)
 extern "C" int train_opt_saved(void) { return g_saved ? 1 : 0; }
 
 extern "C" int train_opt_on(void) { return enabled() ? 1 : 0; }   /* feat_training_menu.cpp: TRAIN_OPTS=0 leaves these rows out of its windows */
-int train_opt_count(void) { return enabled() && !jsp_tr_session() ? ROW_COUNT : 0; }   /* no rows in a rollback run: they would do nothing */
+int train_opt_count(void) { return enabled() && !jsp_tr_session() ? (turbo_there && turbo_there() ? ROW_COUNT : ROW_TURBO) : 0; }   /* no rows in a rollback run: they would do nothing */
 
 const char* train_opt_line(int i)
 {
@@ -480,6 +496,7 @@ const char* train_opt_line(int i)
     case ROW_RESET_CLOSE: return "Reset close together";
     case ROW_SUPPORT: std::snprintf(line, sizeof line, "Infinite Support: %s", g_nocool ? "On" : "Off"); return line;   /* FIX (test15 report): as the two-window menu */
     case ROW_BURST: std::snprintf(line, sizeof line, "Infinite Victory Burst: %s", g_burst ? "On" : "Off"); return line;
+    case ROW_TURBO: std::snprintf(line, sizeof line, "Turbo Mode: %s", g_turbo ? "On" : "Off"); return line;
     default: return "";
     }
 }
@@ -492,6 +509,7 @@ void train_opt_press(int i)
     case ROW_RESET_CLOSE: ask_reset(2, "menu"); break;
     case ROW_SUPPORT: g_nocool = !g_nocool; std::printf("[trainopt] %s\n", train_opt_line(i)); std::fflush(stdout); break;
     case ROW_BURST: g_burst = !g_burst; std::printf("[trainopt] %s\n", train_opt_line(i)); std::fflush(stdout); break;
+    case ROW_TURBO: g_turbo = !g_turbo; std::printf("[trainopt] %s\n", train_opt_line(i)); std::fflush(stdout); break;
     default: break;
     }
 }
@@ -591,6 +609,9 @@ extern "C" void train_opt_fight_over(void)
 extern "C" int train_opt_p1_moved(void) { return g_p1_moved ? 1 : 0; }
 extern "C" int train_opt_battle_up(void) { return (!jsp_tr_session() && jsp_tr_active() && battle_up()) ? 1 : 0; }   /* feat_training_swap.cpp */
 
+/* the Turbo Mode row: asked for only when it changes; the main menu and any Stage Select end the mode, the next Training fight asks again */
+static void turbo_apply(bool want) { if (turbo_stage && turbo_active && turbo_there && turbo_there() && (turbo_active() != 0) != want) turbo_stage(want ? 1 : 0); }
+
 /* jsp_game.cpp game_pad_filter: every pad read */
 void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
@@ -601,6 +622,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
      * feat_ghost_training.cpp sets the CPU Level the fallback plays at (the think step below still applies it) */
     if (jsp_gt_match && jsp_gt_match()) {
         if (port == 0 && (g_hint_up || g_toast_until)) { g_hint_up = false; g_toast_until = 0; layer_close(); }
+        if (port == 0) turbo_apply(false);
         return;
     }
     if (jsp_tr_session() || !jsp_tr_active() || !battle_up()) {   /* also: an online session or a re-run tick (see train_opt_icall) */
@@ -622,6 +644,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     }
     const bool fight = jsp_tr_fight() != 0, paused = jsp_tr_paused() != 0;
     if (port == 0) {
+        turbo_apply(g_turbo);
         if (fight && !g_nspot) {
             spots_take();
             if (g_nspot && train_menu_on && train_menu_on()) {   /* a new fight: the CPU Level Character Select gave */

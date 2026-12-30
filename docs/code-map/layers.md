@@ -148,7 +148,11 @@ Save, unlock, roster
 | `jsp_unlock.cpp` | Opt-in `JSP_UNLOCK_ALL`: edits the in-memory save; wraps the save-update function `0x0014E898` (`:155-163`) |
 | `jsp_roster.cpp` | Opt-in roster mod: adds fighters on character select (`:165-201`) |
 | `feat_skip_logos.cpp`, `jsp_skip_logos.h` | Opt-in `SKIP_LOGOS`: the boot logo list without the four company logos (the copyright notice stays); wraps the list builder `0x00143A84` |
-| `feat_ko_window.cpp` | The "KOs to win" window on Free Battle's Stage Select (`KO_WINDOW=0` for the L1 / R1 line); offline only |
+| `feat_ko_window.cpp`, `feat_box_shapes.cpp` | The "KOs to win" and Turbo windows on Free Battle's Stage Select (`KO_WINDOW=0` for the L1 / R1 line, `TURBO_WINDOW=0` for the Turbo Mode row instead of its window); offline only |
+| `feat_team_lives.cpp` | Lives in Free Battle: the KOs window counts lives instead (L1 / R1); offline only |
+| `feat_turbo.cpp` | Turbo Mode: attacks that connect cancel into other moves (Stage Select's window, a Training row; `TURBO=0` off); offline only |
+| `feat_ffa.cpp`, `feat_ffa_*.cpp` | Free For All, a row of the Battle Modes page (`FFA=0` off): the rules in `feat_ffa.cpp`, one file each for the KO bars, the Burst gauge, labels, the VS screen, start places, results, watching and the victory scene; offline only |
+| `feat_four_supports*.cpp`, `jsp_unit_build.cpp` | Free For All with four players: a Support for each of them, and the unit built into the match for it |
 | `feat_fps_probe.cpp` | The experimental 60 FPS mode (`FPS_60=1`, off by default, offline only) and the probes it was built with |
 | `main.cpp:680-698` | `PS3_GAMEDATA_ROOT` (default `<hdd0>_gamedata`) and the `/dev_hdd0`, `/dev_flash` mappings |
 

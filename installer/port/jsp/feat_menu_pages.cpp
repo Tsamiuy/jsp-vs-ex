@@ -267,7 +267,26 @@ bool mp_busy() { return g_mp_trans != 0 || g_ps_wait != 0; }
 /* The top page's "Port Settings" row is there only when the screen it opens is in the build (feat_port_settings.cpp,
  * the maintainer 2026-11-21: the GitHub package leaves the screen out for now). PORTSET_ROW=0 drops it anyway (tests). */
 static bool mp_ps_row() { static const bool on = [] { const char* e = std::getenv("PORTSET_ROW"); return jsp_ps_open != nullptr && !(e && e[0] == '0'); }(); return on; }
-int mp_rows() { return g_mp_page == 0 ? (mp_ps_row() ? 6 : 5) : 7; }   /* page 0: Port Settings above Options since 2026-11-19 */
+/* Page 1 row 7: Free For All (feat_ffa.cpp), g_mp_entry kMpEntryFfa. Turbo Mode has the place where Free Battle's Stage Select has no Turbo
+ * window (feat_ko_window.cpp) and Free For All is off, or with TURBO_ROW=1. */
+static constexpr int kMpEntryTurbo = 3, kMpEntryFfa = 6;
+extern "C" int jsp_imp_mode(void);                            /* jsp_game.cpp */
+extern "C" __attribute__((weak)) int jsp_ffa_enabled(void);   /* feat_ffa.cpp: 0 with FFA=0 and on a disc it is not for */
+extern "C" int jsp_session_on(void);                          /* jsp_game.cpp: a run started for rollback play: neither mode works there, so there is no row */
+extern "C" __attribute__((weak)) int turbo_there(void);       /* feat_turbo.cpp: the same for Turbo Mode */
+static int mp_row7()
+{
+    static const int v = [] {
+        if (jsp_session_on()) return 0;
+        const char* r = std::getenv("TURBO_ROW"); const bool turbo = turbo_there && turbo_there() != 0;
+        if (r && *r && *r != '0' && turbo) return kMpEntryTurbo;
+        if (jsp_ffa_enabled && jsp_ffa_enabled()) return kMpEntryFfa;
+        const char* k = std::getenv("KO_WINDOW"); const char* w = std::getenv("TURBO_WINDOW");
+        return turbo && !(r && *r == '0') && ((k && *k == '0') || (w && *w == '0')) ? kMpEntryTurbo : 0; }();
+    return v;
+}
+extern "C" int jsp_tbw_fixed(void) { return g_mp_entry == kMpEntryTurbo ? 2 : jsp_imp_mode() != 0 ? 1 : 0; }   /* the Turbo window: 0 the player chooses, 1 fixed Off, 2 fixed On */
+int mp_rows() { return g_mp_page == 0 ? (mp_ps_row() ? 6 : 5) : mp_row7() ? 8 : 7; }   /* page 0: Port Settings above Options; page 1: mp_row7 is the last */
 /* label id: 0 J-Adventure, 1 Victory Road, 2 Free Battle, 3 Online, 4 J-Customize, 5 J-Point Shop, 6 Gallery, 7 Options,
  * 8 Arcade (added last, so its pictures come after the others); the hashes of each disc and language are jml::hashes() (jsp_menu_lang.h) */
 static const int k_mp_row_lab[9] = { 0, 1, 8, 2, 3, 4, 5, 6, 7 };   /* screen row -> the label id whose pictures it draws */
@@ -295,22 +314,23 @@ static bool mp_is_title_fb(uint32_t f) { for (uint32_t v : k_mp_fnv_title_fb) if
 static bool mp_is_title_arc(uint32_t f) { for (uint32_t v : k_mp_fnv_title_arc) if (v == f) return true; return false; }
 static MpTex g_mp_title_fb;                   /* "Free Battle" */
 static std::vector<uint8_t> g_mp_title_arc;   /* the bytes of "Arcade" */
-static int g_mp_fb_applied = -1;              /* 1 = "Arcade" is in that texture, 0 = the game's own picture */
+static int g_mp_fb_applied = -1;              /* 1 = "Arcade" is in that texture, 2 = "Free For All", 0 = the game's own picture */
 __attribute__((weak)) int arc_coop_list();    /* feat_arcade_coop.cpp: 1 = Arcade's row opens the game's 1 Player / 2 Players list */
 static std::mutex g_mp_tex_mx;
-/* what screen row r shows on a page: a label id (0..8), 100+k for new label k (0 Battle Modes, 1 Training, 2 Impossible),
+/* what screen row r shows on a page: a label id (0..8), 100+k for new label k (0 Battle Modes, 1 Training, 2 Impossible, 3 Port Settings, 4 Turbo Mode, 5 Free For All),
  * -1 nothing; the art: a screen row whose art it shows, or -1 for its own */
-static int mp_lab_of(int page, int r) { static const int p0[9] = { 100, 4, 5, 6, 103, 7, -1, -1, -1 }, q0[9] = { 100, 4, 5, 6, 7, -1, -1, -1, -1 }, p1[9] = { 0, 1, 8, 2, 3, 101, 102, -1, -1 };
+static int mp_lab_of(int page, int r) { static const int p0[9] = { 100, 4, 5, 6, 103, 7, -1, -1, -1 }, q0[9] = { 100, 4, 5, 6, 7, -1, -1, -1, -1 }, p1[9] = { 0, 1, 8, 2, 3, 101, 102, 104, -1 };
+    if (page == 1 && r == 7) return mp_row7() == kMpEntryFfa ? 105 : mp_row7() ? 104 : -1;
     return page == 0 ? (mp_ps_row() ? p0[r] : q0[r]) : p1[r]; }
 /* page 0 row 4 (Port Settings) shows the picture of its own place (image 4, the one Online Battle has on the other page): while the
  * list slides out the game asks for the cursor row's picture every frame, and holding another one there made the two
  * pictures alternate (a test run) */
-static int mp_art_of(int page, int r) { static const int p0[9] = { 3, 5, 6, 7, -1, 8, -1, -1, -1 }, q0[9] = { 3, 5, 6, 7, 8, -1, -1, -1, -1 }, p1[9] = { -1, -1, -1, -1, -1, 3, 2, -1, -1 };
+static int mp_art_of(int page, int r) { static const int p0[9] = { 3, 5, 6, 7, -1, 8, -1, -1, -1 }, q0[9] = { 3, 5, 6, 7, 8, -1, -1, -1, -1 }, p1[9] = { -1, -1, -1, -1, -1, 3, 2, 3, -1 };
     return page == 0 ? (mp_ps_row() ? p0[r] : q0[r]) : p1[r]; }
 static int mp_real_row(int page, int r) { static const int p0[6] = { -1, 5, 6, 7, -1, 8 }, q0[5] = { -1, 5, 6, 7, 8 };
     if (page == 0) return mp_ps_row() ? (r >= 0 && r <= 5 ? p0[r] : -1) : (r >= 0 && r <= 4 ? q0[r] : -1);
     if (r == 2 && arc_coop_list && arc_coop_list()) return 3;   /* Arcade: Free Battle's row, for its 1 Player / 2 Players list (feat_arcade_coop.cpp) */
-    return r == 5 || r == 6 ? 3 : r; }   /* page 0 row 4: the port's settings screen */
+    return r == 5 || r == 6 || r == 7 ? 3 : r; }   /* page 0 row 4: the port's settings screen */
 static uint32_t mp_fnv(const uint8_t* p, uint32_t n) { uint32_t h = 0x811C9DC5u; for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
 static void mp_put(MpTex& t, const uint8_t* src)
 {
@@ -328,7 +348,7 @@ static void mp_put(MpTex& t, const uint8_t* src)
  * mp_pad writes the page again once they are there. The Fira pictures of mp_pic_<lang>.inc are no longer drawn (they still gate the language). */
 extern "C" __attribute__((weak)) const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8);   /* 0 / 1 label light / dark, 2 title, 3 watermark; null until ready */
 extern "C" __attribute__((weak)) void jsp_train_art_start(void);
-static const jml::Id k_mp_new_text[4] = { jml::MENU_BATTLE_MODES, jml::MENU_TRAINING_MODE, jml::MENU_IMPOSSIBLE_MODE, jml::MENU_PORT_SETTINGS };
+static const jml::Id k_mp_new_text[6] = { jml::MENU_BATTLE_MODES, jml::MENU_TRAINING_MODE, jml::MENU_IMPOSSIBLE_MODE, jml::MENU_PORT_SETTINGS, jml::MENU_TURBO_MODE, jml::MENU_FREE_FOR_ALL };
 static const uint8_t* mp_pic(int kind, jml::Id id)
 {
     static const std::vector<uint8_t> blank(131072u, 0);   /* the largest picture (the watermark), DXT5 blocks of alpha 0 */
@@ -433,7 +453,7 @@ static void mp_off_restore(uint32_t menu)
 {
     if (!g_mp_off.load() || g_mp_restored || menu < 0x10000u || menu >= 0x30000000u || vm_read32(menu) != 0x0087D600u) return;
     const uint32_t L = menu + 0x40u; uint32_t w[5] = { vm_read32(L), vm_read32(L + 4), vm_read32(L + 8), vm_read32(L + 12), vm_read32(L + 16) };
-    const int n = g_mp_page == 0 ? (mp_ps_row() ? 6 : 5) : 7;
+    const int n = g_mp_page == 0 ? (mp_ps_row() ? 6 : 5) : 8;
     jml::restore_list(w, w[1] < (uint32_t)n ? mp_real_row(g_mp_page, (int)w[1]) : (int)w[1]);
     for (int i = 0; i < 5; i++) vm_write32(L + 4u * (uint32_t)i, w[i]);
     vm_write32(0x00956550u, w[1]);
@@ -471,10 +491,11 @@ void mp_pad(uint32_t port, uint16_t* b)
       if (!lab_in && mp_pics_ready()) { lab_in = true; std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); } }
     if (g_mp_applied != g_mp_page) { std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); }
     if (port == 0) {   /* the 1 Player / 2 Players list opened from Arcade's row: its title says "Arcade" and its picture is Arcade's */
-        const int want = g_mp_entry == kMpEntryArcList ? 1 : 0;
+        const int want = g_mp_entry == kMpEntryArcList ? 1 : g_mp_entry == kMpEntryFfa ? 2 : 0;
         if (want != g_mp_fb_applied) { std::lock_guard<std::mutex> lk(g_mp_tex_mx);
-            if (g_mp_title_fb.addr && g_mp_title_fb.orig.size() == 32768 && g_mp_title_arc.size() == 32768) { mp_put(g_mp_title_fb, want ? g_mp_title_arc.data() : g_mp_title_fb.orig.data()); g_mp_fb_applied = want; } }
-        if (want && jsp_in_menu_scene() && vm_read32(0x0095654Cu) == 2u && jsp_main_menu_up()) {   /* the list is up: the menu object still runs */
+            const uint8_t* src = want == 1 ? (g_mp_title_arc.size() == 32768 ? g_mp_title_arc.data() : nullptr) : want == 2 ? (mp_pics_ready() ? mp_pic(2, jml::MENU_FREE_FOR_ALL) : nullptr) : g_mp_title_fb.orig.data();
+            if (g_mp_title_fb.addr && g_mp_title_fb.orig.size() == 32768 && src) { mp_put(g_mp_title_fb, src); g_mp_fb_applied = want; } }
+        if (want == 1 && jsp_in_menu_scene() && vm_read32(0x0095654Cu) == 2u && jsp_main_menu_up()) {   /* the list is up: the menu object still runs */
             const uint32_t menu = jsp_main_menu_obj();
             if (menu >= 0x10000u && menu < 0x30000000u && vm_read32(menu) == 0x0087D600u) {
                 const uint32_t part = mp_preview_part(menu);
@@ -512,6 +533,7 @@ void mp_pad(uint32_t port, uint16_t* b)
     const uint32_t menu = jsp_main_menu_obj();
     if (menu < 0x10000u || menu >= 0x30000000u || vm_read32(menu) != 0x0087D600u) return;
     mp_list_fix(menu);
+    if (g_mp_entry == kMpEntryFfa && g_mp_back < 0 && g_mp_pin < 0) g_mp_entry = 0;
     if (g_mp_entry == kMpEntryArcList && g_mp_back < 0 && g_mp_pin < 0) g_mp_entry = 0;   /* back on the main list from Arcade's list or an Arcade run, the highlight's hold over: Free Battle's list is Free Battle's again */
     mp_preview_image(menu);
     mp_preview_log(menu);
@@ -536,14 +558,14 @@ void mp_pad(uint32_t port, uint16_t* b)
             else { ps_open_safe(); g_ps_wait = 2; }
             return; }
         const int real = mp_real_row(g_mp_page, row);
-        g_mp_entry = (g_mp_page == 1 && row == 5) ? 1 : (g_mp_page == 1 && row == 6) ? 2 : 0;
+        g_mp_entry = (g_mp_page == 1 && row == 5) ? 1 : (g_mp_page == 1 && row == 6) ? 2 : (g_mp_page == 1 && row == 7) ? mp_row7() : 0;
         if (g_mp_page == 1 && row == 2 && real == 3) {   /* Arcade through the 1 Player / 2 Players list (feat_arcade_coop.cpp) */
             g_mp_entry = kMpEntryArcList; std::printf("[mpages] Arcade's row: the 1 Player / 2 Players list\n"); std::fflush(stdout); }
         if (g_mp_entry == 1) g_mp_training_start = true;
         if (real >= 0 && real != row) {   /* another row's action: the cursor goes there, the highlight stays */
             g_mp_pin = row; g_mp_back = row; g_mp_away = false;
             vm_write32(menu + 0x44, (uint32_t)real); vm_write32(0x00956550u, (uint32_t)real);
-            std::printf("[mpages] page %d row %d -> the game's row %d%s\n", g_mp_page, row, real, g_mp_entry == 1 ? " (Training)" : g_mp_entry == 2 ? " (Impossible)" : ""); std::fflush(stdout);
+            std::printf("[mpages] page %d row %d -> the game's row %d%s\n", g_mp_page, row, real, g_mp_entry == 1 ? " (Training)" : g_mp_entry == 2 ? " (Impossible)" : g_mp_entry == kMpEntryTurbo ? " (Turbo)" : g_mp_entry == kMpEntryFfa ? " (Free For All)" : ""); std::fflush(stdout);
         }
         return;
     }
@@ -560,6 +582,10 @@ extern "C" void jsp_mp_menuenter_leave(ppu_context* ctx)
     if (g_mp_back >= 0) g_mp_away = true;   /* the menu is set up again: we were away */
     { static int said = 0; if (said++ < 6) { std::printf("[mpages] menu enter r3 %08X vt %08X list %u/%u, back %d\n", m, (m >= 0x10000u && m < 0x30000000u) ? vm_read32(m) : 0u,
           (m >= 0x10000u && m < 0x30000000u) ? vm_read32(m + 0x40) : 0u, (m >= 0x10000u && m < 0x30000000u) ? vm_read32(m + 0x44) : 0u, g_mp_back); std::fflush(stdout); } }
+    /* Free For All, back from Character Select on the 1 Player / 2 Players list (screen word 2): the row word stays Free Battle's, as on
+     * the first visit, because the port's own windows on Stage Select ask for it. The page's row comes back with the main list. */
+    if (g_mp_entry == kMpEntryFfa && g_mp_back >= 0 && vm_read32(0x0095654Cu) == 2u && m >= 0x10000u && m < 0x30000000u && vm_read32(m) == 0x0087D600u) {
+        vm_write32(m + 0x44, 3u); vm_write32(0x00956550u, 3u); return; }
     mp_list_fix(m);
 }
 /* The preview part (class vtable 0x0087D770, update func_001E2820; helper map: +0x3C wanted image, +0x48 shown, +0x4C
@@ -657,7 +683,7 @@ void mp_help(ppu_context* ctx)
     if (box < 0x10000u || box >= 0x30000000u || pn < 0x10000u || pn >= 0x30000000u || vm_read32(pn + 0x108) != hpane) return;
     const uint32_t menu = jsp_main_menu_obj(); if (menu < 0x10000u || vm_read32(menu) != 0x0087D600u) return;
     static const uint32_t* off = nullptr;   /* the offset table of this disc and language whose strings validated (jml::help_tables) */
-    static uint32_t base = 0, own[4] = { 0, 0, 0, 0 };
+    static uint32_t base = 0, own[6] = { 0, 0, 0, 0, 0, 0 };
     const uint32_t cur = vm_read32(menu + 0x44), tp = vm_read32(box + 0x58);
     const int show = g_mp_pin >= 0 ? g_mp_pin : (int)cur;
     if (cur < 9u && tp >= 0x10000u && tp < 0x30000000u) {   /* the game's own pointer: where the block is */
@@ -669,8 +695,8 @@ void mp_help(ppu_context* ctx)
     }
     if (was_off) { if (cur < 9u && base && off) vm_write32(box + 0x58, base + off[cur]); mp_off_restore(menu); return; }   /* switched off late: the game's own line again */
     if (!g_psbar_str) psbar_fill(mpf_game_new(ctx, kPsbarBytes));
-    if (!own[0]) { static const jml::Id ids[4] = { jml::MENU_HELP_BATTLE, jml::MENU_HELP_TRAINING, jml::MENU_HELP_IMPOSSIBLE, jml::MENU_HELP_PORT_SETTINGS };
-        for (int k = 0; k < 4; k++) { const std::vector<uint8_t> u = jml::encode_utf16(jml::text(ids[k], mp_lang()));   /* UTF-16LE, as the game's strings */
+    if (!own[0]) { static const jml::Id ids[6] = { jml::MENU_HELP_BATTLE, jml::MENU_HELP_TRAINING, jml::MENU_HELP_IMPOSSIBLE, jml::MENU_HELP_PORT_SETTINGS, jml::MENU_HELP_TURBO, jml::MENU_HELP_FREE_FOR_ALL };
+        for (int k = 0; k < 6; k++) { const std::vector<uint8_t> u = jml::encode_utf16(jml::text(ids[k], mp_lang()));   /* UTF-16LE, as the game's strings */
             const uint32_t a = u.empty() ? 0 : mpf_game_new(ctx, (uint32_t)u.size() + 16u); if (!a) continue;
             std::memcpy(vm_base + a, u.data(), u.size()); own[k] = a; } }
     if (show < 0 || show > 8) return;

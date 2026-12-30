@@ -3,6 +3,7 @@
 //   hdpak_test.exe vectors                                   CNG SHA-256 / HKDF (RFC 5869) / AES-256-GCM (GCM spec case 16), nonces
 //   hdpak_test.exe packs SCRATCH PYTHON BUILD_PACK_PY        synthetic packs: ok, wrong disc, other size, region missing, truncated /
 //                                                            missing volume, damaged header and blob, two regions, not installed
+//   hdpak_test.exe files SCRATCH                             what the player reads when one of the pack's files cannot be used
 //   hdpak_test.exe nocrypto SCRATCH                          as if bcrypt.dll were missing: "pack not readable" (run after `packs`)
 // installer/tools/hdpak_test.sh runs all three.
 #include "../port/jsp/jsp_hdpak.h"
@@ -262,10 +263,10 @@ static void packs(const std::string& sc, const std::string& py, const std::strin
         int last = 0; for (int i = 1; i < 32; i++) { char v[16]; std::snprintf(v, sizeof v, ".pak.%03d", i); if (GetFileAttributesA((tr + "\\jsphd-1.2.3" + v).c_str()) != INVALID_FILE_ATTRIBUTES) last = i; }
         char v[16]; std::snprintf(v, sizeof v, ".pak.%03d", last);
         std::vector<uint8_t> d = read_file(tr + "\\jsphd-1.2.3" + v); d.pop_back(); CHECK(write_file(tr + "\\jsphd-1.2.3" + v, d));
-        CHECK(jhp_open(&p, tr.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "truncated"));
+        CHECK(jhp_open(&p, tr.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "is not complete"));
         std::printf("  %s\n", status(p).c_str());
         DeleteFileA((tr + "\\jsphd-1.2.3" + v).c_str());
-        CHECK(jhp_open(&p, tr.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "missing"));
+        CHECK(jhp_open(&p, tr.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "not found"));
         std::printf("  %s\n", status(p).c_str());
     }
     // 5. damaged header (crc), too new, damaged blob (that key fails, the others load)
@@ -335,11 +336,53 @@ static void packs(const std::string& sc, const std::string& py, const std::strin
     jhp_close(&p);
 }
 
+// The files of a pack: which one the message names and why. The pack is only a header (no art, no crypto needed): with every file in
+// place the reader gets past the files and stops at the empty region table.
+static void files(const std::string& sc)
+{
+    const std::string d = sc + "\\pack_files", f0 = d + "\\jsphd-1.2.3.pak.000", f1 = d + "\\jsphd-1.2.3.pak.001", f2 = d + "\\jsphd-1.2.3.pak.002";
+    const std::string other = d + "\\jsphd-1.2.3.pak (1).001";
+    mkdirs(d);
+    for (const auto& f : { f0, f1, f2, other }) DeleteFileA(f.c_str());
+    std::vector<uint8_t> h(1024, 0);
+    auto put = [&](size_t at, uint64_t v, int n) { for (int i = 0; i < n; i++) h[at + (size_t)i] = (uint8_t)(v >> (8 * i)); };
+    memcpy(h.data(), "JSPHDTX", 7);
+    put(8, JHP_CONTAINER, 2); put(10, JHP_READER_LEVEL, 2); put(12, 1, 2); put(14, 2, 2); put(16, 3, 2); put(20, 3, 2);
+    put(48, 512, 8); put(64, 512, 8); put(72, 16, 4);
+    put(88, 1024, 8); put(96, 700, 8); put(104, 600, 8);
+    put(508, jhp_crc32(h.data(), 508), 4);
+    const std::vector<uint8_t> v1(700, 1), v2(600, 2);
+    CHECK(write_file(f0, h) && write_file(f1, v1) && write_file(f2, v2));
+    jhp_pack p;
+    auto says = [&](int st, const char* text) {
+        const int got = jhp_open(&p, d.c_str(), NULL, "BLUS31519");
+        std::printf("  %s\n", status(p).c_str());
+        jhp_close(&p);
+        return got == st && status(p).find(text) != std::string::npos;
+    };
+    CHECK(says(JHP_REGION_MISSING, "region missing"));                                       // all three files are right
+    CHECK(MoveFileA(f1.c_str(), other.c_str()));
+    CHECK(says(JHP_DAMAGED, "rename jsphd-1.2.3.pak (1).001 to jsphd-1.2.3.pak.001"));
+    DeleteFileA(other.c_str());
+    CHECK(says(JHP_DAMAGED, "file 2 of 3 not found: jsphd-1.2.3.pak.001"));
+    CHECK(write_file(f1, std::vector<uint8_t>(300, 1)));
+    CHECK(says(JHP_DAMAGED, "jsphd-1.2.3.pak.001 is not complete"));
+    CHECK(write_file(f1, std::vector<uint8_t>(900, 1)));
+    CHECK(says(JHP_DAMAGED, "jsphd-1.2.3.pak.001 is not from this pack"));
+    CHECK(write_file(f1, v1));
+    HANDLE use = CreateFileA(f2.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(use != INVALID_HANDLE_VALUE);
+    CHECK(says(JHP_DAMAGED, "jsphd-1.2.3.pak.002 cannot be opened (another program is using it"));
+    CloseHandle(use);
+    CHECK(says(JHP_REGION_MISSING, "region missing"));
+}
+
 int main(int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "vectors";
     if (mode == "vectors") vectors();
     else if (mode == "packs" && argc > 4) { mkdirs(argv[2]); vectors(); packs(argv[2], argv[3], argv[4]); }
+    else if (mode == "files" && argc > 2) files(argv[2]);
     else if (mode == "nocrypto" && argc > 2) {
         s_jhp_no_crypto = 1;
         jhp_pack p;
@@ -347,7 +390,7 @@ int main(int argc, char** argv)
         std::printf("  %s\n", status(p).c_str());
         CHECK(status(p).find("HD textures: pack not readable") == 0);
         CHECK(jhp_open(&p, (std::string(argv[2]) + "\\nope").c_str(), NULL, NULL) == JHP_NOT_INSTALLED);   // no pack: still "not installed"
-    } else { std::printf("usage: hdpak_test vectors | packs SCRATCH PYTHON BUILD_PACK_PY | nocrypto SCRATCH\n"); return 2; }
+    } else { std::printf("usage: hdpak_test vectors | packs SCRATCH PYTHON BUILD_PACK_PY | files SCRATCH | nocrypto SCRATCH\n"); return 2; }
     std::printf("hdpak_test %s: %d/%d checks passed\n", mode.c_str(), g_n - g_fail, g_n);
     return g_fail ? 1 : 0;
 }

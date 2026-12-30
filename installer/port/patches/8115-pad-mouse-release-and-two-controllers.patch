@@ -1,0 +1,69 @@
+Patch 8115 (fix): the mouse is let go when another window is in front, and two controllers next to the keyboard both get a player.
+
+libs/input/cellPad.c, pad_mouse_look: Keyboard and Mouse mode holds the cursor at the centre of the foreground window during a fight. It did
+not ask whether that window belongs to the game, so after switching to another program the cursor stayed held there. It now counts only
+while a window of this process is in front; otherwise the clip is released, and it is taken again when the game comes back.
+libs/input/cellPad.c, pad_layout_default, and libs/input/pad_join.h, pj_free_port0: with INPUT_MODE keyboard or kbm the keyboard is
+player 1 and a controller on port 0 moved to port 1 only when that port was free; with a second controller there, the first one was
+overwritten and had no port. The controllers now move up one port each, up to the first empty one: two controllers are players 2 and 3.
+One controller, INPUT_MODE controller or default, PAD_PAD_P2=0 and a player order made with the join screen are as before.
+Host test: installer/tools/pad_join_test.c. Applies after 8031.
+
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -412,7 +412,8 @@ static void pad_mouse_look(PadHostState* hs)
+ {
+     static int held = 0;
+     static float sx = 0.0f, sy = 0.0f;
+-    const int want = pad_input_mode() == PAD_MODE_KBM && g_pad_mouse_look && g_pad_mouse_look();
++    /* 8115: only while a window of this process is in front; switching away takes the release branch below, coming back captures again */
++    const int want = pad_input_mode() == PAD_MODE_KBM && g_pad_mouse_look && g_pad_mouse_look() && pad_host_window_focused();
+     HWND w = GetForegroundWindow();
+     RECT rc; POINT c = {0, 0};
+     if (want && w && GetClientRect(w, &rc) && ClientToScreen(w, &c)) {
+@@ -1306,15 +1307,17 @@ static void pad_layout_default(PadHostState* P, int* dev, const PadHostState* ra
+     for (int i = 0; i < 4; i++) xc[i] = raw[i].connected ? 1 : 0;
+     for (int h = 0; h < PH_MAX_PADS; h++) hc[h] = hid[h].connected ? 1 : 0;
+     ph_port_devs(xc, hc, PJ_DEV_HID0, dev);
+-    for (int i = 0; i < 4; i++) P[i] = dev[i] >= PJ_DEV_HID0 ? hid[dev[i] - PJ_DEV_HID0] : raw[i];
+     /* 6500: Keyboard / Keyboard & Mouse chosen: the keyboard is player 1, so a controller found on port 0 moves to
+-     * port 1 (player 2). Controller chosen: the keyboard is player 2. PAD_PAD_P2=0 turns both off. */
+-    if (p2 && P[0].connected && !P[1].connected && (m == PAD_MODE_KEYBOARD || m == PAD_MODE_KBM)) { P[1] = P[0]; dev[1] = dev[0]; }
+-    if (!P[0].connected || m == PAD_MODE_KEYBOARD || m == PAD_MODE_KBM) {
+-        const PadHostState* k = pad_kb_get(kb, 0);
++     * port 1 (player 2). 8115: when port 1 is taken too, that controller moves up as well (two controllers = players 2 and 3).
++     * Controller chosen: the keyboard is player 2. PAD_PAD_P2=0 turns both off. */
++    const int kb_first = m == PAD_MODE_KEYBOARD || m == PAD_MODE_KBM, kb_p1 = dev[0] < 0 || kb_first;
++    const PadHostState* k = kb_p1 ? pad_kb_get(kb, 0) : NULL;
++    if (k && p2 && kb_first) pj_free_port0(dev);
++    for (int i = 0; i < 4; i++) P[i] = dev[i] >= PJ_DEV_HID0 ? hid[dev[i] - PJ_DEV_HID0] : raw[dev[i] >= 0 ? dev[i] : i];
++    if (kb_p1) {
+         if (k) { P[0] = *k; dev[0] = PJ_DEV_KEYBOARD; }
+     } else if (p2 && m == PAD_MODE_CONTROLLER && !P[1].connected) {
+-        const PadHostState* k = pad_kb_get(kb, 1);
++        k = pad_kb_get(kb, 1);
+         if (k) { P[1] = *k; dev[1] = PJ_DEV_KEYBOARD; }
+     }
+ }
+diff --git a/libs/input/pad_join.h b/libs/input/pad_join.h
+--- a/libs/input/pad_join.h
++++ b/libs/input/pad_join.h
+@@ -77,6 +77,17 @@ static inline void pj_free_dev(PadJoin* j, int dev)
+     j->player_of[dev] = -1;
+ }
+ 
++/* 8115: empties port 0 of the default layout (dev[port] = device or -1) for a keyboard that is player 1: the devices from port 0 up to
++ * the first empty port each move up one port, the ones above it stay. With all four ports taken the last one falls out. */
++static inline void pj_free_port0(int* dev)
++{
++    if (dev[0] < 0) return;
++    int p = 1;
++    while (p < PJ_PLAYERS - 1 && dev[p] >= 0) p++;
++    for (; p > 0; p--) dev[p] = dev[p - 1];
++    dev[0] = -1;
++}
++
+ /* Asks for a reorder; takes effect in the next pj_update. */
+ static inline void pj_begin(PadJoin* j) { __atomic_store_n(&j->request, 1, __ATOMIC_RELEASE); }
+ 

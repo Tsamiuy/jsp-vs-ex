@@ -1000,9 +1000,9 @@ namespace JStarsLauncher
             p.Controls.Add(hdTexLink);
             y += 24;
             hdTexStatus = new Label { Text = installed ? "Checking the HD texture pack..." : "HD textures need the installed game (jsp-launcher.exe).",
-                                      Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText };
+                                      Location = P(34, y), Size = Z(570, 30), ForeColor = SystemColors.GrayText };   // two lines: a pack problem names the file
             p.Controls.Add(hdTexStatus);
-            y += 22;
+            y += 32;
             p.Controls.Add(new Label {
                 Text = "Upscaled textures from the HD pack, unlocked by your own game disc (US disc only for now). Takes effect at the next start.",
                 Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText });
@@ -2124,15 +2124,16 @@ namespace JStarsLauncher
                 }
                 catch (Exception) { line = ""; }
                 string text = HdTexText(line);
-                bool offer = line.StartsWith("HD textures: not installed");
+                bool offer = line.StartsWith("HD textures: not installed") || line.StartsWith("HD textures: pack problem");
                 try { BeginInvoke((MethodInvoker)delegate { hdTexStatus.Text = text; hdTexLink.Visible = offer; }); } catch (Exception) { }
             }) { IsBackground = true }.Start();
         }
         static string HdTexText(string line)
         {
             if (line.StartsWith("HD textures: on ")) return "Pack installed " + line.Substring("HD textures: on ".Length);
-            if (line.StartsWith("HD textures: not installed")) return "Not installed. The pack goes in the hdtex folder of the install folder.";
+            if (line.StartsWith("HD textures: not installed")) return "Not installed. The pack's files (.pak.000, .pak.001, ...) go in the hdtex folder of the install folder.";
             if (line.StartsWith("HD textures: disc not matched")) return "Disc not matched: your disc folder is not a supported J-Stars disc, so the original textures are used.";
+            if (line.StartsWith("HD textures: pack problem: ")) return "Not used: " + line.Substring("HD textures: pack problem: ".Length) + ".";
             if (line.StartsWith("HD textures: ")) return line.Substring("HD textures: ".Length);
             return "The status could not be read (jsp-launcher.exe --hdtex-status).";
         }

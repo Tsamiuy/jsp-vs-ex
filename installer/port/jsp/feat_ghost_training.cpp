@@ -324,7 +324,7 @@ jgt::TrainState state_now()
 {
     jgt::TrainState t;
     t.stamina = jsp_tr_flag(0, -1); t.freecam = jsp_tr_flag(1, -1);
-    t.nocool = train_opt_value(2, -1); t.burst = train_opt_value(3, -1);
+    t.nocool = train_opt_value(2, -1); t.burst = train_opt_value(3, -1); t.turbo = train_opt_value(4, -1);
     t.stars = train_opt_value(0, -1); t.behavior = train_opt_value(1, -1);
     return t;
 }
@@ -335,6 +335,7 @@ void state_set(const jgt::TrainState& t)
     if (n.freecam != t.freecam) jsp_tr_flag(1, t.freecam);
     if (n.nocool != t.nocool) train_opt_value(2, t.nocool);
     if (n.burst != t.burst) train_opt_value(3, t.burst);
+    if (n.turbo != t.turbo) train_opt_value(4, t.turbo);
     if (n.stars != t.stars) train_opt_value(0, t.stars);
     if (n.behavior != t.behavior) train_opt_value(1, t.behavior);
 }

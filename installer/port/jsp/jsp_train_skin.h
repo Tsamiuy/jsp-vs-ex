@@ -371,7 +371,7 @@ struct Set {
 enum Kind { K_ONOFF, K_STARS, K_BEHAVIOR, K_ACTION, K_GHOST,     // K_GHOST: a row of the Ghost category (its text and change come from the GT0 hooks)
             K_GAME,                                              // K_GAME: a row of the game's own pause menu (Cross does it): id = V_GAME0 + the game's row
             K_QUICK };                                           // K_QUICK: a row of Quick Select (feat_training_swap.cpp): id = V_QS0 + 0..6 a pick, + 7 Apply
-enum Val { V_STARS, V_BEHAVIOR, V_STAMINA, V_COOLDOWN, V_BURST, V_FREECAM, V_GROUPCAM, V_HIDEHUD, V_RESET_START, V_RESET_CLOSE, V_CALL, V_SAVE,
+enum Val { V_STARS, V_BEHAVIOR, V_STAMINA, V_COOLDOWN, V_BURST, V_TURBO, V_FREECAM, V_GROUPCAM, V_HIDEHUD, V_RESET_START, V_RESET_CLOSE, V_CALL, V_SAVE,
            V_RESET_SAVED, V_GHOST0 = 100,     // V_GHOST0 + i: Ghost row i
            V_GAME0 = 200,                     // V_GAME0 + r: the game's pause row r (2 Skill table, 3 Restart, 4 Re-select, 5 Return to main menu)
            V_QS0 = 300, V_QS_APPLY = V_QS0 + 7 };   // V_QS0 + i: Quick Select's field i (0 Player 1, 1 its partner, 2 its Support, 3 the opponent, 4 its
@@ -381,6 +381,7 @@ struct Cat { std::string name; int game_row; std::string about; std::vector<Opt>
 struct Flags {
     bool opts = true;        // feat_training_opts.cpp is on (TRAIN_OPTS)
     bool groupcam = false;   // the build has the Group Camera
+    bool turbo = false;      // ... and Turbo Mode
     int ghost_rows = 0;      // GHOST EXTENSION POINT: rows of the Ghost category (0 = no category)
     std::vector<std::string> ghost_labels, ghost_help;   // their labels and help lines (ghost_rows of each)
     // GT0 (feat_ghost_training.cpp): the ghost rows may come in more than one category (ghost_cat[i], index into ghost_cat_names; empty =
@@ -449,7 +450,8 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
     }
     Cat sys{ "System Settings", 0, "Practice rules: stamina, Supports and the Victory Burst.", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
     if (f.opts) { sys.opts.push_back({ "Infinite Support", K_ONOFF, V_COOLDOWN, "On: a Support can be called again as soon as it has left." });   // FIX (test15 report): was "Support Cooldown" with Off = no cooldown, read as "infinite support off"
-                  sys.opts.push_back({ "Infinite Victory Burst", K_ONOFF, V_BURST, "The Victory gauge stays full and a burst does not run out." }); }
+                  sys.opts.push_back({ "Infinite Victory Burst", K_ONOFF, V_BURST, "The Victory gauge stays full and a burst does not run out." });
+                  if (f.turbo) sys.opts.push_back({ "Turbo Mode", K_ONOFF, V_TURBO, "An attack that connects can be cancelled into any other move." }); }
     v.push_back(sys);
     if (f.opts) v.push_back({ "Position Reset", 0, "Put the fighters back in place, or save where they stand.", {
         { "Reset to Start Positions", K_ACTION, V_RESET_START, "Everyone back to where the fight began. In the fight: Select + Cross." },

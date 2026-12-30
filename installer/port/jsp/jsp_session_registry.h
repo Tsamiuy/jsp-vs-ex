@@ -183,14 +183,17 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "PAD_SCRIPT", Trigger::NonEmpty }, { "PAD_SCRIPT2", Trigger::NonEmpty }, { "PAD_CLOCK", Trigger::NonEmpty },
     { "PAD_P2_ALWAYS", Trigger::StartsWithOne },
     { "AUTO_FIGHT", Trigger::NonEmpty }, { "AUTO_MENU", Trigger::NonEmpty }, { "AUTO_FB", Trigger::NonEmpty },
-    { "AUTO_FB_P1", Trigger::NonEmpty }, { "AUTO_2P", Trigger::NonEmpty },
+    { "AUTO_FB_P1", Trigger::NonEmpty }, { "AUTO_2P", Trigger::NonEmpty }, { "AUTO_SS_STOP", Trigger::NonEmpty },
+    { "AUTO_FFA", Trigger::NonEmpty }, { "AUTO_KOS", Trigger::NonEmpty },
+    { "TEAM_LIVES", Trigger::NonZero }, { "TURBO_PICK", Trigger::NonZero }, { "FFA_WEAK", Trigger::NonZero }, { "FFA_METER", Trigger::NonZero },   // Free Battle / Free For All test starts (the files themselves do nothing in a session)
+    { "FFA_SPOTS_AT", Trigger::NonEmpty }, { "FOUR_SUP_TEST", Trigger::NonZero }, { "FOUR_SUP_SWAP", Trigger::NonZero },
     { "TRAINING", Trigger::NonZero }, { "TRAINING_MODE", Trigger::StartsWithZero }, { "TRAINING_TEST", Trigger::NonEmpty },
     { "TRAINING_TEST_LOW", Trigger::NonEmpty }, { "TRAINING_NODUMMY", Trigger::NonEmpty }, { "TRAINING_NOLOCK", Trigger::NonEmpty },
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
     { "JSP_GHOST_PLAY", Trigger::NonEmpty }, { "JSP_GHOST_FEED", Trigger::NonEmpty },   // jsp_ghost.cpp / jsp_ghost_rec.cpp: a ghost or a test feed drives a pad (offline only)
     { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump
     { "TEX_HD_DIR", Trigger::NonEmpty },   // toolkit 7995 (hdtex P1, dev-only): replacement folder
-    { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
+    { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero }, { "TRAIN_TURBO", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
     { "FPS_RATE", Trigger::NonZero }, { "FPS_WAIT_N", Trigger::NonZero }, { "FPS_VBLANK_X", Trigger::NonEmpty },   // feat_fps_probe.cpp: the 60 FPS mode keeps another engine frame rate (offline only; the file itself does nothing in a session). The setting FPS_60=1 sets these at start, except in a run for rollback play.
     { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
     { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s

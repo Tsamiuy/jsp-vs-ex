@@ -94,6 +94,9 @@ extern "C" int  cellOskDialog_overlay_active(void);              /* cellOskDialo
 extern "C" int  cellOskDialog_overlay_key(unsigned vk);
 extern "C" int  cellOskDialog_confirm_open(const wchar_t* prompt);
 extern "C" int  cellOskDialog_confirm_poll(void);
+extern "C" __attribute__((weak)) int jsp_gw_open(const char* question, const char* left, const char* right, uint32_t port);   /* feat_game_window.cpp */
+extern "C" __attribute__((weak)) int jsp_gw_active(void);
+extern "C" __attribute__((weak)) int jsp_gw_poll(void);
 extern "C" int  cellOskDialog_choice_open(const wchar_t* prompt, const wchar_t* left, const wchar_t* right);
 #include "jsp_menu_lang.h"   // the pop-up texts per language (the game's own words), see feat_menu_pages.cpp
 extern "C" const char* jsp_mp_lang(void);
@@ -169,11 +172,29 @@ __attribute__((weak)) void model_preview_icall(uint32_t target, uint64_t* gpr);
 /* feat_arcade_coop.cpp (Arcade for 2 Players: the game's 1 Player / 2 Players list or a window, 2 Players Character Select, Player 2 plays the partner in split screen); weak: absent = Arcade as before */
 __attribute__((weak)) void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void arc_coop_icall(uint32_t target, uint64_t* gpr);   /* a test switch of that file */
+/* feat_ffa.cpp (Free For All) and feat_turbo.cpp (Turbo Mode); weak: absent = nothing */
+__attribute__((weak)) void ffa_icall(uint32_t target, uint64_t* gpr);
+extern "C" __attribute__((weak)) int tl_on(void);         /* feat_team_lives.cpp: Free Battle with lives */
+extern "C" __attribute__((weak)) int jsp_ffa_on(void);    /* feat_ffa.cpp: Free For All is chosen; with six players */
+extern "C" __attribute__((weak)) int jsp_ffa_six(void);
+static bool ffa_mode_on() { return jsp_ffa_on && jsp_ffa_on(); }
+extern "C" __attribute__((weak)) int jsp_ffa_watch_cam(uint32_t cam);   /* feat_ffa_watch.cpp */
+extern "C" void jsp_kow_set(int n);
+extern "C" __attribute__((weak)) int jsp_results_up(void);              /* feat_ffa_results.cpp */
+extern "C" __attribute__((weak)) void ffa_bars_draw_begin(uint32_t bar);   /* feat_ffa_bars.cpp: the KO bars run from there */
+extern "C" __attribute__((weak)) int ffa_bars_draw(ppu_context* ctx, uint32_t bar);
+extern "C" __attribute__((weak)) int ffa_bars_logic(ppu_context* ctx, uint32_t bar);
+extern "C" __attribute__((weak)) int ffa_bars_owns(uint32_t bar);       /* the bar gets its count and parts there */
+__attribute__((weak)) void ffa_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
+__attribute__((weak)) void turbo_icall(uint32_t target, uint64_t* gpr);
+extern "C" __attribute__((weak)) void turbo_set(int on);
 /* feat_fps_probe.cpp (the 60 FPS mode, off unless its switches are set; weak: absent = nothing) */
 __attribute__((weak)) void fps_probe_icall(uint32_t target, uint64_t* gpr);
 __attribute__((weak)) int fps_probe_icall_skip(uint32_t target, uint64_t* gpr);   /* 1: leave this call out (test switches of that file, off by default) */
 extern "C" __attribute__((weak)) void fps_probe_pad(uint32_t port, uint16_t b);
 int mp_page_now();   /* feat_menu_pages.cpp: 0 the top page, 1 Battle Modes */
+extern __attribute__((weak)) bool g_six_ask_up;   /* feat_3v3.cpp (may be absent): the 2 vs 2 / 3 vs 3 window is up; the auto-pilot answers it */
+bool mp_busy();      /* feat_menu_pages.cpp: a page change is running */
 
 namespace {
 
@@ -538,6 +559,13 @@ bool exit_option_on_entry()
     return vm_read32(0x008E63FCu) == 0 && vm_read32(0x0095654Cu) == 5 && in_menu_scene();
 }
 
+bool g_exit_by_game = false;   /* "Exit the game?" is up in the game's own Yes / No window */
+bool exit_ask(uint32_t port)
+{
+    g_exit_by_game = jsp_gw_open && jsp_gw_active && jsp_gw_poll && jsp_gw_open("Exit the game?", nullptr, nullptr, port);
+    return g_exit_by_game || cellOskDialog_confirm_open(L"Exit the game?");
+}
+
 /* Ports 0 and 1, as free_battle_box (a controller is player 2 when Keyboard is chosen in the launcher). */
 void exit_option_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
@@ -548,6 +576,7 @@ void exit_option_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     static uint32_t owner = 0;
     static int state = 0;   /* 0 idle, 1 box open, 2 waiting for release, 3 backing out of Cross-Save */
     static int polls = 0;
+    static uint16_t held = 0;   /* buttons still held from before the game's window: no answer */
     static uint32_t prev_screen = 0;
     uint16_t& prev = prev_b[port];
     uint16_t& prev_dir = prev_dir_b[port];
@@ -565,7 +594,7 @@ void exit_option_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
          * missed on his run): pulse Circle until the list is back, then ask. */
         polls++;
         if (screen == 5 || polls > 300) {
-            state = cellOskDialog_confirm_open(L"Exit the game?") ? 1 : 2; prev_dir_b[0] = prev_dir_b[1] = 0;
+            state = exit_ask(owner) ? 1 : 2; held = cur; prev_dir_b[0] = prev_dir_b[1] = 0;
             *b = 0;
         } else {
             *b = (uint16_t)(((polls / 4) & 1) ? 0 : CIRCLE);
@@ -576,6 +605,22 @@ void exit_option_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (state == 0 && entered_submenu) {
         std::printf("[jstars-game] Exit Game: Cross-Save submenu opened, backing out\n");
         state = 3; polls = 0; owner = port; *b = 0;
+        return;
+    }
+    if (state == 1 && g_exit_by_game) {   /* the game's own window reads the pad itself */
+        const int up = jsp_gw_active();
+        if (up) {
+            if (port == owner) held = (uint16_t)(up == 2 ? (held & cur) : cur);
+            if (port != owner || up != 2) { *b = 0; *lx = 128; *ly = 128; }
+            else *b = (uint16_t)(cur & ~held);
+            return;
+        }
+        const int r = jsp_gw_poll();   /* 0 Yes, 1 No, -1 backed out, -2 it could not be opened */
+        g_exit_by_game = false;
+        std::printf("[jstars-game] Exit Game: %s\n", r == 0 ? "Yes, closing" : r == 1 ? "No" : r == -1 ? "backed out" : "the port's box asks"); std::fflush(stdout);
+        if (r == 0) rsx_d3d12_request_close();
+        if (r != -2 || !cellOskDialog_confirm_open(L"Exit the game?")) state = 2;
+        *b = 0; *lx = 128; *ly = 128;
         return;
     }
     if (state == 1) {
@@ -606,8 +651,8 @@ void exit_option_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                     (pressed & CROSS) ? "Cross" : "Start", vm_read32(0x0096CD60u), vm_read32(0x0096CCB8u), screen);
     if ((pressed & OK) && vm_read32(0x008E63FCu) == 0 && !exit_option_on_entry())
         std::printf("[jstars-game]   scene step %u\n", vm_read32(0x0094DEC4u));
-    if ((pressed & OK) && exit_option_on_entry() && cellOskDialog_confirm_open(L"Exit the game?")) {
-        state = 1; owner = port; prev_dir_b[0] = prev_dir_b[1] = 0;
+    if ((pressed & OK) && exit_option_on_entry() && exit_ask(port)) {
+        state = 1; owner = port; held = cur; prev_dir_b[0] = prev_dir_b[1] = 0;
         *b = (uint16_t)(cur & ~OK);
     }
 }
@@ -787,6 +832,9 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
     }
     const bool hide = g_set_hidehud && training_active();
     if ((s >= 1.0f && !hide) || !hud_target(rt_off)) return 1.0f;
+    /* The Results window's "Next" bar runs along the bottom from edge to edge; going by place its pieces were pulled to both
+     * corners. The fight's HUD is gone by then: nothing is scaled while that scene is up. */
+    if (!hide && jsp_results_up && jsp_results_up()) return 1.0f;
     { static int dbg = -1; static uint32_t last = 0xFFFFFFFFu;
       if (dbg < 0) dbg = std::getenv("UI_SCALE_DBG") ? 1 : 0;
       const uint32_t st = vm_read32(0x0094DEC4u);
@@ -833,13 +881,18 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
      * your opponent!") has its centre below it and went to the bottom-left corner. Draws inside the bar's area after the
      * bar keep their size. */
     static bool guide_win = false, obj_bar = false;
+    /* The minimap: its ring (0.497,-0.850..0.897,-0.139) is drawn first, then the ground (0.8 x 1.422, twice the ring's size, moved about
+     * by where the player stands), the fighters' icons, and the ring again. The ground's centre and the icons in the upper half lie
+     * above the bottom line below, so at a smaller HUD size they kept their size and place: the ring showed another part of
+     * the stage. So the ground and the marks that follow a ring go with it, until the first other piece. */
+    static bool map_part = false;
     static float s_bbox[4] = { 0, 0, 0, 0 };   /* UI_SCALE_DBG: the first banner piece of the frame */
     if (box[2] - box[0] > 1.8f && box[3] - box[1] > 1.8f) {   /* full-screen pass */
         ko_slots = false;
         /* only the scene copy (exactly -1..1) starts a frame; other big quads
          * (fades, the vs5 overlay at +-1.05) come later in the same frame */
         if (box[0] > -1.001f && box[1] > -1.001f && box[2] < 1.001f && box[3] < 1.001f) {
-            split = false; tags = true; guide_win = false; obj_bar = false;
+            split = false; tags = true; guide_win = false; obj_bar = false; map_part = false;
             if (banner_cur != banner_prev) {
                 static int bdbg = -1; if (bdbg < 0) bdbg = std::getenv("UI_SCALE_DBG") ? 1 : 0;
                 if (bdbg) std::fprintf(stderr, "[UIDBG] burst banner %s t=%llu (%+.3f..%+.3f, %+.3f..%+.3f)\n", banner_cur ? "on" : "off",
@@ -869,7 +922,7 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
           bcx > 0.15f && bcx < 0.35f && bw > 0.3f && bw < 0.45f)
       { if (!banner_cur) { s_bbox[0] = box[0]; s_bbox[1] = box[1]; s_bbox[2] = box[2]; s_bbox[3] = box[3]; } banner_cur = true; } }
     const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f;
-    if (cy > 0.65f) {                                                      /* top: y < 126 px (bars, emblem, its pointer) */
+    if (cy > (jsp_ffa_six && jsp_ffa_six() ? 0.55f : 0.65f)) {                                                      /* top: y < 126 px (bars, emblem, its pointer) */
         if ((cx < -0.25f || cx > 0.25f) && box[2] - box[0] >= 0.3f) ko_slots = true;
         *ax = 0.0f; *ay = 1.0f; return s;
     }
@@ -881,6 +934,11 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
      * -0.714,-0.501..-0.629,-0.387 and -0.724,-0.502..-0.628,-0.269 measured at 50 %), above the bottom line below, so it
      * kept its full size at a smaller HUD size. Small pieces left of x -0.6 down to y -0.3 go with the bottom-left block. */
     if (cx < -0.6f && cy < -0.3f && cy >= -0.45f && box[2] - box[0] < 0.15f && box[3] - box[1] < 0.3f && !banner_prev && !banner_cur) { *ax = -1.0f; *ay = -1.0f; return s; }
+    const bool map_ring = box[0] > 0.48f && box[2] < 0.92f && box[2] - box[0] > 0.39f && box[1] > -0.87f && box[3] < -0.12f && box[3] - box[1] > 0.69f;
+    const float mw = box[2] - box[0], mh = box[3] - box[1], mcx = (box[0] + box[2]) * 0.5f, mcy = (box[1] + box[3]) * 0.5f;
+    if (map_ring) map_part = true;
+    else if (map_part) map_part = (mw > 0.78f && mw < 0.82f && mh > 1.4f && mh < 1.45f) || (mw < 0.08f && mh < 0.14f && mcx > 0.4f && mcy < 0.1f);   /* the ground, a mark */
+    if (map_part && !banner_prev && !banner_cur) { *ax = 1.0f; *ay = -1.0f; return s; }
     if (cy < -0.45f && !banner_prev && !banner_cur) {                      /* bottom: y > 522 px */
         if (cx < 0.2f)  { *ax = -1.0f; *ay = -1.0f; return s; }            /* x < 768 px */
         if (cx > 0.45f) { *ax = 1.0f;  *ay = -1.0f; return s; }            /* x > 928 px */
@@ -1111,7 +1169,8 @@ bool training_practice_rules() { return training_active() && !(jsp_gt_match && j
 volatile bool g_imp_slot[4] = { false, false, false, false };
 /* KOs to win (2026-11-15, Free Battle only): set on Stage Select with L1 (down to 1) and R1 (up to 5), shown under the Time
  * Limit box; 3 is the game's own. g_ko_fb: the last Stage Select was Free Battle's, so the fight uses it. */
-volatile int g_ko_win = 3;
+volatile int g_ko_win = 3, g_ko_win_ffa = 3;   /* Free Battle's and Free For All's own (there also the number of lives) */
+volatile int& ko_win() { return ffa_mode_on() ? g_ko_win_ffa : g_ko_win; }
 volatile bool g_ko_fb = false;
 /* The Impossible fight (2026-11-15/16): chosen in a window when Free Battle's Character Select opens ("Free Battle" or
  * "Impossible"). 0 normal, 1 Impossible 2 vs 1 (the players on red, the Impossible CPU alone on blue). */
@@ -2786,8 +2845,8 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
      * R1, Free Battle only), not something the two PCs share, so in a match the game's own limit applies on both; one line per fight says so. */
     const bool ko_rb = g_ko_track != 0;
     const bool ko_imp = !ko_rb && g_imp_mode != 0 && g_ko_fb;
-    const int ko_limit = ko_rb || ko_imp ? 0 : (g_ko_fb && g_ko_win != 3 ? g_ko_win : 0);
-    if (heap && !ko_rb && (target == 0x00139E04u || target == 0x00139F84u) && vm_read32(o) == 0x0087A2E0u && g_ko_limit_now >= 4 && vm_read32(o + 0x14) == 3u) {
+    const int ko_limit = ko_rb || ko_imp ? 0 : (g_ko_fb && (ko_win() != 3 || (tl_on && tl_on())) ? ko_win() : 0);   /* lives: the counters are needed for the bars with 3 too */
+    if (heap && !ko_rb && (target == 0x00139E04u || target == 0x00139F84u) && vm_read32(o) == 0x0087A2E0u && g_ko_limit_now >= 4 && vm_read32(o + 0x14) == 3u && !(ffa_bars_owns && ffa_bars_owns(o))) {
         /* both the bar's update (func_00139E04) and its draw (func_00139F84) run its logic, and the game writes the real
          * count and limit into it between them: with only one of them given the 3-segment view, the bar went back and
          * forth between "one KO left" and not, and played that sound every frame (4 or 5 KOs to win) */
@@ -2807,7 +2866,7 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
         static int32_t last_cnt[2] = { -1, -1 };
         const unsigned long long now = GetTickCount64();
         if (now - last_hud > 5000) { found = 0; last_cnt[0] = last_cnt[1] = -1;   /* a new fight */
-            if (ko_rb && g_ko_fb && (g_ko_win != 3 || g_imp_mode != 0)) { std::printf("[ko] rollback match: the custom KOs to win is off (the game's own limit on both PCs)\n"); std::fflush(stdout); } }
+            if (ko_rb && g_ko_fb && (ko_win() != 3 || g_imp_mode != 0)) { std::printf("[ko] rollback match: the custom KOs to win is off (the game's own limit on both PCs)\n"); std::fflush(stdout); } }
         last_hud = now;
         g_ko_limit_now = ko_limit;
         if ((ko_log || ko_imp) && found >= 2) for (int s = 0; s < 2; s++) {
@@ -2854,7 +2913,9 @@ static __attribute__((noinline)) int training_icall_full(uint32_t target, uint64
     if (jsp_gt_icall) jsp_gt_icall(target, gpr);   /* GT1: the fight's time rule object, for the ghost match's 300 s (feat_ghost_training.cpp; one compare) */
     if (six_icall) six_icall(target, gpr);   /* feat_3v3.cpp */
     if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
+    if (ffa_icall) ffa_icall(target, gpr);   /* feat_ffa.cpp */
     if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
+    if (turbo_icall) turbo_icall(target, gpr);   /* feat_turbo.cpp */
     if (model_preview_icall) model_preview_icall(target, gpr);   /* feat_model_preview.cpp */
     if (fps_probe_icall) fps_probe_icall(target, gpr);   /* feat_fps_probe.cpp */
     if (fps_probe_icall_skip && fps_probe_icall_skip(target, gpr)) return 1;
@@ -2923,6 +2984,7 @@ static __attribute__((noinline)) int training_icall_full(uint32_t target, uint64
     }
     if (target == k_cam_update && vm_read32((uint32_t)gpr[3]) == k_cam_vt) {
         freecam_note((uint32_t)gpr[3]);
+        if (jsp_ffa_watch_cam && jsp_ffa_watch_cam((uint32_t)gpr[3])) return 1;   /* Free For All: a player without lives watches another fighter */
         if (training_active() && g_set_groupcam && g_gc_have && !g_set_freecam && !g_tb_running) { groupcam_write((uint32_t)gpr[3]); return 1; }
         if (training_active() && g_set_freecam && !g_tb_running) return 1;   /* the game stops steering the camera */
     }
@@ -2941,7 +3003,7 @@ static __attribute__((noinline)) int training_icall_full(uint32_t target, uint64
             bal_motion((uint32_t)gpr[3], (uint32_t)gpr[4], (uint32_t)gpr[5]);
         }
     }
-    if (target == 0x0004296Cu && g_auto.on && vm_read32((uint32_t)gpr[3] + 4) == 0) g_auto.p1_moved = true;
+    if (target == 0x0004296Cu && g_auto.t0 && vm_read32((uint32_t)gpr[3] + 4) == 0) g_auto.p1_moved = true;   /* t0: a run with the auto-pilot, also after it gave the pad back (the screen log) */
     if (target == 0x0004296Cu && vm_read32((uint32_t)gpr[3] + 4) == 0) g_p1_can_move.store(true);   /* the Training readout waits for it */
     screens_note(target, (uint32_t)gpr[3]);
     static int dummy_mask = -1;
@@ -3760,11 +3822,13 @@ void imp_mode_tick(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
               std::printf("[setup] slot %d: +00 %u +04 %u +08 %u char %u team %u +14 %u stars %u\n", k, vm_read32(r), vm_read32(r + 4), vm_read32(r + 8),
                           vm_read32(r + 0x0C), vm_read32(r + 0x10), vm_read32(r + 0x14), vm_read32(r + 0x18)); }
           std::fflush(stdout); } }
+    if (main_menu_open() && turbo_set) turbo_set(0);   /* feat_turbo.cpp */
     if (main_menu_open()) { if (g_imp_mode) { std::printf("[impmode] main menu: mode off\n"); std::fflush(stdout); } g_imp_mode = 0; g_imp_no_partner = false; state = 0; was_cs = false; return; }
     const bool fb = !training_active() && vm_read32(0x00956550u) == 3 && !g_auto.on;
     const bool cs = on_charsel();
     if (fb && cs && !was_cs && state == 0 && g_imp_mode == 0 && mp_on()) {   /* Battle Modes page: the row said which */
         if (g_mp_entry == 2) { g_imp_mode = 1; std::printf("[impmode] Impossible 2 vs 1 (Battle Modes page)\n"); std::fflush(stdout); }
+        if (turbo_set) turbo_set(g_mp_entry == 3 ? 1 : 0);   /* the Turbo Mode row */
     } else
     if (fb && cs && !was_cs && state == 0 && g_imp_mode == 0 &&
         cellOskDialog_choice_open(mpw(0, jml::MENU_CHOOSE_FIGHT, mpl(jml::MENU_CHOOSE_FIGHT, jml::MENU_FREE_BATTLE, jml::MENU_IMPOSSIBLE)),
@@ -3828,7 +3892,7 @@ void ko_stagesel(uint16_t* b)
     const bool fb = on_stagesel() && !training_active() && vm_read32(0x00956550u) == 3;
     if (on_stagesel() && !was) { g_ko_fb = fb;
         if (fb && g_imp_mode) { std::printf("[ko] Stage Select (Impossible fight): fixed, red 1 KO to win, blue 2\n"); std::fflush(stdout); }
-        else if (fb) { std::printf("[ko] Stage Select (Free Battle): %d KOs to win\n", (int)g_ko_win); std::fflush(stdout); } }
+        else if (fb) { std::printf("[ko] Stage Select (Free Battle): %d KOs to win\n", (int)ko_win()); std::fflush(stdout); } }
     was = on_stagesel();
     if (!fb || kow_window()) return;
     static uint16_t prev = 0;
@@ -3836,8 +3900,8 @@ void ko_stagesel(uint16_t* b)
     const uint16_t pressed = (uint16_t)(*b & ~prev);
     prev = *b;
     if (g_imp_mode) { *b = (uint16_t)(*b & ~(L1 | R1)); return; }
-    if ((pressed & L1) && g_ko_win > 1) { g_ko_win = g_ko_win - 1; std::printf("[ko] %d KOs to win\n", (int)g_ko_win); std::fflush(stdout); }
-    if ((pressed & R1) && g_ko_win < 5) { g_ko_win = g_ko_win + 1; std::printf("[ko] %d KOs to win\n", (int)g_ko_win); std::fflush(stdout); }
+    if ((pressed & L1) && ko_win() > 1) { ko_win() = ko_win() - 1; std::printf("[ko] %d KOs to win\n", (int)ko_win()); std::fflush(stdout); }
+    if ((pressed & R1) && ko_win() < 5) { ko_win() = ko_win() + 1; std::printf("[ko] %d KOs to win\n", (int)ko_win()); std::fflush(stdout); }
     *b = (uint16_t)(*b & ~(L1 | R1));
 }
 /* The KOs-to-win line under the Time Limit box (between it and the portraits), drawn at twice its size, sliding and fading
@@ -3853,8 +3917,8 @@ const uint32_t* ko_stamp(short* x, short* y, short* w, short* h, short* show_w, 
     static uint32_t out[600 * 44];
     static int drawn = -1;
     const bool fixed = g_imp_mode != 0;
-    if (drawn != (fixed ? 100 : g_ko_win)) {
-        drawn = fixed ? 100 : g_ko_win;
+    if (drawn != (fixed ? 100 : ko_win())) {
+        drawn = fixed ? 100 : ko_win();
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
@@ -3876,7 +3940,7 @@ const uint32_t* ko_stamp(short* x, short* y, short* w, short* h, short* show_w, 
                 SetTextColor(dc, RGB(150, 150, 150));
                 DrawTextW(dc, L"  L1", -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 DrawTextW(dc, L"R1  ", -1, &rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-                swprintf(txt, 48, L"KOs to win   \x25C0  %d  \x25B6", (int)g_ko_win);
+                swprintf(txt, 48, L"KOs to win   \x25C0  %d  \x25B6", (int)ko_win());
             }
             SetTextColor(dc, RGB(255, 255, 255));
             DrawTextW(dc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -4155,6 +4219,43 @@ void auto_press(uint16_t button, unsigned long long now, unsigned hold_ms, unsig
     if (now - g_auto.t >= every_ms) { g_auto.t = now; g_auto.button = button; g_auto.press_until = now + hold_ms; }
 }
 
+/* The auto-pilot's waits: the short one, or the old long one with AUTO_SLOW=1 (test only: when a press seems to get lost). */
+unsigned auto_wait(unsigned fast, unsigned slow)
+{
+    static const bool old = [] { const char* e = std::getenv("AUTO_SLOW"); return e && *e == '1'; }();
+    return old ? slow : fast;
+}
+
+/* One step towards a main menu row: far away the cursor jumps next to it (menu_jump, the mouse's way), then one press on
+ * the D-pad lands on it, so the game moves its highlight itself. Where the jump does not fit, it goes row by row. */
+void auto_menu_step(int target, unsigned long long now)
+{
+    const int cur = (int)vm_read32(0x00956550u);
+    static unsigned long long jumped = 0;
+    if (cur == target || now - g_auto.t < auto_wait(200, 300)) return;
+    if (auto_wait(1, 0) && std::abs(target - cur) > 1 && now - jumped > 2000) { jumped = now; menu_jump(target, cur); }
+    auto_press((int)vm_read32(0x00956550u) < target ? (uint16_t)0x0040 : (uint16_t)0x0010, now, 80, auto_wait(200, 300));
+}
+
+/* "[screen] <name> at N s" in the log at every change of screen, for the whole run of a scripted start (AUTO_FIGHT or
+ * AUTO_MENU), also after the pad was handed back: a script can wait for the screen itself and needs no fixed waits. */
+void auto_screen_log(unsigned long long now)
+{
+    static const char* last = "";
+    const char* s = nullptr;
+    if ((&g_six_ask_up && g_six_ask_up)) s = "team-size";
+    else if (on_stagesel()) s = "stage-select";
+    else if (on_charsel()) s = "character-select";
+    else if (main_list_open()) s = "main-menu";
+    else if (vm_read32(0x0095654Cu) == 2u && in_menu_scene() && screen_up(g_seen_main, 0x0087D600u)) s = "players-list";
+    else if (g_auto.p1_moved && fight_hud_up()) s = "fight";
+    if (!s || !std::strcmp(s, last)) return;
+    if (std::strcmp(s, "fight")) g_auto.p1_moved = false;   /* the next fight counts from its own start */
+    last = s;
+    std::printf("[screen] %s at %.1f s\n", s, (now - g_auto.t0) / 1000.0);
+    std::fflush(stdout);
+}
+
 void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     /* In the Features build too since 11-10 (the maintainer: test with the auto-pilot from now on); it only runs when
@@ -4182,6 +4283,7 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
             auto_log("started");
         }
     }
+    if (g_auto.t0) auto_screen_log(GetTickCount64());
     if (!g_auto.on) return;
     const uint16_t CROSS = 0x4000, START = 0x0008, DOWN = 0x0040;
     const unsigned long long now = GetTickCount64();
@@ -4230,55 +4332,99 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (menu) { g_auto.step = 1; g_auto.t = now; g_auto.press_until = 0; auto_log("main menu"); break; }
         /* Left and Cross in turn: with no save yet the game asks first, and Left then Cross goes on to the main
          * menu without making one (the maintainer 11-04); on the title and with a save, Left is just another button. */
-        if (now - g_auto.t0 > 3000 && now - g_auto.t >= 1000) {
+        if (now - g_auto.t0 > 3000 && now - g_auto.t >= auto_wait(500, 1000)) {
             static bool left = false;
-            auto_press(left ? (uint16_t)0x0080 : CROSS, now, 120, 1000);
+            auto_press(left ? (uint16_t)0x0080 : CROSS, now, 120, auto_wait(500, 1000));
             left = !left;
         }
         break;
     case 1:   /* down to Free Battle, then in, as Training */
-        if (now - g_auto.t < 400) break;
+        if (now - g_auto.t < auto_wait(150, 400)) break;
         if (!menu) break;
         if (menu_row >= 0) {
-            if ((int)vm_read32(0x00956550u) != menu_row) { auto_press(DOWN, now, 80, 300); break; }
+            if ((int)vm_read32(0x00956550u) != menu_row) { auto_menu_step(menu_row, now); break; }
             g_auto.on = false;
             auto_log("menu row reached");
             return;
         }
-        if (vm_read32(0x00956550u) != 3) { auto_press(DOWN, now, 80, 300); break; }
         /* AUTO_FB="<my partner> <opponent's partner>" (test only): a 2 vs 2 Free Battle instead of Training, for
          * repeatable heavy speed tests. */
-        if (!std::getenv("AUTO_FB")) g_training_mode = true;
+        { const bool fb = std::getenv("AUTO_FB") != nullptr;
+          int target = 3;
+          if (mp_on()) {   /* the two-page menu: Cross on Battle Modes (top page, first row), then the battle row */
+              if (mp_busy()) break;
+              if (mp_page_now() == 0) {
+                  if (vm_read32(0x00956550u) != 0) { auto_menu_step(0, now); break; }
+                  static unsigned long long bm_t = 0;
+                  if (!bm_t || now - bm_t > 2500) { bm_t = now; g_auto.t = now; g_auto.button = CROSS; g_auto.press_until = now + 120; auto_log("Battle Modes"); }
+                  break;
+              }
+              if (now - g_auto.t < auto_wait(300, 600)) break;   /* the page has just come in */
+              target = fb ? 3 : 5;               /* Free Battle, or the Training row */
+              /* AUTO_MP_ROW=<row> (test only, with AUTO_FB): another row of the Battle Modes page that opens Free Battle's
+               * screens (6 Impossible, 7 Free For All, or Turbo Mode with TURBO_ROW=1). AUTO_FFA=kos|lives (test only, with AUTO_FB):
+               * the Free For All row; feat_ffa.cpp takes the rule from it. */
+              { static const int mprow = [] { const char* e = std::getenv("AUTO_MP_ROW"); return e ? std::atoi(e) : std::getenv("AUTO_FFA") ? 7 : -1; }();
+                if (fb && mprow >= 0 && mprow < mp_rows()) target = mprow; }
+          }
+          if ((int)vm_read32(0x00956550u) != target) { auto_menu_step(target, now); break; }
+          if (!fb && !mp_on()) g_training_mode = true; }
         for (int k = 0; k < 4; k++) g_dummy[k] = false;
         g_auto.step = 2; g_auto.t = now; g_auto.button = CROSS; g_auto.press_until = now + 120;
         auto_log("Free Battle");
         break;
     case 2:   /* 1 Player, until character select is up */
+    {
         if (on_charsel()) { g_auto.step = 3; g_auto.t = now; g_auto.press_until = 0; auto_log("character select"); break; }
+        { static int ask_ph = 0; static unsigned long long ask_t = 0;   /* the 2 vs 2 / 3 vs 3 window (feat_3v3.cpp); SIX_ASK_AUTO=3: 3 vs 3 */
+          if (&g_six_ask_up && g_six_ask_up) {
+              static const bool three = [] { const char* e = std::getenv("SIX_ASK_AUTO"); return e && e[0] == '3'; }();
+              if (now - ask_t < auto_wait(400, 700)) break;
+              ask_t = now;
+              if (three && ask_ph == 0) { g_auto.button = 0x0020; g_auto.press_until = now + 150; ask_ph = 1; auto_log("team size window: 3 vs 3"); }
+              else { g_auto.button = CROSS; g_auto.press_until = now + 150; ask_ph = 2; }
+              break;
+          }
+          if (ask_ph) { ask_ph = 0; g_auto.t = now; } }
+        /* the list is up (screen word 2) for 0.25 s: the first press goes in now, not after a fixed wait */
+        static unsigned long long list_since = 0; static bool list_used = false;
+        if (vm_read32(0x0095654Cu) != 2u) list_since = 0; else if (!list_since) list_since = now;
+        const bool list_up = auto_wait(1, 0) && !list_used && list_since && now - list_since >= 250;
         { static const bool two = std::getenv("AUTO_2P") != nullptr; static int down_done = 0;   /* AUTO_2P=1 (test only): 2 Players */
-          if (two && down_done < 1) { if (now - g_auto.t >= 1500) { auto_press(DOWN, now, 120, 600); down_done++; auto_log("2 Players"); } break; } }
+          if (two && down_done < 1) { if (list_up || now - g_auto.t >= 1500) { auto_press(DOWN, now, 120, 0); down_done++; auto_log("2 Players"); } break; }
+          /* Player 2's pad counts only after 2 Players is chosen (two_player_watch), which sees the real pad, not these
+           * presses: without this Player 2 could never join in a scripted run */
+          if (two && !g_two_players) { g_two_players = true; auto_log("2 Players: player 2's pad counts"); } }
+        if (list_up && now - g_auto.t >= 250) { list_used = true; auto_press(CROSS, now, 120, 0); break; }
         auto_press(CROSS, now, 120, 1500);
         break;
+    }
     case 3:   /* the picks are written below on every poll; Start until stage select is up */
+        { static const bool cs_stop = std::getenv("AUTO_CS_STOP") != nullptr;   /* AUTO_CS_STOP=1 (test only): stop on Character Select and hand the pad back */
+          if (cs_stop && on_charsel()) { g_auto.on = false; g_auto.press_until = 0; g_auto.button = 0; auto_log("character select reached"); return; } }
         if (const char* fb = std::getenv("AUTO_FB")) {   /* 2 vs 2 Free Battle: all four fighters and my support */
             static int pa = -2, pb = -2;
-            if (pa == -2) { pa = pb = -1; std::sscanf(fb, "%d %d", &pa, &pb); }
+            if (pa == -2) { pa = pb = -1; if (std::sscanf(fb, "%d %d", &pa, &pb) == 0) std::sscanf(fb, "none %d", &pb); }
             if (on_charsel() && force_me >= 0) {
                 vm_write32(setup_field(0, 0x08), 0); vm_write32(setup_field(0, 0x0C), (uint32_t)force_me);
                 vm_write32(setup_field(2, 0x08), 0); vm_write32(setup_field(2, 0x0C), (uint32_t)force_opp);
                 if (pa >= 0) { vm_write32(setup_field(1, 0x08), 0); vm_write32(setup_field(1, 0x0C), (uint32_t)pa); }
                 if (pb >= 0) { vm_write32(setup_field(3, 0x08), 0); vm_write32(setup_field(3, 0x0C), (uint32_t)pb); }
-                /* AUTO_FB="none none" (test only, ghost P2): a 1 vs 1 Free Battle (with the supports): the partner slots take no part */
-                if (std::strncmp(fb, "none", 4) == 0) { vm_write32(setup_field(1, 0x08), 2); vm_write32(setup_field(3, 0x08), 2); }
+                /* AUTO_FB="none none" (test only, ghost P2): a 1 vs 1 Free Battle (with the supports): the partner slots take no part. "none 26": 1 vs 2 */
+                if (std::strncmp(fb, "none", 4) == 0) { vm_write32(setup_field(1, 0x08), 2); if (pb < 0) vm_write32(setup_field(3, 0x08), 2); }
                 if (force_sup >= 0) { vm_write32(setup_field(4, 0x08), 0); vm_write32(setup_field(4, 0x0C), (uint32_t)force_sup); }
                 /* Player 1 is a CPU too, so all four fight (AUTO_FB_P1=1 keeps Player 1 on the pad) */
                 { const char* p1 = std::getenv("AUTO_FB_P1"); if (!(p1 && p1[0] == '1')) vm_write32(setup_field(0, 0x00), 2); }
             }
         }
         if (on_stagesel()) { g_auto.step = 4; g_auto.t = now; g_auto.press_until = 0; auto_log("stage select"); break; }
-        if (now - g_auto.t >= 1500) auto_press(START, now, 120, 1500);
+        { static bool first = true;   /* the first Start soon after the screen is up, the next ones a second apart */
+          const unsigned w = first ? auto_wait(500, 1500) : auto_wait(1000, 1500);
+          if (now - g_auto.t >= w) { first = false; auto_press(START, now, 120, w); } }
         break;
     case 4:   /* the port sets Unlimited time first, then the stage is written and Start goes in */
+        { static const bool ss_stop = std::getenv("AUTO_SS_STOP") != nullptr;   /* AUTO_SS_STOP=1 (test only): stop on Stage Select and hand the pad back */
+          if (ss_stop && on_stagesel()) { g_auto.on = false; g_auto.press_until = 0; g_auto.button = 0; auto_log("stage select reached"); return; } }
         { static unsigned long long off_since = 0;   /* gone for 0.7 s, not for one poll */
           if (!on_stagesel()) {
               if (!off_since) off_since = now;
@@ -4286,13 +4432,15 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
               break;
           }
           off_since = 0; }
+        /* AUTO_KOS=<1..5> (test only): KOs to win, or the lives, as the KOs window would set it */
+        { static bool set = false; if (!set) { set = true; if (const char* e = std::getenv("AUTO_KOS")) jsp_kow_set(std::atoi(e)); } }
         if (std::getenv("AUTO_FB") && !std::getenv("AUTO_FB_TIME")) { vm_write32(g_seen_stage.obj + 0x78, 0); vm_write32(g_seen_stage_time.obj + 0x40, 0); }   /* no time limit (AUTO_FB_TIME=1, test only: the game's own limit) */
-        if (now - g_auto.t >= 500 && (stage_time() == 0 || now - g_auto.t > 10000)) {
+        if (now - g_auto.t >= auto_wait(250, 500) && (stage_time() == 0 || now - g_auto.t > 10000)) {
             /* a chosen stage: Cross opens the stage list, the value goes in, Cross confirms it (m99) */
             static int stage_phase = 0;
             static unsigned long long phase_t = 0;
             if (g_auto.stage >= 0 && stage_phase < 3) {
-                if (now - phase_t < 900) break;
+                if (now - phase_t < auto_wait(600, 900)) break;
                 phase_t = now;
                 if (stage_phase == 1) {
                     std::printf("[auto] stage value was %u, now %d\n", vm_read32(g_seen_stage.obj + 0x2E4u), g_auto.stage);
@@ -4307,7 +4455,7 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
                 /* Start does nothing while the stage list is open and Cross closes it, so taking
                  * turns reaches the fight from either state */
                 static bool cross_next = false;
-                if (now - phase_t < 900) break;
+                if (now - phase_t < auto_wait(600, 900)) break;
                 phase_t = now;
                 g_auto.button = cross_next ? CROSS : START; g_auto.press_until = now + 200;
                 cross_next = !cross_next;
@@ -4323,7 +4471,7 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
               if (!back_since) back_since = now;
               if (now - back_since >= 1500) { back_since = 0; g_auto.step = 4; g_auto.t = now; g_auto.press_until = 0; auto_log("stage select again"); break; }
           } else back_since = 0; }
-        auto_press((uint16_t)(CROSS | START), now, 120, 1000);
+        auto_press((uint16_t)(CROSS | START), now, 120, auto_wait(400, 1000));
         break;
     }
     *b = now < g_auto.press_until ? g_auto.button : 0;
@@ -4593,6 +4741,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     }
     /* after the Arcade file: on the partner's box of Arcade for 2 Players that file adds Player 2's pad to Player 1's, and the
      * viewer's list must see (and keep from the hidden grid) those presses too */
+    if (ffa_pad) ffa_pad(port, b, lx, ly);   /* feat_ffa.cpp: the Stage Select switch, the overlay */
     if (model_preview_pad) model_preview_pad(port, b, lx, ly);   /* feat_model_preview.cpp */
     if (fps_probe_pad) fps_probe_pad(port, *b);   /* feat_fps_probe.cpp */
     if (port == 1 && g_tb_running && !pause_up()) { *b = g_tb_buttons[1]; *lx = g_tb_lx[1]; *ly = g_tb_ly[1]; }
@@ -4898,6 +5047,17 @@ extern "C" int jsp_fight_hud_up(void) { return fight_hud_up() ? 1 : 0; }
 extern "C" SeenScreen* jsp_seen_charsel(void) { return &g_seen_charsel; }
 extern "C" SeenScreen* jsp_seen_main_screen(void) { return &g_seen_main; }
 extern "C" int jsp_on_charsel(void) { return on_charsel() ? 1 : 0; }
+extern "C" uint32_t jsp_cs_screen(void) { return on_charsel() ? (uint32_t)g_seen_charsel.obj : 0u; }   /* feat_four_supports_select.cpp */
+/* for feat_ffa_watch.cpp: the fighters' camera objects seen in the last half second */
+extern "C" int jsp_cam_objs(uint32_t* out, int max)
+{
+    const unsigned long long now = GetTickCount64(); int n = 0;
+    for (const FreeCamObj& c : g_cam_objs) if (c.obj && now - c.ms <= 500 && vm_read32(c.obj) == k_cam_vt && n < max) out[n++] = c.obj;
+    return n;
+}
+/* for feat_ffa.cpp (read only) */
+extern "C" int jsp_ffa_ko_win(void) { return ko_win(); }
+extern "C" int jsp_ffa_imp_mode(void) { return g_imp_mode; }
 extern "C" int jsp_on_stagesel(void) { return on_stagesel() ? 1 : 0; }
 extern "C" int jsp_training_active(void) { return training_active() ? 1 : 0; }
 extern "C" int jsp_training_fight_scene(void) { return training_fight_scene() ? 1 : 0; }
@@ -4906,8 +5066,8 @@ extern "C" int jsp_imp_mode(void) { return g_imp_mode; }
 /* for feat_ko_window.cpp: the Stage Select that opens is Free Battle's; the Impossible fight's counts are fixed; the count */
 extern "C" int jsp_kow_free_battle(void) { return !training_active() && vm_read32(0x00956550u) == 3; }
 extern "C" int jsp_kow_fixed(void) { return g_imp_mode != 0; }
-extern "C" int jsp_kow_get(void) { return (int)g_ko_win; }
-extern "C" void jsp_kow_set(int n) { if (n >= 1 && n <= 5 && n != (int)g_ko_win) { g_ko_win = n; std::printf("[ko] %d KOs to win\n", n); std::fflush(stdout); } }
+extern "C" int jsp_kow_get(void) { return (int)ko_win(); }
+extern "C" void jsp_kow_set(int n) { if (n >= 1 && n <= 5 && n != (int)ko_win()) { ko_win() = n; std::printf("[ko] %d KOs to win\n", n); std::fflush(stdout); } }
 /* for feat_arcade_coop.cpp */
 extern "C" int jsp_ac_main_menu_open(void) { return main_menu_open() ? 1 : 0; }
 extern "C" int jsp_ac_on_charsel(void) { return on_charsel() ? 1 : 0; }
@@ -5142,6 +5302,21 @@ extern "C" void jsp_jg_check_enter(ppu_context* ctx)
     }
 }
 extern "C" void jsp_jg_check_leave(ppu_context* ctx) { (void)ctx; }
+/* what a normal Free Battle's KO bars show, when it is not what the game would: 0 = the game's bars, else how many parts. have = a side's
+ * (0 left, 1 right) KOs, with four or five to win; with lives (feat_team_lives.cpp) the lives its team has left: all but the other side's KOs */
+extern "C" int jsp_ko_bar(int side, int* have)
+{
+    if (have) *have = 0;
+    if (g_ko_track || !g_ko_fb || g_imp_mode != 0) return 0;   /* a rollback match has the game's own limit */
+    const int limit = ko_win();
+    const bool lives = tl_on && tl_on();
+    if (limit < (lives ? 1 : 4)) return 0;
+    if (!have) return limit;
+    const uint32_t ctr = g_ko_counter[(side ^ (lives ? 1 : 0)) & 1];
+    if (ctr >= 0x10000000u && ctr < 0x20000000u && vm_read32(ctr) == 0x00876558u) *have = (int32_t)vm_read32(ctr + 0x24);
+    if (lives) *have = limit - *have;
+    return limit;
+}
 /* func_00138C3C, the KO bar's logic (one bar per side, class 0x0087A2E0; +0x3C KOs shown, +0x40 KOs to win, +0x48 the
  * layout: 0 = 3 segments; +0x4C / +0x50 / +0x54 decide its sound 0x9E). The game writes the real count and limit into
  * the bar each frame (e.g. 2 of 5), and the logic cuts the limit to the layout's 3: at 2 of 5 it then saw "one KO left"
@@ -5151,6 +5326,7 @@ extern "C" void jsp_jg_check_leave(ppu_context* ctx) { (void)ctx; }
 extern "C" void jsp_kobar_logic_enter(ppu_context* ctx)
 {
     const uint32_t o = (uint32_t)ctx->gpr[3];
+    if (ffa_bars_logic && ffa_bars_logic(ctx, o)) return;
     if (g_ko_limit_now < 4 || o < 0x10000000u || o >= 0x20000000u || (o & 3) || vm_read32(o) != 0x0087A2E0u) return;
     const uint32_t side = vm_read32(o + 0x38) & 1u, ctr = g_ko_counter[side];
     if (ctr < 0x10000000u || ctr >= 0x20000000u || vm_read32(ctr) != 0x00876558u) return;
@@ -5158,6 +5334,10 @@ extern "C" void jsp_kobar_logic_enter(ppu_context* ctx)
     vm_write32(o + 0x48, 0); vm_write32(o + 0x40, 3); vm_write32(o + 0x3C, (uint32_t)(shown < 0 ? 0 : shown > 3 ? 3 : shown));
 }
 extern "C" void jsp_kobar_logic_leave(ppu_context* ctx) { (void)ctx; }
+/* func_00139F84 (the bar is drawn): with four or five parts, with lives and in Free For All feat_ffa_bars.cpp draws */
+static thread_local uint32_t t_kobar_obj = 0;
+extern "C" void jsp_kobar_draw_enter(ppu_context* ctx) { t_kobar_obj = (uint32_t)ctx->gpr[3]; if (ffa_bars_draw_begin) ffa_bars_draw_begin(t_kobar_obj); }
+extern "C" void jsp_kobar_draw_leave(ppu_context* ctx) { if (ffa_bars_draw) ffa_bars_draw(ctx, t_kobar_obj); }
 /* func_004897A8 (play a sound: r5 the sound id; it returns at once for an id past the bank's count). The KO bar calls it
  * from 0x00138EC8 with sound 0x9E. With 4 or 5 KOs to win the game updates the bar from two places with different
  * numbers (the real count and limit, and the 3-segment view), so the bar kept deciding its state had changed and played
@@ -5171,6 +5351,7 @@ static void ko_sound_gate(ppu_context* ctx)
     if ((uint32_t)ctx->lr != 0x00138EC8u || g_ko_limit_now < 4) return;
     const uint32_t o = (uint32_t)ctx->gpr[28];   /* the bar, in func_00138C3C */
     if (o < 0x10000000u || o >= 0x20000000u || (o & 3) || vm_read32(o) != 0x0087A2E0u) return;
+    if (ffa_bars_owns && ffa_bars_owns(o)) return;   /* Free For All: a player's own count, and it never repeats */
     const uint32_t side = vm_read32(o + 0x38) & 1u, ctr = g_ko_counter[side];
     if (ctr < 0x10000000u || ctr >= 0x20000000u || vm_read32(ctr) != 0x00876558u) return;
     const int32_t count = (int32_t)vm_read32(ctr + 0x24);
@@ -5264,4 +5445,16 @@ extern "C" void jsp_register_game_overrides(void)
     g_rsx_ui_scale = ui_scale;
     g_rsx_aa_mode = aa_mode;
     g_rsx_atmos_mode = atmos_mode;   /* 8061: inert unless an ATMOS_* option is on (the backend checks) */
+}
+
+/* main.cpp frame_clock: how many times faster the 60 Hz clock runs. In a scripted start (AUTO_FIGHT or AUTO_MENU) the
+ * boot logos (scene 0 and 1) run 12 times faster; AUTO_SLOW=1 or a normal start: always 1. */
+extern "C" double jsp_auto_boot_speed(void)
+{
+    static const bool on = [] { const char* s = std::getenv("AUTO_SLOW");
+        return (std::getenv("AUTO_FIGHT") || std::getenv("AUTO_MENU")) && !(s && *s == '1'); }();
+    static bool done = false;
+    if (!on || done) return 1.0;
+    if (vm_read32(0x0094DEC4u) > 1u) { done = true; return 1.0; }
+    return 12.0;
 }

@@ -70,14 +70,15 @@ struct TrainState {
     int burst = 0;         // Infinite Victory Burst (train_opt_value 3)
     int stars = 0;         // CPU Level (train_opt_value 0): 0 = the training dummy
     int behavior = 0;      // CPU Behavior (train_opt_value 1)
-    bool operator==(const TrainState& o) const { return stamina == o.stamina && freecam == o.freecam && nocool == o.nocool && burst == o.burst && stars == o.stars && behavior == o.behavior; }
+    int turbo = 0;         // Turbo Mode (train_opt_value 4)
+    bool operator==(const TrainState& o) const { return stamina == o.stamina && freecam == o.freecam && nocool == o.nocool && burst == o.burst && stars == o.stars && behavior == o.behavior && turbo == o.turbo; }
 };
 // The standard-match state for a ghost fight at this level: nothing infinite, no cooldown switch, no free camera, the CPU fights (never a
 // dummy) at the fallback stars; the behaviour row is left as it was (it means nothing for a fighting CPU).
 inline TrainState standard_state(const TrainState& now, int level)
 {
     TrainState m = now;
-    m.stamina = 0; m.freecam = 0; m.nocool = 0; m.burst = 0; m.stars = fallback_stars(level);
+    m.stamina = 0; m.freecam = 0; m.nocool = 0; m.burst = 0; m.turbo = 0; m.stars = fallback_stars(level);
     return m;
 }
 // Save on entry, put back on leave. enter() twice keeps the first saving (a level change in a ghost fight does not lose the player's own).

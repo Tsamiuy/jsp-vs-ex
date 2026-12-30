@@ -37,7 +37,7 @@
 namespace jml {
 enum Id { MENU_BATTLE_MODES, MENU_TRAINING_MODE, MENU_IMPOSSIBLE_MODE, MENU_PORT_SETTINGS,
           MENU_HELP_BATTLE, MENU_HELP_TRAINING, MENU_HELP_IMPOSSIBLE, MENU_HELP_PORT_SETTINGS,
-          MENU_CHOOSE_MODE, MENU_FREE_BATTLE, MENU_CHOOSE_FIGHT, MENU_IMPOSSIBLE, N_IDS };
+          MENU_CHOOSE_MODE, MENU_FREE_BATTLE, MENU_CHOOSE_FIGHT, MENU_IMPOSSIBLE, MENU_TURBO_MODE, MENU_HELP_TURBO, MENU_FREE_FOR_ALL, MENU_HELP_FREE_FOR_ALL, N_IDS };
 static const char* const k_langs[5] = { "en", "es", "fr", "de", "it" };   // column order of the table
 
 // Texture hashes of the Main Menu pictures the port replaces, per disc and language: FNV-1a (32 bit) over the first w*h bytes of the DXT5 texture as the
@@ -130,6 +130,10 @@ MENU_CHOOSE_MODE	Choose a mode	Elige un modo	Choisissez un mode	Wähle einen Mod
 MENU_FREE_BATTLE	Free Battle	Combate libre	Combat libre	Freier Kampf	Battaglia libera
 MENU_CHOOSE_FIGHT	Choose a fight	Elige un combate	Choisissez un combat	Wähle einen Kampf	Scegli una battaglia
 MENU_IMPOSSIBLE	Impossible	Imposible	Impossible	Unmöglich	Impossibile
+MENU_TURBO_MODE	Turbo Mode	Modo turbo	Mode turbo	Turbo-Modus	Modalità turbo
+MENU_HELP_TURBO	Free Battle where any attack that connects can be cancelled into another move.	Combate libre en el que cualquier ataque que conecte puede cancelarse con otro movimiento.	Combat libre où toute attaque qui touche peut être annulée par une autre action.	Freier Kampf, in dem jeder treffende Angriff in eine andere Aktion abgebrochen werden kann.	Battaglia libera in cui ogni attacco andato a segno può essere annullato con un'altra mossa.
+MENU_FREE_FOR_ALL	Free For All	Todos contra todos	Chacun pour soi	Jeder gegen jeden	Tutti contro tutti
+MENU_HELP_FREE_FOR_ALL	No teams: everyone for themselves, with four or six fighters.	Sin equipos: cada uno por su cuenta, con cuatro o seis luchadores.	Sans équipes : chacun pour soi, à quatre ou six combattants.	Keine Teams: jeder für sich, mit vier oder sechs Kämpfern.	Niente squadre: ognuno per sé, con quattro o sei combattenti.
 )MSG";
 
 // Row labels, the page title and the watermark are pictures (feat_menu_pages.cpp mp_set), made from this table by installer/tools/mp_label_langs.py.

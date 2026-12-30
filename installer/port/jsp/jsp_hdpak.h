@@ -57,7 +57,7 @@ enum {
 
 typedef struct {
     int state;
-    char why[160];              /* the detail of a failure ("volume 001 truncated") */
+    char why[300];              /* the detail of a failure, for the player ("name.pak.001 is not complete ...") */
     char title[16];             /* the disc's title id */
     uint16_t ver[3];
     uint16_t flags;
@@ -351,6 +351,44 @@ static inline void jhp_close(jhp_pack* p)
     SecureZeroMemory(p->cek, sizeof p->cek);
 }
 
+/* A pack file of the wanted size under another name (a browser renames a second download): its name in out. 1 = found. */
+static inline int jhp_find_size(const jhp_pack* p, uint64_t want, char* out, size_t n)
+{
+    if (!want) return 0;
+    char pat[700]; snprintf(pat, sizeof pat, "%s", p->base);
+    char* sl = strrchr(pat, '\\');
+    if (!sl) return 0;
+    snprintf(sl, sizeof pat - (size_t)(sl - pat), "\\*");
+    WIN32_FIND_DATAA fd; HANDLE fh = FindFirstFileA(pat, &fd);
+    if (fh == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if ((((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow) == want) { snprintf(out, n, "%.90s", fd.cFileName); found = 1; }
+    } while (!found && FindNextFileA(fh, &fd));
+    FindClose(fh);
+    return found;
+}
+/* Why file i of nvol could not be used, in words for the player. err = the error of opening it, or 0 when it is open and has size sz. */
+static inline void jhp_file_problem(const jhp_pack* p, int i, int nvol, DWORD err, uint64_t sz, char* out, size_t n)
+{
+    const char* sl = strrchr(p->base, '\\'); const char* nm = sl ? sl + 1 : p->base;
+    const uint64_t want = p->volsz[i];
+    char other[100];
+    if (!err && sz < want)
+        snprintf(out, n, "%.90s.pak.%03d is not complete (%.2f of %.2f GB): download it again", nm, i, (double)sz / 1e9, (double)want / 1e9);
+    else if (!err)
+        snprintf(out, n, "%.90s.pak.%03d is not from this pack (wrong size): download it again", nm, i);
+    else if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+        snprintf(out, n, "%.90s.pak.%03d cannot be opened (%s, error %lu)", nm, i,
+                 err == ERROR_SHARING_VIOLATION ? "another program is using it" : err == ERROR_ACCESS_DENIED ? "Windows denies access" : "Windows error",
+                 (unsigned long)err);
+    else if (jhp_find_size(p, want, other, sizeof other))
+        snprintf(out, n, "a file has the wrong name: rename %s to %.90s.pak.%03d", other, nm, i);
+    else
+        snprintf(out, n, "file %d of %d not found: %.90s.pak.%03d has to be in the hdtex folder, with exactly this name", i + 1, nvol, nm, i);
+}
+
 /* Open the pack in pack_dir for the disc at disc_root. title = the disc's title id, or NULL to read it from PARAM.SFO.
  * Returns the state (also p->state); JHP_ON = ready for jhp_load. On failure nothing stays open. */
 static inline int jhp_open(jhp_pack* p, const char* pack_dir, const char* disc_root, const char* title)
@@ -362,7 +400,9 @@ static inline int jhp_open(jhp_pack* p, const char* pack_dir, const char* disc_r
     else if (!disc_root || !jhp_sfo_title(disc_root, p->title, sizeof p->title)) snprintf(p->title, sizeof p->title, "unknown");
     char path[700]; snprintf(path, sizeof path, "%s.pak.000", p->base);
     HANDLE v0 = jhp_open_ro(path);
-    if (v0 == INVALID_HANDLE_VALUE) return jhp_fail(p, JHP_DAMAGED, "volume 000 cannot be opened");
+    if (v0 == INVALID_HANDLE_VALUE) {
+        char w[300]; jhp_file_problem(p, 0, 1, GetLastError(), 0, w, sizeof w); return jhp_fail(p, JHP_DAMAGED, w);
+    }
     p->vol[0] = v0; p->nvol = 1;
     uint8_t* h = p->hdr;
     if (!jhp_read_at(v0, 0, h, JHP_HDR) || memcmp(h, "JSPHDTX\0", 8)) { jhp_close(p); return jhp_fail(p, JHP_DAMAGED, "bad header"); }
@@ -384,12 +424,13 @@ static inline int jhp_open(jhp_pack* p, const char* pack_dir, const char* disc_r
             snprintf(path, sizeof path, "%s.pak.%03d", p->base, i);
             p->vol[i] = jhp_open_ro(path); p->nvol = i + 1;
             if (p->vol[i] == INVALID_HANDLE_VALUE) {
-                p->vol[i] = NULL; char w[64]; snprintf(w, sizeof w, "volume %03d missing", i); jhp_close(p); return jhp_fail(p, JHP_DAMAGED, w);
+                char w[300]; jhp_file_problem(p, i, nvol, GetLastError(), 0, w, sizeof w);
+                p->vol[i] = NULL; jhp_close(p); return jhp_fail(p, JHP_DAMAGED, w);
             }
         }
         uint64_t sz = 0;
         if (!jhp_size(p->vol[i], &sz) || sz != p->volsz[i]) {
-            char w[64]; snprintf(w, sizeof w, "volume %03d %s", i, sz < p->volsz[i] ? "truncated" : "has another size");
+            char w[300]; jhp_file_problem(p, i, nvol, 0, sz, w, sizeof w);
             jhp_close(p); return jhp_fail(p, JHP_DAMAGED, w);
         }
     }
@@ -499,12 +540,12 @@ static inline void jhp_status_line(const jhp_pack* p, int st, char* out, size_t 
                  (p->flags & 3) == 3 ? ", 2x+4x" : (p->flags & 2) ? ", 4x" : ", 2x", (unsigned)p->count, p->title); break;
     case JHP_OFF: snprintf(out, n, "HD textures: off (the HD textures box is unticked)"); break;
     case JHP_NOT_INSTALLED: snprintf(out, n, "HD textures: not installed"); break;
-    case JHP_DISC_NOT_MATCHED: snprintf(out, n, "HD textures: disc not matched (%s): original textures%s%s%s", p->title,
+    case JHP_DISC_NOT_MATCHED: snprintf(out, n, "HD textures: disc not matched (%s): original textures%s%.220s%s", p->title,
                                         p->why[0] ? " (" : "", p->why, p->why[0] ? ")" : ""); break;
     case JHP_REGION_MISSING: snprintf(out, n, "HD textures: region missing (%s is not in this pack): original textures", p->title); break;
-    case JHP_DAMAGED: snprintf(out, n, "HD textures: pack damaged (%s): original textures", p->why); break;
-    case JHP_TOO_NEW: snprintf(out, n, "HD textures: pack too new for this port (%s): original textures", p->why); break;
-    case JHP_NOT_READABLE: snprintf(out, n, "HD textures: pack not readable (%s): original textures", p->why); break;
+    case JHP_DAMAGED: snprintf(out, n, "HD textures: pack problem: %.220s", p->why); break;
+    case JHP_TOO_NEW: snprintf(out, n, "HD textures: pack too new for this port (%.220s): original textures", p->why); break;
+    case JHP_NOT_READABLE: snprintf(out, n, "HD textures: pack not readable (%.220s): original textures", p->why); break;
     default: snprintf(out, n, "HD textures: unknown state"); break;
     }
 }

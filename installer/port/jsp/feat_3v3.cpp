@@ -57,6 +57,18 @@ static inline bool screen_up(const SeenScreen& sc, uint32_t vtable) { const uint
 #undef scr2   // windows dlgs.h
 static inline uint32_t setup_field(int slot, uint32_t off) { return 0x009540E4u + 0x2Cu * (uint32_t)slot + off; }
 extern volatile int g_mp_entry;   // feat_menu_pages.cpp
+/* Free For All (feat_ffa*.cpp, feat_four_supports*.cpp; weak: may be absent) */
+extern "C" __attribute__((weak)) int jsp_ffa_on(void);
+static bool ffa_mode_on() { return jsp_ffa_on && jsp_ffa_on(); }
+__attribute__((weak)) void ffa_look_vs(uint32_t lay);
+__attribute__((weak)) void ffa_look_part(uint32_t part, uint32_t lr);   // the intros' name plate
+__attribute__((weak)) void ffa_look_vs_copy(uint32_t src, uint32_t copy, int side);
+__attribute__((weak)) void jsp_sup4_select_layout(ppu_context* ctx, uint32_t lay);
+__attribute__((weak)) void jsp_sup4_select_state(ppu_context* ctx, uint32_t obj);   /* the player state machine of Character Select ran */
+extern "C" __attribute__((weak)) void jsp_sup4_layout(ppu_context* ctx);
+extern "C" __attribute__((weak)) void jsp_sup4_res_enter(ppu_context* ctx);         /* the two hooks below are of its list of functions too */
+extern "C" __attribute__((weak)) void jsp_sup4_res_leave(ppu_context* ctx);
+extern "C" __attribute__((weak)) void jsp_unit_seq(ppu_context* ctx);               /* jsp_unit_build.cpp */
 
 /* One setting (2026-11-21): 3v3 was first turned on with a list of SIX_* switches. Now the two-page menu (on by
  * default, MENU_PAGES=0 off) brings it with it: the team size window on the Free Battle list and the switches 3v3
@@ -76,12 +88,12 @@ void vsn_arena_fix();   /* the VS loader's two arenas made larger (defined with 
 
 /* 3v3 at run time (the maintainer 2026-11-19: "a 2v2 and 3v3 choice at the 1 Player and 2 Players menu on Free Battle ... all the
  * other battle modes 2v2 only"). The SIX_* switches say what the build CAN do; six_live() says whether the fight being
- * set up is a 3v3. Without SIX_ASK it is always on (the older launchers); with SIX_ASK=1 it is off until the team size
- * window on Free Battle's 1 Player / 2 Players list says 3 vs 3, and off again on the main menu. */
+ * set up is a 3v3. Without SIX_ASK it is always on when the 3v3 loader is (SIX_LOADER, the older launchers) and off
+ * otherwise (MENU_PAGES=0, SIX=0); with SIX_ASK=1 it is off until the team size window on Free Battle's 1 Player / 2 Players list says 3 vs 3, and off again on the main menu. */
 static std::atomic<int> g_six_live{-1};
 /* Before the main menu has been seen (the title screen's demo fight after a start with no button pressed) nothing is chosen: with the
  * team size window (SIX_ASK, the default) that is 2 vs 2. It began as 3 vs 3 here, and the demo fight's loading stopped. */
-static inline bool six_live() { int v = g_six_live.load(); if (v < 0) { v = std::getenv("SIX_ASK") ? 0 : 1; g_six_live.store(v); } return v != 0; }
+static inline bool six_live() { int v = g_six_live.load(); if (v < 0) { v = !std::getenv("SIX_ASK") && std::getenv("SIX_LOADER") ? 1 : 0; g_six_live.store(v); } return v != 0; }
 
 /* parked name boxes (see jsp_six_boxpos_enter): park centre in 1280x720 px, and per box the shift kx, ky (px) and a
  * "valid" flag, written by the game thread, read by the draw hook */
@@ -435,6 +447,7 @@ static void six_msg_fix(uint64_t* gpr)
 
 bool six_cs_locked() { static const bool on = std::getenv("SIX_CSEL") != nullptr && std::getenv("SIX_CSUNLOCK") == nullptr; return on && six_live(); }
 static void six_winmsg_enter_body(ppu_context* ctx);
+static bool ffa_cs_lock() { return ffa_mode_on() && !six_live(); }   /* Character Select of Free For All */
 
 extern "C" void jsp_six_winmsg_enter(ppu_context* ctx) { six_winmsg_enter_body(ctx); }
 extern "C" void jsp_six_winmsg_leave(ppu_context* ctx) { jsp_map_leave(ctx); }
@@ -465,6 +478,10 @@ static void six_winmsg_enter_body(ppu_context* ctx)
     /* the three windows sit 0x110 apart (leader, partner, Skill): the others are found from the window itself. The test
      * "window == screen+0x570" did not hold on the 2 Players screen (a test run: no redirect,
      * the Team row was back), so the screen object is no longer used here. */
+    if (ffa_cs_lock() && vt == 0x0087C570u && vm_read32(w - 0x110u) == 0x0087C4A0u) {   /* Free For All has no teams: slots 1 and 3 get the window without the Team row */
+        ctx->gpr[3] = w - 0x110u;
+        if (m >= 0x10000u && m < 0x30000000u) vm_write32(m, 0);
+        return; }
     if (on && to_leader && vt == 0x0087C570u && vm_read32(w - 0x110u) == 0x0087C4A0u) {
         ctx->gpr[3] = w - 0x110u;
         static const char* me = std::getenv("SIX_CSWINMODE"); const int mode = me ? std::atoi(me) : 0;
@@ -504,6 +521,7 @@ extern "C" uint32_t jsp_cs_state_obj(void) { return g_six_state_obj.load(); }
 extern "C" int jsp_cs_is_3v3(void) { static const bool on = std::getenv("SIX_CSEL") != nullptr; return on && six_live() ? 1 : 0; }
 extern "C" void jsp_six_state_leave(ppu_context* ctx)
 {
+    if (jsp_sup4_select_state) jsp_sup4_select_state(ctx, t_six_state_obj);
     (void)ctx;
     static const bool on_env = std::getenv("SIX_CSEL") != nullptr && std::getenv("SIX_CSNOSTATE") == nullptr; const bool on = on_env && six_live();
     const uint32_t obj = t_six_state_obj, scr = g_seen_charsel.obj;
@@ -523,12 +541,20 @@ extern "C" void jsp_six_state_leave(ppu_context* ctx)
 
 bool g_six_ask_up = false;           /* SIX_ASK's team size window is up (the auto pilot answers it) */
 
+/* feat_game_window.cpp: the game's own Yes / No window with our two answers */
+extern "C" __attribute__((weak)) int jsp_gw_open(const char* question, const char* left, const char* right, uint32_t port);
+extern "C" __attribute__((weak)) int jsp_gw_active(void);
+extern "C" __attribute__((weak)) int jsp_gw_poll(void);
 /* SIX_ASK=1 (the maintainer 2026-11-19): the team size is chosen on Free Battle's 1 Player / 2 Players list (screen word
- * 0x0095654C == 2 with the main menu's row 3). Cross / Start there opens the port's two-button window "2 vs 2" /
- * "3 vs 3"; the answer sets six_live() and the game then gets its Cross. Training and Impossible (the Battle Modes
+ * 0x0095654C == 2 with the main menu's row 3). Cross / Start there opens the game's own Yes / No window with "2 vs 2" /
+ * "3 vs 3" (feat_game_window.cpp; GAME_WINDOW=0: the port's box); the answer sets six_live() and the game then gets its Cross. Training and Impossible (the Battle Modes
  * page's rows, g_mp_entry) and every other mode stay 2 vs 2; back on the main menu the answer is forgotten. The
  * auto pilot is asked too since 2026-11-20 and answers like a player: 3 vs 3 with SIX_ASK_AUTO=3, else 2 vs 2. */
 static unsigned long long g_six_ask_at = 0;   /* when the team size was last answered */
+/* Free For All has no teams: there the same window asks for four or six players */
+static const char* six_ask_word(int k) { static const char* w[2][3] = { { "Choose the team size", "2 vs 2", "3 vs 3" }, { "Choose the number of players", "4 players", "6 players" } }; return w[ffa_mode_on() ? 1 : 0][k]; }
+static bool six_ask_box() { static const wchar_t* w[2][3] = { { L"Choose the team size", L"2 vs 2", L"3 vs 3" }, { L"Choose the number of players", L"4 players", L"6 players" } };
+    const wchar_t* const* t = w[ffa_mode_on() ? 1 : 0]; return cellOskDialog_choice_open(t[0], t[1], t[2]); }
 static bool g_six_to_fight = false;           /* Stage Select was left towards the fight (see fb_list) */
 void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
@@ -536,16 +562,34 @@ void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (!ask || port > 1) return;
     const uint16_t CROSS = 0x4000, CIRCLE = 0x2000, LEFT = 0x0080, RIGHT = 0x0020, START = 0x0008;
     static uint16_t prev_b[2] = { 0, 0 }, prev_dir = 0; static int state = 0, pulse = 0; static uint32_t owner = 0;
+    static bool by_game = false; static uint16_t held = 0;   /* the game's own window asks; the buttons still held from before it */
     const uint16_t cur = *b, pressed = (uint16_t)(cur & ~prev_b[port]); prev_b[port] = cur;
     g_six_ask_up = state == 1;
+    if (state == 1 && by_game) {   /* the game's own window is up: it reads the pad itself */
+        const int up = jsp_gw_active();
+        g_six_ask_up = up == 2;
+        if (up) {
+            held = (uint16_t)(held & cur);   /* the press that opened it is not an answer */
+            if (port != owner || up != 2) { *b = 0; *lx = 128; *ly = 128; if (port == owner) held |= (uint16_t)(cur & (CROSS | START)); }
+            else *b = (uint16_t)(cur & ~held);
+            return;
+        }
+        const int r = jsp_gw_poll();   /* 0 left, 1 right, else no answer */
+        by_game = false;
+        if (r == 0 || r == 1) { g_six_live.store(r); state = 2; pulse = 0;
+            std::printf("[six] team size: %s\n", six_ask_word(r ? 2 : 1)); std::fflush(stdout); }
+        else if (r == -2 && six_ask_box()) prev_dir = 0;   /* it could not be opened: the port's box */
+        else state = 3;
+        *b = 0; *lx = 128; *ly = 128; return;
+    }
     if (state == 1) {   /* the window is up */
         if (!cellOskDialog_overlay_active()) {
             const int r = cellOskDialog_confirm_poll();   /* 1 the left button, 0 the right, else backed out */
             if (r == 1 || r == 0) { g_six_live.store(r == 0 ? 1 : 0); state = 2; pulse = 0;
-                std::printf("[six] team size: %s\n", r == 0 ? "3 vs 3" : "2 vs 2"); std::fflush(stdout); }
+                std::printf("[six] team size: %s\n", six_ask_word(r == 0 ? 2 : 1)); std::fflush(stdout); }
             /* the maintainer 2026-11-19: the window is left only by picking one of the two. A backing out (the keyboard's Esc
              * reaches the window directly) opens it again at once. */
-            else if (cellOskDialog_choice_open(L"Choose the team size", L"2 vs 2", L"3 vs 3")) {
+            else if (six_ask_box()) {
                 prev_dir = 0; std::printf("[six] team size window: backing out is not an answer, asked again\n"); std::fflush(stdout); }
             else state = 3;
         } else {
@@ -590,7 +634,7 @@ void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
       if (was_charsel && !cs) cs_off_t = GetTickCount64();
       if (cs || ss) cs_off_t = 0;
       was_stagesel = ss; was_charsel = cs; }
-    const bool listish = in_menu_scene() && vm_read32(0x0095654Cu) == 2u && vm_read32(0x00956550u) == 3u && g_mp_entry == 0 && !training_active()
+    const bool listish = in_menu_scene() && vm_read32(0x0095654Cu) == 2u && vm_read32(0x00956550u) == 3u && (g_mp_entry == 0 || g_mp_entry == 6) && !training_active()
                          && !on_charsel() && !on_stagesel() && !to_fight;
     if (listish && cs_off_t && GetTickCount64() - cs_off_t < 2000 && (cur & (CROSS | START))) {
         if (pressed & (CROSS | START)) { static int said = 0; if (said++ < 6) { std::printf("[six] Cross / Start right after Character Select closed (player %u): dropped\n", port); std::fflush(stdout); } }
@@ -602,7 +646,10 @@ void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const bool list_up = screen_up(g_seen_main, 0x0087D600u);
     if (listish && (pressed & (CROSS | START))) { static int said = 0; if (said++ < 12) { std::printf("[six] team size press (player %u): list %s, %llu ms since the last answer\n", port, list_up ? "up" : "NOT up: no window", GetTickCount64() - g_six_ask_at); std::fflush(stdout); } }
     const bool fb_list = listish && list_up && GetTickCount64() - g_six_ask_at > 2500;
-    if (fb_list && (pressed & (CROSS | START)) && cellOskDialog_choice_open(L"Choose the team size", L"2 vs 2", L"3 vs 3")) {
+    if (fb_list && (pressed & (CROSS | START)) && jsp_gw_open && jsp_gw_active && jsp_gw_poll && jsp_gw_open(six_ask_word(0), six_ask_word(1), six_ask_word(2), port)) {
+        state = 1; owner = port; by_game = true; held = cur; *b = 0; *lx = 128; *ly = 128; return;
+    }
+    if (fb_list && (pressed & (CROSS | START)) && six_ask_box()) {
         state = 1; owner = port; prev_dir = 0; *b = (uint16_t)(cur & ~(CROSS | START)); g_six_ask_up = true;
     }
 }
@@ -1082,7 +1129,7 @@ extern "C" void jsp_six_teardown1_enter(ppu_context* ctx) { six_newtest(ctx, "be
 extern "C" void jsp_six_teardown2_enter(ppu_context* ctx) { six_newtest(ctx, "before func_0043DF54"); six_heap_restore("func_0043DF54"); six_newtest(ctx, "after restore"); }
 extern "C" void jsp_six_teardown3_enter(ppu_context* ctx) { six_newtest(ctx, "before func_0043E018"); six_heap_restore("func_0043E018"); six_newtest(ctx, "after restore"); }
 __attribute__((weak)) void model_preview_layout_enter(ppu_context* ctx);   /* feat_model_preview.cpp (may be absent): func_0043E644(heap manager, layout, mask) is entered */
-extern "C" void jsp_six_teardown4_enter(ppu_context* ctx) { if (model_preview_layout_enter) model_preview_layout_enter(ctx); six_newtest(ctx, "before func_0043E644"); six_heap_restore("func_0043E644"); six_newtest(ctx, "after restore"); }
+extern "C" void jsp_six_teardown4_enter(ppu_context* ctx) { if (jsp_sup4_layout) jsp_sup4_layout(ctx); if (model_preview_layout_enter) model_preview_layout_enter(ctx); six_newtest(ctx, "before func_0043E644"); six_heap_restore("func_0043E644"); six_newtest(ctx, "after restore"); }
 extern "C" void jsp_six_heapalloc_leave(ppu_context* ctx)
 {
     const int big = t_six_big; const uint32_t sz = t_six_alloc_size; t_six_alloc_size = 0;
@@ -1448,6 +1495,7 @@ extern "C" __attribute__((weak)) void tswap_seq(uint32_t mode);   /* feat_traini
 extern "C" void jsp_six_seq_enter(ppu_context* ctx)
 {
     if (tswap_seq) tswap_seq((uint32_t)ctx->gpr[3]);
+    if (jsp_unit_seq) jsp_unit_seq(ctx);
     static const bool on = std::getenv("SIX_SEQ") != nullptr;
     if (!on) return;
     const uint32_t m = (uint32_t)ctx->gpr[3];
@@ -1551,8 +1599,8 @@ extern "C" void jsp_six_setname_enter(ppu_context* ctx)
  * sets the place; the pool pick func_00412BA0 and the loaded-pack search func_00413534 then get kind 1 (assist list),
  * while the pack name (func_0041386C's cr3) stays the fighter's. */
 static thread_local int t_six_d9570_place = -1;
-extern "C" void jsp_six_d9570_enter(ppu_context* ctx) { t_six_d9570_place = (int32_t)ctx->gpr[4]; }
-extern "C" void jsp_six_d9570_leave(ppu_context* ctx) { (void)ctx; t_six_d9570_place = -1; }
+extern "C" void jsp_six_d9570_enter(ppu_context* ctx) { t_six_d9570_place = (int32_t)ctx->gpr[4]; if (jsp_sup4_res_enter) jsp_sup4_res_enter(ctx); }
+extern "C" void jsp_six_d9570_leave(ppu_context* ctx) { t_six_d9570_place = -1; if (jsp_sup4_res_leave) jsp_sup4_res_leave(ctx); }
 static bool six_pool45() { static const bool on = std::getenv("SIX_POOL45") != nullptr; return on; }
 extern "C" void jsp_six_poolpick_enter(ppu_context* ctx)
 {
@@ -1574,9 +1622,10 @@ extern "C" void jsp_six_packfind_enter(ppu_context* ctx)
  * resource entry (loader + 0x3F0 + n*0x30: +0x10 character, +0x14 place); a pack pointer below 0x01000000 means the
  * file's buffer base was 0 */
 static thread_local uint32_t t_d6a_obj = 0, t_d6a_n = 0, t_d6a_k = 0;
-extern "C" void jsp_six_d6a1c_enter(ppu_context* ctx) { t_d6a_obj = (uint32_t)ctx->gpr[3]; t_d6a_n = (uint32_t)ctx->gpr[4]; t_d6a_k = (uint32_t)ctx->gpr[5]; }
+extern "C" void jsp_six_d6a1c_enter(ppu_context* ctx) { if (jsp_sup4_res_enter) jsp_sup4_res_enter(ctx); t_d6a_obj = (uint32_t)ctx->gpr[3]; t_d6a_n = (uint32_t)ctx->gpr[4]; t_d6a_k = (uint32_t)ctx->gpr[5]; }
 extern "C" void jsp_six_d6a1c_leave(ppu_context* ctx)
 {
+    if (jsp_sup4_res_leave) jsp_sup4_res_leave(ctx);
     static const bool on = std::getenv("SIX_PACKS") != nullptr;
     if (!on || !t_d6a_obj) return;
     static int n = 0; if (n++ > 120) return;
@@ -1647,7 +1696,7 @@ extern "C" void jsp_six_reason_enter(ppu_context* ctx)
 }
 extern "C" void jsp_six_scenemake_enter(ppu_context* ctx) { g_six_mode = (uint32_t)ctx->gpr[3]; g_six_toc = (uint32_t)ctx->gpr[2]; six_bits_log("make", ctx); }   /* func_000FD780(mode, scene index r4): makes the next scene; 23 = the end scene */
 extern "C" void jsp_six_finish_enter(ppu_context* ctx) { six_bits_log("finish", ctx); }
-extern "C" void jsp_six_scene_enter(ppu_context* ctx) { six_bits_log("scene", ctx); }    /* func_00104854(r3, scene id r4, r5): scene request; 0x17 = the end scene */
+extern "C" void jsp_six_scene_enter(ppu_context* ctx) { if (ffa_look_part) ffa_look_part((uint32_t)ctx->gpr[4], (uint32_t)ctx->lr); six_bits_log("scene", ctx); }    /* func_00104854(r3, scene id r4, r5): scene request; 0x17 = the end scene */
 extern "C" void jsp_six_scene2_enter(ppu_context* ctx) { if ((uint32_t)ctx->gpr[4] == 0x17u) six_bits_log("scene2", ctx); }
 extern "C" void jsp_six_teamout_enter(ppu_context* ctx)
 {
@@ -3452,6 +3501,7 @@ static void vsc_frame(ppu_context* ctx, float colw)
                 if (et) { vm_write32(c + 0x14, et); vm_write32(c + 0x10, vm_read32(c + 0x10) | 1u); continue; }
                 vm_write32(c + 0x100, vm_read32(c + 0x100) & ~1u); } }
         if (g_vsc.pic[i]) { const uint32_t ps = g_vsc.pic_src[g_vsc.team[i]]; if (ps && vm_read32(ps) == 0x00882EF0u) { vm_write32(c + 0x14, vm_read32(ps + 0x14)); vm_write32(c + 0x10, vm_read32(c + 0x10) | (vm_read32(ps + 0x10) & 1u)); } } }
+    if (ffa_look_vs_copy && ffa_mode_on()) for (int i = 0; i < g_vsc.n; i++) if (vm_read32(g_vsc.src[i]) == 0x00882EF0u && vm_read32(g_vsc.cp[i]) == 0x00882EF0u) ffa_look_vs_copy(g_vsc.src[i], g_vsc.cp[i], g_vsc.team[i]);
     for (int i = 0; i < g_vsc.nk; i++) { const uint32_t a = g_vsc.ksrc[i], c = g_vsc.kcp[i]; if (vm_read32(a) != 0x00882EF0u || vm_read32(c) != 0x00882EF0u) continue;
         vm_write32(c + 0x10, vm_read32(a + 0x10)); vm_write32(c + 0x14, vm_read32(a + 0x14));
         for (uint32_t o = 0x18; o < 0xD4; o += 4) vm_write32(c + o, vm_read32(a + o));
@@ -3514,6 +3564,8 @@ extern "C" void jsp_vsc_part_dtor_enter(ppu_context* ctx)
 }
 static void vs_layout_frame(ppu_context* ctx, uint32_t lay)
 {
+    if (ffa_look_vs && ffa_mode_on()) ffa_look_vs(lay);
+    if (jsp_sup4_select_layout && ffa_mode_on()) jsp_sup4_select_layout(ctx, lay);   /* feat_four_supports_select.cpp */
     if (!six_live() || !g_vs_part || lay < 0x10000u || lay >= 0x30000000u) return;
     const uint32_t list = vm_read32(lay + 0x14); if (list < 0x10000u || list >= 0x30000000u) return;
     const uint32_t arr = vm_read32(list + 0x08), cnt = vm_read32(list + 0x0C); if (!cnt || cnt > 400u || arr < 0x10000u || arr >= 0x30000000u) return;
@@ -3825,6 +3877,7 @@ void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
             if (open == 2u && row == (uint32_t)trow) {
                 if (*b & 0x00A0u) { static int said = 0; if (said++ < 4) { std::printf("[sixlock] Left / Right dropped on the Team row (player %u)\n", port); std::fflush(stdout); } }
                 *b &= (uint16_t)~0x00A0u; *lx = 128; } } }
+    if (port < 2 && ffa_cs_lock() && on_charsel()) *b &= (uint16_t)~0x1000u;   /* Free For All: nobody is taken out */
     if (port < 2 && (*b & 0x1000u) && six_cs_locked() && on_charsel()) {
         static const int only = [] { const char* e = std::getenv("SIX_CSTRI"); return e ? std::atoi(e) : -1; }();
         const uint32_t so = g_six_state_obj.load();
