@@ -1,0 +1,31 @@
+Patch 8116: a title port can give one interface draw another picture.
+
+g_rsx_ui_tex is asked for each 2D draw with one texture: where it lands on the screen and which picture it uses. A
+non-zero return is the address of a picture of the same size and format that this draw uses instead; the memory of the
+game is not touched. NULL (the default) changes nothing.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 900b746..c978bfb 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -7388,6 +7388,12 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+             if (g_rsx_aa_mode && box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f &&
+                 box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f)
+                 ((D3D12DrawRecord*)dr)->aa_after = g_rsx_aa_mode(dr->rt_off); }
++          /* 8116: the title port may give this draw another texture in unit 0 (an address of its own in guest memory with the
++           * same size, format and mip levels). 0 = the draw keeps its own. */
++          { extern u32 (*g_rsx_ui_tex)(u32 rt_off, const float box[4], u32 ea, u32 w, u32 h, u32 fmt, u32 mips, u32 pitch);
++            if (g_rsx_ui_tex && dr->tex[0].set && dr->tex[0].off && box[0] < 1e8f) {
++                const u32 ne = g_rsx_ui_tex(dr->rt_off, box, dr->tex[0].off, dr->tex[0].w, dr->tex[0].h, dr->tex[0].fmt, dr->tex[0].mips, dr->tex[0].pitch);
++                if (ne) { ((D3D12DrawRecord*)dr)->tex[0].off = ne; ((D3D12DrawRecord*)dr)->tex[0].raw = ne; } } }
+           if (dr) atmos_note_copy(dr, box);   /* 8061: the scene copy: the atmosphere passes follow it (ATMOS_REQ) */
+           const float sc = box[0] < 1e8f ? g_rsx_ui_scale(dr->rt_off, box, &ax, &ay) : 1.0f;
+           if (sc > 0.0f && sc < 1.0f) { ((D3D12DrawRecord*)dr)->ui_sc = sc; ((D3D12DrawRecord*)dr)->ui_ax = ax; ((D3D12DrawRecord*)dr)->ui_ay = ay; }   /* 8105 */
+@@ -10112,6 +10118,7 @@ static void stamp_draw(u32 fi) { stamp_draw_one(fi, 0); stamp_draw_one(fi, 1); }
+ 
+ /* Set by a title port (patch 2509; used by the HUD size, edge smoothing and see-through scenery patches): */
+ float (*g_rsx_ui_scale)(u32 rt_off, const float box[4], float* ax, float* ay) = 0;
++u32 (*g_rsx_ui_tex)(u32 rt_off, const float box[4], u32 ea, u32 w, u32 h, u32 fmt, u32 mips, u32 pitch) = 0;   /* 8116 */
+ int (*g_rsx_aa_mode)(u32 rt_off) = 0;
+ int (*g_rsx_cutout)(float* out) = 0;
+ 

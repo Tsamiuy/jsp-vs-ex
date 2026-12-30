@@ -1,0 +1,179 @@
+Patch 8111: the port's overlay layer can redraw one rectangle, draw added light and be dimmed in place.
+
+The Training menu's restyled look (REMASTER_MENUS=1) already asks for these calls and does without them when they are
+missing: the flame on the selected row stands still and the menu does not fade with the game after Yes. With them
+  jsp_overlay_begin_rect(x, y, w, h)   edits one rectangle of the shown layer; the rest stays as it is
+  jsp_overlay_blit_premul(...)         draws a premultiplied picture; colour above its alpha is added light
+  jsp_overlay_dim(k)                   the shown layer's colour times k / 256, its alpha kept
+  jsp_overlay_gen()                    counts the edits, so a page sees whether another has drawn since
+A page that uses none of them is drawn as before. blit_rgba skips clear pixels and copies solid ones.
+
+diff --git a/libs/video/jsp_overlay.h b/libs/video/jsp_overlay.h
+index dce00b8..dfd1320 100644
+--- a/libs/video/jsp_overlay.h
++++ b/libs/video/jsp_overlay.h
+@@ -11,8 +11,16 @@
+  *                              The layer is retained: the backend keeps drawing it every frame, so a page redraws only when it changes.
+  *   jsp_overlay_fill_rect(x, y, w, h, rgba)
+  *   jsp_overlay_blit_rgba(x, y, w, h, straight_rgba8, stride_bytes)
++ *   jsp_overlay_blit_premul(x, y, w, h, premultiplied_rgba8, stride_bytes)   colour above its alpha is light added to what is under it
++ *                              (alpha 0 with colour = purely added light): a glow the game draws additively over a soft shadow
+  *   jsp_overlay_text(x, y, str, scale, rgba) / _text_style(.., style)   y = top of the capital letters; style 0 = "off", 1 = "on"
+  *   jsp_overlay_end()          publish the edit (the next present uploads the changed rectangle)
++ *   jsp_overlay_begin_rect(x, y, w, h)   start an edit of one rectangle of the layer as the last begin() sized it: only that rectangle is
++ *                              cleared and drawn again (the drawing calls are cut to it), the rest stays. For a small moving part of a
++ *                              large page (a cursor's flame): the edit and the upload cost the rectangle, not the page.
++ *   jsp_overlay_dim(k)         the shown layer's colour times k / 256 (k 0..256), its alpha kept: an edit of its own (not inside
++ *                              begin ... end). For a layer that stays up while the picture under it fades to black: what shows through
++ *                              keeps the fade it has, the layer's own colour follows it.
+  *   jsp_overlay_close()        remove the layer; after that a present costs one flag test
+  * Colours are 0xAABBGGRR (JSP_RGBA(r,g,b,a)), straight alpha. The edit holds a spin lock the render thread only try-locks (a frame that finds
+  * it busy keeps showing the previous layer), so begin ... end must be short and on one thread.
+@@ -37,6 +45,8 @@ static struct {
+     int w, h;
+     int out_w, out_h;           /* back buffer size, set by the backend */
+     jov_rect used, prev, cur;   /* drawn bounds of the last edit, of the one before, of this one */
++    jov_rect ec;                /* what this edit may draw in (the canvas; begin_rect: its rectangle) */
++    int partial;                /* this edit is a begin_rect: `used` keeps what the rest of the layer shows */
+     jov_rect pend[4];           /* per frame index: rows still to upload */
+     int editing;
+     /* font */
+@@ -67,10 +77,20 @@ static jov_rect jov_clip(jov_rect r) {
+     return r;
+ }
+ 
++/* an edit's drawing bounds */
++static jov_rect jov_eclip(jov_rect r) {
++    if (r.x0 < jov.ec.x0) r.x0 = jov.ec.x0;
++    if (r.y0 < jov.ec.y0) r.y0 = jov.ec.y0;
++    if (r.x1 > jov.ec.x1) r.x1 = jov.ec.x1;
++    if (r.y1 > jov.ec.y1) r.y1 = jov.ec.y1;
++    return r;
++}
++
+ /* The backend reports the back buffer size at init; begin(0, 0) takes it. */
+ void jsp_overlay_set_output(int w, int h) { jov.out_w = w; jov.out_h = h; }
+ void jsp_overlay_output_size(int* w, int* h) { if (w) *w = jov.out_w; if (h) *h = jov.out_h; }
+ int jsp_overlay_active(void) { return jov.active; }
++unsigned jsp_overlay_gen(void) { return jov.gen; }   /* counts the edits: a page that remembers it after its end() sees whether another drew since */
+ 
+ int jsp_overlay_begin(int w, int h)
+ {
+@@ -89,10 +109,50 @@ int jsp_overlay_begin(int w, int h)
+     for (int y = u.y0; y < u.y1; y++) memset(jov.px + ((size_t)y * jov.w + u.x0) * 4, 0, (size_t)(u.x1 - u.x0) * 4);
+     jov.prev = jov.used;
+     jov.cur = (jov_rect){0, 0, 0, 0};
++    jov.ec = (jov_rect){0, 0, jov.w, jov.h};
++    jov.partial = 0;
++    jov.editing = 1;
++    return 1;
++}
++
++/* An edit of one rectangle of the shown layer (see the head of this file). 0 = no layer is shown, or the rectangle is outside it. */
++int jsp_overlay_begin_rect(int x, int y, int w, int h)
++{
++    jov_lock();
++    jov_rect r = jov_clip((jov_rect){x, y, x + w, y + h});
++    if (!jov.px || !jov.active || r.x1 <= r.x0 || r.y1 <= r.y0) { jov_unlock(); return 0; }
++    for (int yy = r.y0; yy < r.y1; yy++) memset(jov.px + ((size_t)yy * jov.w + r.x0) * 4, 0, (size_t)(r.x1 - r.x0) * 4);
++    jov.prev = r;                                    /* uploaded whole: what was there is gone */
++    jov.cur = (jov_rect){0, 0, 0, 0};
++    jov.ec = r;
++    jov.partial = 1;
+     jov.editing = 1;
+     return 1;
+ }
+ 
++/* The shown layer darkened in place (see the head of this file). 0 = no layer is shown. */
++int jsp_overlay_dim(int k)
++{
++    jov_lock();
++    jov_rect u = jov_clip(jov.used);
++    if (!jov.px || !jov.active || jov.editing || u.x1 <= u.x0 || u.y1 <= u.y0) { jov_unlock(); return 0; }
++    if (k < 0) k = 0;
++    if (k < 256) {
++        uint8_t lut[256]; for (int i = 0; i < 256; i++) lut[i] = (uint8_t)((i * k + 128) >> 8);
++        for (int y = u.y0; y < u.y1; y++) {
++            uint8_t* p = jov.px + ((size_t)y * jov.w + u.x0) * 4;
++            for (int x = u.x0; x < u.x1; x++, p += 4) {
++                if (!(p[0] | p[1] | p[2])) continue;
++                p[0] = lut[p[0]]; p[1] = lut[p[1]]; p[2] = lut[p[2]];
++            }
++        }
++        for (int i = 0; i < 4; i++) jov_union(&jov.pend[i], u);
++        jov.gen++;
++    }
++    jov_unlock();
++    return 1;
++}
++
+ /* Source-over of one premultiplied pixel (a, already tinted) onto the canvas. */
+ static inline void jov_over(uint8_t* d, unsigned r, unsigned g, unsigned b, unsigned a)
+ {
+@@ -106,7 +166,7 @@ static inline void jov_over(uint8_t* d, unsigned r, unsigned g, unsigned b, unsi
+ void jsp_overlay_fill_rect(int x, int y, int w, int h, uint32_t rgba)
+ {
+     if (!jov.editing) return;
+-    jov_rect r = jov_clip((jov_rect){x, y, x + w, y + h});
++    jov_rect r = jov_eclip((jov_rect){x, y, x + w, y + h});
+     if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+     unsigned a = rgba >> 24, cr = (rgba & 255) * a / 255, cg = ((rgba >> 8) & 255) * a / 255, cb = ((rgba >> 16) & 255) * a / 255;
+     for (int yy = r.y0; yy < r.y1; yy++)
+@@ -117,12 +177,35 @@ void jsp_overlay_fill_rect(int x, int y, int w, int h, uint32_t rgba)
+ void jsp_overlay_blit_rgba(int x, int y, int w, int h, const uint8_t* rgba, int stride)
+ {
+     if (!jov.editing || !rgba) return;
+-    jov_rect r = jov_clip((jov_rect){x, y, x + w, y + h});
++    jov_rect r = jov_eclip((jov_rect){x, y, x + w, y + h});
++    if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
++    for (int yy = r.y0; yy < r.y1; yy++) {
++        const uint8_t* s = rgba + (size_t)(yy - y) * stride + (size_t)(r.x0 - x) * 4;
++        uint8_t* d = jov.px + ((size_t)yy * jov.w + r.x0) * 4;
++        for (int xx = r.x0; xx < r.x1; xx++, s += 4, d += 4) {
++            if (!s[3]) continue;                                 /* clear: nothing to do (most of a sprite's box) */
++            if (s[3] == 255) { memcpy(d, s, 4); continue; }      /* solid: the pixel itself */
++            jov_over(d, s[0] * s[3] / 255, s[1] * s[3] / 255, s[2] * s[3] / 255, s[3]);
++        }
++    }
++    jov_union(&jov.cur, r);
++}
++
++/* A premultiplied picture whose colour may exceed its alpha: the part above the alpha is added light (the layer itself is premultiplied and
++ * is drawn with source-over, so such a pixel brightens the frame under it as an additive draw of the game does). */
++void jsp_overlay_blit_premul(int x, int y, int w, int h, const uint8_t* rgba, int stride)
++{
++    if (!jov.editing || !rgba) return;
++    jov_rect r = jov_eclip((jov_rect){x, y, x + w, y + h});
+     if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+     for (int yy = r.y0; yy < r.y1; yy++) {
+         const uint8_t* s = rgba + (size_t)(yy - y) * stride + (size_t)(r.x0 - x) * 4;
+-        for (int xx = r.x0; xx < r.x1; xx++, s += 4)
+-            jov_over(jov.px + ((size_t)yy * jov.w + xx) * 4, s[0] * s[3] / 255, s[1] * s[3] / 255, s[2] * s[3] / 255, s[3]);
++        uint8_t* d = jov.px + ((size_t)yy * jov.w + r.x0) * 4;
++        for (int xx = r.x0; xx < r.x1; xx++, s += 4, d += 4) {
++            if (!(s[0] | s[1] | s[2] | s[3])) continue;
++            const unsigned ia = 255u - s[3];
++            for (int k = 0; k < 4; k++) { const unsigned v = s[k] + (d[k] * ia + 127u) / 255u; d[k] = (uint8_t)(v > 255u ? 255u : v); }
++        }
+     }
+     jov_union(&jov.cur, r);
+ }
+@@ -181,7 +264,7 @@ static void jov_glyph(const uint16_t* m, int style, float px, float by, float sc
+     int cw = m[2], ch = (int)jov.fcell_h;
+     int cx0 = m[0], cy0 = m[1] + style * (int)jov.fstride;
+     float dx = px - (int16_t)m[3] * scale, dy = by - jov.fbase * scale;
+-    jov_rect r = jov_clip((jov_rect){(int)floorf(dx), (int)floorf(dy), (int)ceilf(dx + cw * scale) + 1, (int)ceilf(dy + ch * scale) + 1});
++    jov_rect r = jov_eclip((jov_rect){(int)floorf(dx), (int)floorf(dy), (int)ceilf(dx + cw * scale) + 1, (int)ceilf(dy + ch * scale) + 1});
+     if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+     unsigned tr = rgba & 255, tg = (rgba >> 8) & 255, tb = (rgba >> 16) & 255, ta = rgba >> 24;
+     for (int y = r.y0; y < r.y1; y++) for (int x = r.x0; x < r.x1; x++) {
+@@ -243,7 +326,8 @@ void jsp_overlay_end(void)
+ {
+     if (!jov.editing) return;
+     jov_rect d = jov.prev; jov_union(&d, jov.cur);
+-    jov.used = jov.cur;
++    if (jov.partial) jov_union(&jov.used, jov.cur);   /* the rest of the layer is still there */
++    else jov.used = jov.cur;
+     for (int i = 0; i < 4; i++) jov_union(&jov.pend[i], d);
+     jov.gen++;
+     jov.active = 1;

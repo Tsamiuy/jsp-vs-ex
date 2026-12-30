@@ -55,8 +55,17 @@ DWORD WINAPI open_main(LPVOID)
     return 0;
 }
 
+// Pictures of the pack that are not used: the upscaled version turned a soft picture into shapes with hard edges, so the game's own
+// one stays. The number is the picture's key (the XXH64 the renderer looks it up by).
+const uint64_t kKeepOriginal[] = {
+    0xd2951b9fd90020a4ull,   // effect picture 117, 256x256: smoke puffs (the chimneys of Inferno Crags looked like dark shards)
+};
 int p_wait_open(void) { WaitForSingleObject(g_ready, INFINITE); return (int)g_count; }
-void p_entry(int i, uint64_t* hash, uint32_t* w, uint32_t* h, uint32_t* fmt) { jhp_entry(&g_pack, (uint32_t)i, hash, w, h, fmt, nullptr); }
+void p_entry(int i, uint64_t* hash, uint32_t* w, uint32_t* h, uint32_t* fmt)
+{
+    jhp_entry(&g_pack, (uint32_t)i, hash, w, h, fmt, nullptr);
+    for (uint64_t k : kKeepOriginal) if (*hash == k) *w = *h = 0;   // a size no texture has: never found
+}
 uint8_t* p_load(int i, size_t* n, const char** why) { uint8_t* b = nullptr; return jhp_load(&g_pack, (uint32_t)i, &b, n, why) ? b : nullptr; }
 const hdtex_provider k_provider = { p_wait_open, p_entry, p_load, "HD texture pack" };
 }  // namespace

@@ -29,6 +29,7 @@ exe="$out/hdpak_test.exe"
 # the reader as C, inside the launcher (the launcher's own build line, warnings on)
 "$cc" -std=gnu17 -O2 -Wall -Werror -mwindows -s "$root/installer/launcher/launcher.c" -o "$out/jsp-launcher.exe"
 timeout 120 "$exe" vectors
+timeout 60 "$exe" files "$(cygpath -w "$out")\\f"
 py=""
 for c in "${PYTHON:-}" python python3; do
     [[ -n "$c" ]] && command -v "$c" >/dev/null 2>&1 && "$c" -c "import cryptography.hazmat.primitives.ciphers.aead" 2>/dev/null && { py=$(command -v "$c"); break; }

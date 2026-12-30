@@ -248,7 +248,28 @@ add_executable(${PROJECT_NAME}
     feat_training_swap.cpp  # ENHANCEMENT: Quick Select in the Training menu: new fighters, Supports and stage without Character Select (TRAIN_SWAP=0: off)
     feat_arcade_coop.cpp  # ENHANCEMENT: Arcade for 2 Players (the game's 1 Player / 2 Players list and 2 Players Character Select; Player 2 plays the partner in split screen); ARC_COOP=0 off, ARC_COOP_LIST=0 the earlier window
     feat_model_preview.cpp  # ENHANCEMENT: the Model Viewer in place of the grid on the 1 Player Character Select (Gallery's viewer); MODEL_PREVIEW=0 off
+    feat_turbo.cpp  # ENHANCEMENT: Turbo Mode (the Turbo window on Stage Select, a Training row; US disc; TURBO=0 off): attacks that connect cancel into other moves
     feat_3v3.cpp  # ENHANCEMENT: 3v3 Free Battle, on by default with the two-page menu (SIX=0 or MENU_PAGES=0 off); the team size window, 3v3 Character Select, six fighters in the fight
+    feat_game_window.cpp  # ENHANCEMENT: the game's own Yes / No window with two answers of the port (the team size question); GAME_WINDOW=0 off, offline only
+    feat_team_lives.cpp  # ENHANCEMENT: lives in Free Battle (L1 / R1 on Stage Select's KOs window), offline only
+    feat_box_shapes.cpp  # ENHANCEMENT: the shapes and colours of the port's own windows on Stage Select
+    feat_ffa.cpp  # ENHANCEMENT: Free For All (Battle Modes page; US disc; FFA=0 off): four or six fighters, no teams, first to the KO target or last one standing
+    feat_ffa_parts.cpp  # Free For All: copies of the game's own HUD parts
+    feat_ffa_bars.cpp  # Free For All: one KO bar per player; also the bar with four / five parts and with lives
+    feat_ffa_gauge.cpp  # Free For All: the player's own Burst gauge
+    feat_ffa_label.cpp  # Free For All: the name labels of the fighters in their own colour
+    feat_ffa_look.cpp  # Free For All: the VS screen and Character Select without two teams
+    feat_ffa_orders.cpp  # Free For All: no orders to a partner
+    feat_ffa_results.cpp  # Free For All: the Results screen with everybody's place
+    feat_ffa_spots.cpp  # Free For All: start places apart from each other, on the ground of each stage
+    feat_ffa_table.cpp  # Free For All: the list of the game's pictures that get another colour (sizes and checksums only)
+    feat_ffa_watch.cpp  # Free For All: a player without lives watches the others
+    feat_ffa_winner.cpp  # Free For All: the victory scene belongs to the winner
+    feat_four_supports.cpp  # Free For All: every one of four players has a Support
+    feat_four_supports_intro.cpp  # the same: intros
+    feat_four_supports_rows.cpp  # the same: the rows of the HUD and the VS screen
+    feat_four_supports_select.cpp  # the same: choosing them on Character Select
+    jsp_unit_build.cpp  # a battle unit built into a running match (for the extra Supports)
     jsp_ghost_rec.cpp  # ENHANCEMENT: the ghost CPU recorder (Phase 0), off by default (JSP_GHOST_RECORD=1): offline fights to run/ghost_rec/*.csv, read only
     jsp_ghost.cpp      # ENHANCEMENT: the ghost CPU driver (Phase 1), off by default (JSP_GHOST_PLAY=<file.jghost>): a ghost plays a CPU slot in offline fights
     jsp_ghost_build.cpp # ENHANCEMENT: ghost creative control, the in-game ghost builder (a C++ port of ghost_build.py, byte-identical; worker thread, only from the Training menu's Rebuild row)

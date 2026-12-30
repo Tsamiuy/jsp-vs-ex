@@ -4,9 +4,51 @@ What changed in each version, newest first. Each version has two parts: **For pl
 
 ## [Unreleased]
 
+### For players
+
+**New**
+
+- **Free For All.** A new row on the Battle Modes page: four or six fighters, no teams, everyone for themselves. Win by KOs or play with lives; the computer fighters fight each other too. Every player has a colour (Red, Blue, Yellow, Green, and Purple and Orange with six), on Character Select, the VS screen, the name tags, the health bars, the map and a KO bar and Victory gauge of their own. With four players everyone brings a Support. Out of lives, you watch the others and change the view with L1 and R1. A table shows who came first. Works with 1 and 2 players, offline only, US disc only for now.
+- **Lives in Free Battle.** On Free Battle's Stage Select, R1 in the KOs window changes KOs to Lives: a team shares 1 to 5 lives, and the team that runs out loses.
+- **KOs and Turbo windows on Stage Select.** KOs to win has a window of its own under the Stage Select box: move down to it, press Cross, pick 1 to 5 with Left and Right. Next to it a Turbo window turns Turbo Mode on for the match: any attack that connects can be cancelled into another move.
+- **One KO bar for 4 and 5 KOs.** The bar at the top now has as many parts as there are KOs or lives, up to five, instead of a second bar.
+- **Turbo Mode in Training.** A new row in Training settings, and in the Remastered Training menu.
+
+**Changed**
+
+- **"Exit the game?" and the team size question use the game's own window**, as the game's other questions do.
+- **HD textures: smoke puffs keep the game's own picture.** The upscaled one had hard edges, so the smoke on Inferno Crags looked like dark shards.
+- **HD textures say what is wrong with the pack.** When one of the pack's files cannot be used, the settings window now names the file and the reason: not found, another name (with the name it needs), a download that is not complete, or in use by another program. The Download link shows then too.
+
+**Fixed**
+
+- **The minimap stays in one piece at a smaller Fight HUD size.** Its ground and the fighters' marks now shrink with its ring.
+- **1 vs 1 and 2 vs 2 no longer show an empty third row on the VS screen** when 3 vs 3 or the two-page Main Menu is off.
+- **Keyboard and Mouse: the mouse is let go when you switch to another window.** During a fight the game kept holding the mouse in the middle of whatever window was in front.
+- **Keyboard with two controllers: both controllers get a player.** With Keyboard or Keyboard and Mouse chosen and two controllers connected, the first controller got no player. They are now players 2 and 3 (the game itself takes two human players in Free Battle).
+
 ### Technical changes
 
+#### Added
+
+- **Game (Free For All):** new `feat_ffa.cpp` with `feat_ffa_*.cpp` (bars, gauge, look, name plate, CPU orders, start places, results, table, watching, winner), a row on the Battle Modes page (`FFA=0` removes it). Four players use the 2 vs 2 screens and loader without teams, six use the 3 vs 3 ones. Every fighter has a KO count or lives of its own; the leader wins when time runs out (KOs, or lives and then KOs, then fewer falls, then more damage). With four players `feat_four_supports*.cpp` gives every fighter a Support (a second set of the game's six-place character tables; `jsp_unit_build.cpp` builds the two extra ones). Start places are looked for on the stage's own ground. Colours of the bars and name tags are made at run time from the game's own pictures; the tags' words and the windows' titles are drawn by the port. US disc only, offline only, off in a rollback run. Tested on a Windows PC with computer players: four players with 2 lives and with 1 KO, six players with 1 KO, each to the results; six players with 5 lives only for the first minutes; the Fight HUD size at 50% with four. In a run started for rollback play the row is not there. Not tested: a real second controller, menu languages other than English, 4K, HD textures.
+- **Game (Free Battle):** new `feat_team_lives.cpp`: lives shared by a team (R1 in the KOs window; `TEAM_LIVES=1` for a test run). `feat_ffa_bars.cpp` draws one KO bar with one to five parts for KOs and lives; the second bar for 4 and 5 KOs is gone. US disc only, offline only. Tested on a Windows PC: 4 lives with Turbo to the end, 5 KOs in a 3 vs 3 to the end.
+- **Game (Turbo Mode):** `feat_turbo.cpp` can be turned on per match in a Turbo window next to the KOs window (`feat_ko_window.cpp`; `TURBO_WINDOW=0` removes it) and in Training (Training settings and the Remastered menu; `TRAIN_TURBO=1` for a test run). The Turbo Mode row of the Battle Modes page is gone while the window is there; `TURBO_ROW=1` brings it back. A ghost match turns it off. It plays at 30 frames a second when the 60 FPS mode is on. US disc only, offline only.
+- **Toolkit (graphics):** toolkit patch 8116: a title port can give one interface draw another picture (`g_rsx_ui_tex`), asked with the draw's place on the screen. Without a function set nothing changes.
+
+#### Changed
+
 - **Docs:** the README, the roadmap, the feature list, `KNOWN_ISSUES.md` and the troubleshooting page now name the release each item shipped in (up to 0.9.0), call the online server open-net (formerly re-psn) with a public server as the default, and say that the restyled Training menu is off by default and that an experimental rollback version is in; the table in `docs/notes/STATUS.md` is marked as history. Docs only.
+- **Game (windows):** new `feat_game_window.cpp` opens the game's own Yes / No window for "Exit the game?" and the team size question; `GAME_WINDOW=0` brings back the port's box, which is also the fallback.
+- **HD textures:** `jsp_hdpak.h` says why a file of the pack cannot be used; `jsp_hdtex.cpp` has a list of pictures that keep the game's own version (`kKeepOriginal`).
+- **Toolkit (overlay):** toolkit patch 8111: the overlay layer can redraw one rectangle, draw added light and be dimmed in place (the Remastered Training menu's fade).
+- **Test tooling:** the menu auto-pilot waits less and prints a `[screen]` line at every change of screen; `AUTO_SLOW=1` keeps the old waits.
+
+#### Fixed
+
+- **Input:** toolkit patch 8115 (`cellPad.c`, `pad_join.h`): the mouse is let go when another window is in front, and with a keyboard as player 1 two controllers are players 2 and 3. Checked with `pad_join_test`, not with two real controllers.
+- **Game (HUD):** the minimap's ground and marks follow the Fight HUD size (`installer/port/jsp/jsp_game.cpp`). Tested on a Windows PC at 50%.
+- **Game (VS screen):** `six_live()` in `feat_3v3.cpp` no longer starts as on without `SIX_ASK`, which gave 1 vs 1 and 2 vs 2 the six-box layout.
 
 ## [0.9.0] - 2026-12-24
 

@@ -64,7 +64,8 @@ extern "C" int jsp_tr_pause_info(int* depth, int* row);   // the game's pause me
 extern "C" void jsp_tr_pause_set_row(int row);            // puts the hidden list's selector on a row
 extern "C" int jsp_tr_flag(int which, int set);           // 0 Unlimited Stamina, 1 Free Camera, 2 Hide HUD, 3 Group Camera
 extern "C" int jsp_tr_has_groupcam(void);
-extern "C" int train_opt_value(int what, int set);        // feat_training_opts.cpp: 0 CPU Level, 1 CPU Behavior, 2 Support cooldown off, 3 Infinite Victory Burst
+extern "C" int train_opt_value(int what, int set);        // feat_training_opts.cpp: 0 CPU Level, 1 CPU Behavior, 2 Support cooldown off, 3 Infinite Victory Burst, 4 Turbo Mode
+extern "C" __attribute__((weak)) int turbo_there(void);  // feat_turbo.cpp
 extern "C" __attribute__((weak)) int tswap_on(void);                    // feat_training_swap.cpp: Quick Select (1 = on)
 extern "C" __attribute__((weak)) void tswap_sync(void);                 // the picks are taken from the running fight (once)
 extern "C" __attribute__((weak)) int tswap_value(int what, int dir);    // what 0..6 (jsp_train_skin.h V_QS0), dir -1 / +1 moves the pick
@@ -246,7 +247,7 @@ enum { B_SELECT = 0x0001, B_START = 0x0008, B_UP = 0x0010, B_RIGHT = 0x0020, B_D
        B_L1 = 0x0400, B_R1 = 0x0800, B_TRIANGLE = 0x1000, B_SQUARE = 0x8000 };   /* the last four: the Ghost Workshop's added keys (design 10) */
 using jptskin::Cat; using jptskin::Opt;
 using jptskin::K_ONOFF; using jptskin::K_STARS; using jptskin::K_BEHAVIOR; using jptskin::K_ACTION; using jptskin::K_GHOST;
-using jptskin::V_STARS; using jptskin::V_BEHAVIOR; using jptskin::V_STAMINA; using jptskin::V_COOLDOWN; using jptskin::V_BURST; using jptskin::V_FREECAM;
+using jptskin::V_STARS; using jptskin::V_BEHAVIOR; using jptskin::V_STAMINA; using jptskin::V_COOLDOWN; using jptskin::V_BURST; using jptskin::V_TURBO; using jptskin::V_FREECAM;
 using jptskin::V_GROUPCAM; using jptskin::V_HIDEHUD; using jptskin::V_RESET_START; using jptskin::V_RESET_CLOSE; using jptskin::V_CALL; using jptskin::V_SAVE;
 using jptskin::V_RESET_SAVED; using jptskin::V_GHOST0;
 
@@ -271,6 +272,7 @@ const std::vector<Cat>& cats()
         jptskin::Flags f;
         f.opts = train_opt_on() != 0;   /* TRAIN_OPTS=0: the rows that feat_training_opts.cpp does are not shown (they would do nothing) */
         f.groupcam = jsp_tr_has_groupcam() != 0;
+        f.turbo = turbo_there && turbo_there() != 0;
         f.ghost_rows = jsp_ghost_menu_rows ? jsp_ghost_menu_rows() : 0;   /* GHOST EXTENSION POINT */
         if (f.ghost_rows < 0 || f.ghost_rows > 32) f.ghost_rows = 0;
         for (int i = 0; i < f.ghost_rows; i++) {
@@ -305,6 +307,7 @@ int value_of(int id)
     case V_STAMINA: return jsp_tr_flag(0, -1);
     case V_COOLDOWN: return train_opt_value(2, -1) ? 1 : 0;   /* FIX (test15 report): the row is "Infinite Support": On = no cooldown */
     case V_BURST: return train_opt_value(3, -1);
+    case V_TURBO: return train_opt_value(4, -1);
     case V_FREECAM: return jsp_tr_flag(1, -1);
     case V_HIDEHUD: return jsp_tr_flag(2, -1);
     case V_GROUPCAM: return jsp_tr_flag(3, -1);
@@ -320,6 +323,7 @@ void change(const Opt& o, int dir)
     case V_STAMINA: jsp_tr_flag(0, !v); break;
     case V_COOLDOWN: train_opt_value(2, !v); break;   /* Infinite Support On = the no-cooldown switch set */
     case V_BURST: train_opt_value(3, !v); break;
+    case V_TURBO: train_opt_value(4, !v); break;
     case V_FREECAM: jsp_tr_flag(1, !v); break;
     case V_HIDEHUD: jsp_tr_flag(2, !v); break;
     case V_GROUPCAM: jsp_tr_flag(3, !v); break;

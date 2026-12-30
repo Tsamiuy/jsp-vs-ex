@@ -92,7 +92,7 @@ join starts, or is plugged in holding one, stays neutral until it was released. 
 (`JSP_PORT_MENU=0`), by holding **Select + L3 + R3** on a pad for 2 seconds (the chord needs both sticks pressed in, which the game's own
 controls do not use as far as the notes say; the game's use of Select was not found in the notes, so a collision there is not excluded).
 `PAD_JOIN=0` (a line in `play_settings.txt`, like the other switches) turns the chord and the row off. Until one of the two is used nothing
-changes: slot order, `INPUT_MODE`, `PAD_PAD_P2` as before. After a join a pad that is unplugged frees its player and a pad that is plugged in
+changes: slot order, `INPUT_MODE`, `PAD_PAD_P2` as before (since patch 8115 two controllers next to a keyboard that is player 1 are players 2 and 3; before, the first one got no player). After a join a pad that is unplugged frees its player and a pad that is plugged in
 later takes the lowest free player; player 1 is never left empty while another player exists (the lowest one moves up), because the menus read
 port 0. The keyboard is a player only where `INPUT_MODE` gives it one: Keyboard or Keyboard and Mouse, Controller with `PAD_PAD_P2` on (the
 default), or no pad on slot 0; once it has a player it keeps it, and it holds the end of join open only in the two keyboard modes or when no

@@ -340,6 +340,8 @@ static void log_cpu_topology(void)
 }
 #endif
 extern "C" int jsp_rollback_clock_turbo(int rsx_ok);   /* jsp_stepper.cpp (experimental rollback netcode, JSP_ROLLBACK=1 only): a rollback replay runs without the 60 Hz grid and presents nothing; 1 = this pass was handled */
+extern "C" double jsp_auto_boot_speed(void);   /* jsp_game.cpp: 1, or 12 in the boot logos of a scripted start */
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -373,7 +375,8 @@ static DWORD WINAPI frame_clock(LPVOID)
     static int vqpc = -1;
     if (vqpc < 0) { const char* e = getenv("VBLANK_QPC"); vqpc = (e && *e == '0') ? 0 : 1; }
     LARGE_INTEGER qf, qn; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&qn);
-    const double q_period = 1000.0 / 60.0;
+    const double q_period0 = 1000.0 / 60.0;
+    double q_period = q_period0;   /* shorter only in the boot logos of a scripted start */
     double q_next = (double)qn.QuadPart * 1000.0 / (double)qf.QuadPart;
     if (vqpc) fprintf(stderr, "[rsx] VBLANK_QPC: vblank tick from QPC, %.4f ms\n", q_period);
 
@@ -391,6 +394,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             turbo_reset = 1;                            /* LATE_FLIP state (q_last_done, q_held) restarts too */
         }
         if (vqpc) {
+            q_period = q_period0 / jsp_auto_boot_speed();
             QueryPerformanceCounter(&qn);
             const double qms = (double)qn.QuadPart * 1000.0 / (double)qf.QuadPart;
             const double left = q_next - qms;

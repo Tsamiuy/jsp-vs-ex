@@ -433,6 +433,23 @@ int main(void)
       CHECK(PJ_DEVS == 9 && PJ_DEV_HID0 + PJ_HID_PADS == PJ_DEVS && PJ_HID_PADS == PH_MAX_PADS);
     }
 
+    /* patch 8115: the keyboard is player 1, the pads move up from port 0 */
+    { static const int cases[][8] = {   /* before (ports 0..3), after */
+          {  0, -1, -1, -1,   -1,  0, -1, -1 },   /* one pad: player 2 */
+          {  0,  1, -1, -1,   -1,  0,  1, -1 },   /* two pads: players 2 and 3 */
+          {  0,  1,  2, -1,   -1,  0,  1,  2 },
+          {  0,  1,  2,  3,   -1,  0,  1,  2 },   /* the fourth has no port left */
+          {  0, -1,  2, -1,   -1,  0,  2, -1 },   /* only up to the first empty port */
+          { -1,  1, -1, -1,   -1,  1, -1, -1 },   /* port 0 is already empty */
+          {  0, PJ_DEV_HID0, -1, -1,   -1,  0, PJ_DEV_HID0, -1 },
+          { -1, -1, -1, -1,   -1, -1, -1, -1 } };
+      for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+          int d[4]; memcpy(d, cases[c], sizeof d);
+          pj_free_port0(d);
+          CHECK(!memcmp(d, cases[c] + 4, sizeof d));
+      }
+    }
+
     printf(fails ? "pad_join_test: %d FAILED\n" : "pad_join_test: all passed\n", fails);
     return fails != 0;
 }
