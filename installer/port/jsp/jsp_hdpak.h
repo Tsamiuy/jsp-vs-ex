@@ -540,12 +540,12 @@ static inline void jhp_status_line(const jhp_pack* p, int st, char* out, size_t 
                  (p->flags & 3) == 3 ? ", 2x+4x" : (p->flags & 2) ? ", 4x" : ", 2x", (unsigned)p->count, p->title); break;
     case JHP_OFF: snprintf(out, n, "HD textures: off (the HD textures box is unticked)"); break;
     case JHP_NOT_INSTALLED: snprintf(out, n, "HD textures: not installed"); break;
-    case JHP_DISC_NOT_MATCHED: snprintf(out, n, "HD textures: disc not matched (%s): original textures%s%s%s", p->title,
+    case JHP_DISC_NOT_MATCHED: snprintf(out, n, "HD textures: disc not matched (%s): original textures%s%.220s%s", p->title,
                                         p->why[0] ? " (" : "", p->why, p->why[0] ? ")" : ""); break;
     case JHP_REGION_MISSING: snprintf(out, n, "HD textures: region missing (%s is not in this pack): original textures", p->title); break;
-    case JHP_DAMAGED: snprintf(out, n, "HD textures: pack problem: %s", p->why); break;
-    case JHP_TOO_NEW: snprintf(out, n, "HD textures: pack too new for this port (%s): original textures", p->why); break;
-    case JHP_NOT_READABLE: snprintf(out, n, "HD textures: pack not readable (%s): original textures", p->why); break;
+    case JHP_DAMAGED: snprintf(out, n, "HD textures: pack problem: %.220s", p->why); break;
+    case JHP_TOO_NEW: snprintf(out, n, "HD textures: pack too new for this port (%.220s): original textures", p->why); break;
+    case JHP_NOT_READABLE: snprintf(out, n, "HD textures: pack not readable (%.220s): original textures", p->why); break;
     default: snprintf(out, n, "HD textures: unknown state"); break;
     }
 }
